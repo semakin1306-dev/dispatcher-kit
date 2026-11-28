@@ -178,9 +178,11 @@ export async function call(path, body) {
     net(1);
     try {
         const hd = { "content-type": "application/json", "x-dash-token": TOKEN };
-        if (VIEW_EPIC)
-            hd["x-dash-epic"] = VIEW_EPIC;
-        const r = await fetch(path, body === undefined ? { headers: VIEW_EPIC ? { "x-dash-epic": VIEW_EPIC } : {} } : { method: "POST", headers: hd, body: JSON.stringify(body) });
+        // эпик страницы — всегда явно: без него ключ «orchestrator» при нескольких эпиках сервер не принимает
+        const ep = VIEW_EPIC || (S && S.activeEpic) || "";
+        if (ep)
+            hd["x-dash-epic"] = ep;
+        const r = await fetch(path, body === undefined ? { headers: ep ? { "x-dash-epic": ep } : {} } : { method: "POST", headers: hd, body: JSON.stringify(body) });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) {
             const e = new Error(j.error || r.statusText);

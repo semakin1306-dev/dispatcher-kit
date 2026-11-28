@@ -224,6 +224,18 @@ export function viewOf(req, url) {
     return epicById(v) ? v : viewEpic() ? viewEpic().id : null;
 }
 
+/**
+ * Неоднозначен ли ключ «orchestrator» в запросе → текст отказа или "". Однозначен: эпик назван (?epic= или заголовок
+ * x-dash-epic — его шлёт страница) или открытый эпик один.
+ */
+export function orchAmbiguity(req, url, eps = openEpics()) {
+    const named = url.searchParams.get("epic") || req.headers["x-dash-epic"] || "";
+    if ((named && epicById(named)) || eps.length <= 1)
+        return "";
+    return "ключ «orchestrator» неоднозначен: открыто эпиков " + eps.length + " (" + eps.map((e) => e.id).join(", ") +
+        ") — укажите ключ orchestrator@<эпик> или ?epic=<эпик>";
+}
+
 /** Поля запроса, где страница пишет «orchestrator» вместо ключа оркестратора своего эпика. */
 export const ORCH_ALIAS_FIELDS = ["tree", "key", "to", "from", "slot"];
 
@@ -291,14 +303,26 @@ export async function api(req, res, url) {
             return send(res, 404, { error: "нет такого адреса: " + g.why, module: g.id });
     }
     const VIEW = viewOf(req, url), VK = VIEW ? orchKey(VIEW) : null;
+    // «orchestrator» без эпика однозначен, только если эпик назван (?epic=, заголовок страницы x-dash-epic) или открыт один:
+    // иначе ключ значил «эпик, открытый сейчас на странице», и ночью сообщение чуть не ушло не тому оркестратору.
+    const amb = orchAmbiguity(req, url);
     if (VK) {
+        const aliased = /^\/api\/agent\/orchestrator(\/|$)/.test(url.pathname) || ORCH_ALIAS_FIELDS.some((f) => url.searchParams.get(f) === "orchestrator");
+        if (amb && aliased) {
+            if (req.method === "POST")
+                return send(res, 409, { error: amb });
+            res.setHeader("x-dash-warning", encodeURIComponent(amb));
+        }
         url.pathname = url.pathname.replace(/^\/api\/agent\/orchestrator(\/|$)/, "/api/agent/" + encodeURIComponent(VK) + "$1");
         for (const f of ORCH_ALIAS_FIELDS)
             if (url.searchParams.get(f) === "orchestrator")
                 url.searchParams.set(f, VK);
-        // Обратная подмена в ответе — только для строки в кавычках: ключ как часть другого значения не трогается.
-        const q = '"' + VK + '"', end = res.end.bind(res);
-        res.end = (chunk, ...rest) => end(typeof chunk === "string" && chunk.includes(q) ? chunk.split(q).join('"orchestrator"') : chunk, ...rest);
+        // Обратная подмена в ответе — только для строки в кавычках и только когда эпик назван: запросу без эпика при
+        // нескольких эпиках отвечаем явными ключами orchestrator@<эпик>.
+        if (!amb) {
+            const q = '"' + VK + '"', end = res.end.bind(res);
+            res.end = (chunk, ...rest) => end(typeof chunk === "string" && chunk.includes(q) ? chunk.split(q).join('"orchestrator"') : chunk, ...rest);
+        }
     }
     {
         const mid = moduleOfPath(url.pathname), h = mid ? moduleHandler(mid) : null;
@@ -573,8 +597,11 @@ export async function api(req, res, url) {
     const b = await readBody(req);
     if (VK)
         for (const f of ORCH_ALIAS_FIELDS)
-            if (b[f] === "orchestrator")
+            if (b[f] === "orchestrator") {
+                if (amb)
+                    return send(res, 409, { error: amb });
                 b[f] = VK;
+            }
     // Сухой режим (пробный экземпляр на копии данных): имитация влива для проверок страницы, а из настоящих мутаций —
     // только те, что не трогают git, агентов и прогоны.
     if (DRY && url.pathname === "/api/dry/merge-sim") {

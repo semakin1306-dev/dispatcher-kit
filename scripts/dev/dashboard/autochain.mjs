@@ -191,13 +191,33 @@ export async function runTaskNow(key, taskId, input, by, more) {
 /** Задача, по которой станция считается проверенной на коде («*» — любая задача). */
 export const STAGE_TASK = { build: "build", guards: GUARDS[0] || "*", tests: TESTS[0] || "*", regress: "*", review: "review", commit: "commit" };
 
+/** Станции, без которых поезд влива ветку не берёт. */
+export const TRAIN_NEEDS = ["build", "tests", "guards", "regress", "review"];
+
+/** Станции, которые проверяет задача task (с вводом input; null — любой) у дерева t. */
+export function stagesOfTask(t, task, input = null) {
+    const same = (x) => x.task === task && (input === null || (x.input || "") === (input || ""));
+    const out = [];
+    if (task === "build")
+        out.push("build");
+    if (task === "review")
+        out.push("review");
+    if (GUARDS.includes(task))
+        out.push("guards");
+    if ((PRESETS[t.key] || []).some(same) || (testReqsOf(t.key) || []).some(same))
+        out.push("tests");
+    if ((t.regress || []).some(same) || (task === "*" && (t.regress || []).length))
+        out.push("regress");
+    return out;
+}
+
 /**
  * Заморозка после коммита → причина отказа или "". Волна закоммичена (станция «Коммит» пройдена, агент доложил ГОТОВО),
  * папка чистая, код с коммита не менялся, ветка не влита — дальше её проверяет поезд влива, а не новые прогоны в слоте.
  * С задачей держит только повтор уже проверенного на этом коде (прогон начинался на этом отпечатке); новую проверку
  * заморозка не запрещает.
  */
-export function frozenAfterCommit(treeKey, fp, task = null, input = null) {
+export function frozenAfterCommit(treeKey, fp, task = null, input = null, stage = null) {
     const t = snapNow() && snapNow().trees.find((x) => x.key === treeKey);
     if (!t || !fp || t.fp !== fp || t.dirtyTracked || t.dirtyUntracked || !(t.ahead > 0) || (t.verdict && t.verdict.merged))
         return "";
@@ -205,6 +225,14 @@ export function frozenAfterCommit(treeKey, fp, task = null, input = null) {
         return "";
     if (!waveFinalOf(t))
         return "";
+    // Поезд влива берёт только ветку, у которой станции проверок пройдены (pipeline.trainCandidates), и сам ни ревью, ни
+    // тесты волны не ставит. Станция задачи не пройдена — «проверит поезд влива» неправда: задачу надо ставить, иначе
+    // ветка стоит без ревью и регресса на нынешнем коде (П3 18:45, Т2 05:45).
+    if (task || stage) {
+        const open = new Set((t.stages || []).filter((x) => TRAIN_NEEDS.includes(x.id) && !x.done).map((x) => x.id));
+        if ((stage ? [stage] : stagesOfTask(t, task, input)).some((x) => open.has(x)))
+            return "";
+    }
     if (task) {
         const checked = jobList().some(
             (j) =>
@@ -612,7 +640,7 @@ export function kickStalled(why) {
         if (!need.length && settings.autoCommit !== false && (t.dirtyTracked || t.dirtyUntracked) && (t.stages || []).some((s) => s.id === 'review' && s.done))
             need.push({ id: 'commit', label: 'Коммит' });
         // Все нужные станции заморожены коммитом — проверяет поезд влива, толкать нечего.
-        if (!need.length || need.every((s) => frozenAfterCommit(x.slot, t.fp, STAGE_TASK[s.id] || s.id)))
+        if (!need.length || need.every((s) => frozenAfterCommit(x.slot, t.fp, STAGE_TASK[s.id] || s.id, null, s.id)))
             continue;
         if (jobList().some((j) => j.tree === x.slot && ['running', 'queued', 'waiting'].includes(j.status)))
             continue;

@@ -2674,7 +2674,7 @@ export async function pruneDeadPresets(t) {
         dropPresets(t.key, dead, "в папке слота нет спеки под фильтр");
 }
 
-export const testReqsOf = (key) => S.testReqs[key];
+export const testReqsOf = (key) => (S.testReqs || {})[key];
 
 /**
  * Записать просьбу слота (или оркестратора) о прогонах: при автопоезде — сразу в очередь, задачи (кроме станций) — в тесты

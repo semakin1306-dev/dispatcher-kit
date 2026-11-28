@@ -7,6 +7,7 @@ import path from "node:path";
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dash-stations-"));
 process.env.DASH_DATA = TMP;
 process.env.DASH_DRY = "1";
+await import("./wiring.mjs");
 const { S } = await import("./state.mjs");
 // весь конвейер станций: модули ревью, выката и приёмки включены (в демо-конфиге выкат и приёмка выключены)
 (await import("./modules.mjs")).setModuleStates({ review: true, release: true, accept: true });
@@ -167,6 +168,17 @@ describe("applyReqs и frozenAfterCommit — закоммиченная волн
         assert.equal(frozenAfterCommit(KEY, FP, "typecheck"), "", "другая задача на этом коде не гонялась");
         S.jobs = [{ id: "j2", tree: KEY, task: "lint", status: "ok", fpStart: "старый" }];
         assert.equal(frozenAfterCommit(KEY, FP, "lint"), "", "результат на старом коде не в счёт");
+        S.jobs = [];
+    });
+    test("станция задачи не пройдена — заморозка не держит: поезд влива сам ни ревью, ни регресс, ни тесты волны не ставит", () => {
+        doneOn(FP);
+        const stages = [{ id: "commit", done: true }, { id: "tests", done: true }, { id: "review", done: false }, { id: "regress", done: false }];
+        S.snap = { trees: [tree({ stages, regress: [{ task: "api-test", input: "a\\.spec\\.ts" }] })] };
+        S.jobs = [{ id: "j1", tree: KEY, task: "api-test", input: "a\\.spec\\.ts", status: "ok", fpStart: FP }, { id: "j2", tree: KEY, task: "lint", status: "ok", fpStart: FP }];
+        assert.equal(frozenAfterCommit(KEY, FP, "api-test", "a\\.spec\\.ts"), "", "регресс на нынешнем коде не засчитан — ставить");
+        assert.equal(frozenAfterCommit(KEY, FP, "*", null, "regress"), "", "толчок по непройденному регрессу");
+        assert.equal(frozenAfterCommit(KEY, FP, "review", null, "review"), "");
+        assert.match(frozenAfterCommit(KEY, FP, "lint"), /волна закоммичена/, "станция гардов пройдена — повтор держится");
         S.jobs = [];
     });
     test("закоммичена — «Тесты» и «Сборка» остаются пройденными, в пояснении «проверит поезд влива»", () => {

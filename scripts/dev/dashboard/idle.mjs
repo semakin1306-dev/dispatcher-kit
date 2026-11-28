@@ -37,3 +37,47 @@ export function untriedSteps(t, need, ran, { presets = 0, commitTried = false } 
 export const mergedBranches = (job) => ((job && job.steps) || [])
     .filter((s) => s && s.cmd === "git" && Array.isArray(s.args) && s.args[0] === "merge" && s.args[1] === "--no-ff")
     .map((s) => s.branch || s.args[2]).filter((b) => b && !/^[0-9a-f]{40}$/.test(b) && !["staging", "main", "origin/staging"].includes(b));
+
+// ───────────────────────────── «агент ждёт, а ждать нечего» ─────────────────────────────
+// Агент слота закончил ход словом ЖДУ/ПЕРЕПРОГОН («жду итога прогона»), а по его ветке ничего не идёт и не стоит в очереди:
+// ночью 27.11 такие тупики стояли часами (Т3 01:05, Т1 03:05, Т5 03:25). Сначала диспетчерская сама ставит недостающие
+// станции на нынешнем коде, не вышло — будит оркестратора с причиной. Каждый шаг — один раз на коде ветки.
+export const WAIT_STUCK_MS = 5 * 60000;
+export const WAIT_WORDS = new Set(["ЖДУ", "ПЕРЕПРОГОН"]);
+/** «ЖДУ» человека (владельца, приёмку, вердикт, стенд, решение) — не тупик диспетчерской: ждать есть чего. */
+export const WAIT_HUMAN_RE = /владел|при[её]мк|руками|вердикт|стенд|решени|ответ оркестр/i;
+
+/**
+ * → { act: "chain" | "orch" | "", why }. dec — последнее решение агента (slot-done.mjs), live — у ветки есть задачи в
+ * очереди или в работе (и влив), lastJobEnd — когда кончилась последняя задача ветки, tried — что уже пробовали
+ * («<fp>|chain», «<fp>|orch»).
+ */
+export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = false, lastJobEnd = 0, tried = "", now = Date.now(), quietMs = WAIT_STUCK_MS }) {
+    if (!t || t.kind !== "slot" || !t.exists || t.readOnly || !t.hasCode || (t.verdict && t.verdict.merged))
+        return { act: "", why: "не ветка волны с невлитым кодом" };
+    if (!dec || !WAIT_WORDS.has(dec.word) || !t.fp || dec.fp !== t.fp)
+        return { act: "", why: "агент не ждёт на нынешнем коде" };
+    if (dec.word === "ЖДУ" && WAIT_HUMAN_RE.test(dec.detail || ""))
+        return { act: "", why: "агент ждёт человека: " + dec.detail };
+    if (ownerQ)
+        return { act: "", why: "вопрос владельцу открыт" };
+    if (busy)
+        return { act: "", why: "агент занят ходом" };
+    if (live)
+        return { act: "", why: "по ветке идут или стоят в очереди задачи — ждать есть чего" };
+    const quiet = now - Math.max(dec.at || 0, lastJobEnd || 0);
+    if (quiet < quietMs)
+        return { act: "", why: "тихо меньше " + Math.round(quietMs / 60000) + " мин" };
+    if (tried === t.fp + "|orch")
+        return { act: "", why: "оркестратор уже разбужен по этому коду" };
+    const why = "агент ждёт («" + (dec.detail || dec.word) + "»), а задач по ветке нет " + Math.round(quiet / 60000) + " мин";
+    return tried === t.fp + "|chain" ? { act: "orch", why } : { act: "chain", why };
+}
+
+/** Письмо оркестратору: агент ждёт, а диспетчерской поставить нечего — что не пройдено и почему. */
+export function waitStuckText({ tag, key, why, open = [], conflict = [] }) {
+    return "[Диспетчерская] Тупик ожидания: " + tag + " (" + key + ") — " + why + ". Сама поставить проверки не смогла: " +
+        (open.length ? "не пройдены " + open.map((s) => "«" + s.label + "»" + (s.hint ? " (" + String(s.hint).slice(0, 160) + ")" : "")).join(", ") : "станции проверок пройдены") +
+        (conflict.length ? "; ветка конфликтует со staging: " + conflict.slice(0, 5).join(", ") : "") +
+        ". Реши: строка «ПРОГНАТЬ " + tag + ": …», «ВЛИТЬ " + tag + "», ответ агенту, чего ждать, — или вопрос владельцу.";
+}

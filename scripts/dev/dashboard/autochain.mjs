@@ -15,15 +15,15 @@
 //
 // Ворота перед прогоном (runTaskNow): красные спеки прошлых прогонов дописываются к набору, затем «волна закоммичена —
 // дальше проверяет поезд влива», затем runGate из loops.mjs (то же уже прошло или упало на этом коде).
-import { mergedBranches, untriedSteps } from "./idle.mjs";
+import { mergedBranches, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
 import { NO_GATE, canonInput, carryRedSpecs, runGate } from "./loops.mjs";
 import { drainState } from "./epics.mjs";
 import { jobList } from "./jobs.mjs";
-import { agents, push } from "./agents.mjs";
+import { agents, push, sendWhenFree } from "./agents.mjs";
 import { issueWagon } from "./trains.mjs";
 import { trainNext } from "./train-rules.mjs";
 import { DRY, FINAL, logEvent, settings } from "./config.mjs";
-import { PRESETS, TREES, epicSlots, openEpics, treeByKey } from "./trees.mjs";
+import { PRESETS, TREES, epicSlots, openEpics, orchOfKey, treeByKey } from "./trees.mjs";
 import { DIST_TASKS, codeFp, jobFresh } from "./fingerprint.mjs";
 import { exists } from "./git.mjs";
 import { late } from "./late.mjs";
@@ -32,10 +32,11 @@ import { PROJECT } from "../slots.mjs";
 import { specInput } from "./parsers.mjs";
 import { isSyncing, rebuildOne, snapNow } from "./snapshot.mjs";
 import { TASKS, stepOfTask } from "./tasks.mjs";
-import { waveFinalOf } from "./slot-done.mjs";
+import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { selfCommitOn } from "./commit-rules.mjs";
 import { autoMerge, autoMergeReady } from "./auto-merge.mjs";
 import { prompt } from "../prompts.mjs";
+import { inboxCards } from "./inbox.mjs";
 
 const { agentCommit, gateFeedback, deadlockClear, gateScope, testReqsOf, reqItemStatus } = late("relay.mjs", [
     "agentCommit",
@@ -653,6 +654,52 @@ export function kickStalled(why) {
         logEvent("chain.kick", { tree: x.slot, why: w });
         setTimeout(() => autoChain(x.slot, w).catch((e) => console.error('толчок поезда:', e.message)), (i++) * 20000);
     }
+}
+
+// Слот → что уже пробовали по тупику ожидания («<fp>|chain», «<fp>|orch»): один шаг на один код ветки.
+const waitTried = new Map();
+
+/**
+ * Тупик «агент ждёт, а ждать нечего» (idle.mjs waitStuckAct): свободный агент слота сказал ЖДУ/ПЕРЕПРОГОН, а по ветке ничего
+ * не идёт. Первый шаг — снять отметки автопоезда «станция на этом коде уже ставилась» (её задачи давно кончились) и толкнуть
+ * автопоезд: он поставит недостающие станции. Второй, если и после него тихо, — письмо оркестратору с причиной.
+ */
+export function waitWatch(now = Date.now()) {
+    if (DRY || !snapNow() || drainState())
+        return [];
+    const out = [];
+    for (const x of epicSlots().filter((z) => !z.archived)) {
+        const t = snapNow().trees.find((z) => z.key === x.slot), a = agents.get(x.slot);
+        const mine = jobList().filter((j) => j.tree === x.slot || (j.task === "merge" && j.slot === x.slot));
+        const d = waitStuckAct({
+            t, dec: slotDecisionOf(x.slot), now,
+            busy: !!(a && !a.dead && (a.busy || (a.pending && a.pending.size))),
+            live: mine.some((j) => LIVE_ST.includes(j.status)) || runInflight.size > 0 && [...runInflight].some((k) => k.startsWith(x.slot + "|")),
+            ownerQ: inboxCards().some((c) => c.kind === "ownerq" && c.tree === x.slot),
+            lastJobEnd: Math.max(0, ...mine.map((j) => j.endedAt || 0)),
+            tried: waitTried.get(x.slot) || "",
+        });
+        if (!d.act)
+            continue;
+        waitTried.set(x.slot, t.fp + "|" + d.act);
+        logEvent("wait.stuck", { tree: x.slot, act: d.act, why: d.why.slice(0, 200) });
+        if (d.act === "chain") {
+            for (const k of [...autoRan])
+                if (k.startsWith(x.slot + "|chain|" + t.fp + "|") && !/\|(review-cap|commit)$/.test(k)) {
+                    autoRan.delete(k);
+                    chainQuiet.delete(k);
+                }
+            autoChain(x.slot, "тупик ожидания: " + d.why).catch((e) => console.error("тупик ожидания:", e.message));
+        }
+        else {
+            const orch = orchOfKey(x.slot);
+            const open = (t.stages || []).filter((s) => TRAIN_NEEDS.includes(s.id) && !s.done).map((s) => ({ label: s.label || s.id, hint: s.hint || "" }));
+            if (orch)
+                sendWhenFree(orch, waitStuckText({ tag: t.tag || x.tag, key: x.slot, why: d.why, open, conflict: Array.isArray(t.conflict) ? t.conflict : [] }));
+        }
+        out.push({ key: x.slot, act: d.act });
+    }
+    return out;
 }
 
 /**

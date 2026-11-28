@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { SYNC_RETRY_MS, mergedBranches, syncMemo, syncTargets, untriedSteps } from "./idle.mjs";
+import { SYNC_RETRY_MS, WAIT_STUCK_MS, mergedBranches, syncMemo, syncTargets, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
 
 const WB = "epic-a", RP = "epic-b", STG = "46e748eac8", STG2 = "c0c90474b3";
 const tree = (key, o = {}) => ({ key, kind: "slot", epic: WB, exists: true, behind: 2, ahead: 0, dirtyTracked: 0, dirtyUntracked: 0, ...o });
@@ -118,5 +118,35 @@ describe("mergedBranches — какие ветки влил прогон", () =>
         );
         assert.deepEqual(mergedBranches({}), []);
         assert.deepEqual(mergedBranches(null), []);
+    });
+});
+
+describe("тупик «агент ждёт, а ждать нечего» (Т3 01:05)", () => {
+    const NOW = 1e12, T = (o = {}) => ({ key: "tr-3", kind: "slot", exists: true, hasCode: true, fp: "f1", verdict: {}, ...o });
+    const dec = (o = {}) => ({ word: "ЖДУ", detail: "итог перепрогона.", fp: "f1", at: NOW - WAIT_STUCK_MS - 1000, ...o });
+    const act = (o = {}) => waitStuckAct({ t: T(), dec: dec(), now: NOW, ...o }).act;
+    test("свободный агент ждёт итога, задач по ветке нет дольше порога — сначала поставить станции, потом оркестратор, потом молчать", () => {
+        assert.equal(act(), "chain");
+        assert.equal(act({ tried: "f1|chain" }), "orch");
+        assert.equal(act({ tried: "f1|orch" }), "");
+        assert.equal(act({ tried: "f0|orch" }), "chain", "код сменился — снова");
+        assert.equal(act({ dec: dec({ word: "ПЕРЕПРОГОН" }) }), "chain");
+    });
+    test("есть чего ждать — не тупик: задачи идут, агент занят, вопрос владельцу, ждёт приёмку/владельца, решение на старом коде, недавно", () => {
+        assert.equal(act({ live: true }), "");
+        assert.equal(act({ busy: true }), "");
+        assert.equal(act({ ownerQ: true }), "");
+        assert.equal(act({ dec: dec({ detail: "решения владельца по В-4" }) }), "");
+        assert.equal(act({ dec: dec({ fp: "f0" }) }), "");
+        assert.equal(act({ dec: dec({ word: "ГОТОВО" }) }), "");
+        assert.equal(act({ lastJobEnd: NOW - 60000 }), "", "задача кончилась минуту назад — автопоезд ещё решает");
+        assert.equal(act({ t: T({ verdict: { merged: true } }) }), "");
+    });
+    test("письмо оркестратору: что не пройдено, конфликт, что делать", () => {
+        const m = waitStuckText({ tag: "Т3", key: "tr-3", why: "агент ждёт", open: [{ label: "Тесты", hint: "нет прогона" }], conflict: ["a.ts"] });
+        assert.match(m, /Тупик ожидания: Т3/);
+        assert.match(m, /«Тесты» \(нет прогона\)/);
+        assert.match(m, /конфликтует со staging: a\.ts/);
+        assert.match(m, /ПРОГНАТЬ Т3/);
     });
 });

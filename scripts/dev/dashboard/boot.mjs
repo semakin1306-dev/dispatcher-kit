@@ -41,7 +41,7 @@ import {
     push,
     resumeInterrupted,
 } from "./agents.mjs"
-import { kickStalled } from "./autochain.mjs"
+import { kickStalled, waitWatch } from "./autochain.mjs"
 import { DATA, DRY, EVENTS_JSONL, FINAL, HERE, HOST, KEEP_JOBS, LOGS, PORT, SETTINGS_FILE, TOKEN, logEvent, rotateLogs, setEventEpicOf, settings } from "./config.mjs"
 import { autoSyncSlots, drainState, loadSyncMarks, orchFollow, provisionMissing } from "./epics.mjs"
 import { loadBuildStamps } from "./fingerprint.mjs"
@@ -425,6 +425,8 @@ setInterval(() => { for (const to of new Set(inboxCards().filter((x) => x.kind =
 setTimeout(() => rebuildFresh().then(() => kickStalled("после запуска диспетчерской")).catch(() => { }), 90000).unref()
 { const rules = () => { try { epicRulesCheck() } catch (e) { console.error("правила сессий эпика:", e.message) } }; setTimeout(rules, 120000).unref(); setInterval(rules, 3600e3).unref() }
 setInterval(() => kickStalled("проверка простоя"), 180000).unref()
+// «агент ждёт, а ждать нечего»: сначала недостающие станции, потом оркестратор с причиной (autochain.mjs waitWatch)
+setInterval(() => { try { waitWatch() } catch (e) { console.error("тупик ожидания:", e.message) } }, 60000).unref()
 setTimeout(() => kickStalled("после запуска диспетчерской"), 45000).unref()
 setInterval(pumpAll, 15000).unref()
 

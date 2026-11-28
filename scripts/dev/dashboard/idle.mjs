@@ -3,10 +3,12 @@
 export const SYNC_RETRY_MS = 30 * 60000;
 
 export function syncTargets({ trees, epic, staging, done, busy = new Set(), now = Date.now() }) {
-    if (!epic || !staging)
+    // epic — id эпика или список id: перемотка идёт по всем открытым эпикам, а не только по открытому на странице.
+    const eps = new Set([].concat(epic || []).filter(Boolean));
+    if (!eps.size || !staging)
         return [];
     return (trees || []).filter((t) => {
-        if (t.kind !== "slot" || !t.exists || t.epic !== epic)
+        if (t.kind !== "slot" || !t.exists || !eps.has(t.epic))
             return false;
         if (!(t.behind > 0) || t.ahead > 0 || t.dirtyTracked > 0 || busy.has(t.key))
             return false;

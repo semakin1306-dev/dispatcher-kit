@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { NOT_DONE_WHY, askDoneAct, askDoneText, autoMergeAct, autoSyncAct, holdReason, wagonDone, wagonUnfinished, mergePin } from "./auto-merge-rules.mjs";
+import { NOT_DONE_WHY, askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, wagonDone, wagonUnfinished, mergePin } from "./auto-merge-rules.mjs";
 
 const st = (over = {}) => ["build", "tests", "guards", "review", "regress", "staging"].map((id) => ({ id, label: id, done: id === "staging" ? false : over[id] !== false }));
 const ready = (o = {}) => ({ kind: "slot", exists: true, ahead: 3, behind: 0, dirtyTracked: 0, conflict: [], stages: st(), deps: [], verdict: {}, ...o });
@@ -130,5 +130,24 @@ describe("mergePin — влив ровно проверенного коммит
     test("нет коммита ветки или снимка — не вливаем", () => {
         assert.equal(mergePin({ head: "", snapSha: "abc" }).ok, false);
         assert.equal(mergePin({ head: H, snapSha: "" }).ok, false);
+    });
+});
+
+describe("конфликт со staging при выключенном автоподтягивании — агенту говорится (Т1 03:05)", () => {
+    const c = (o = {}) => ready({ conflict: ["apps/backend/src/a.ts"], behind: 2, branch: "dev/tr-x", ...o });
+    test("конфликт, агент свободен, ещё не сказано — сказать; текст: файлы и «влей staging»", () => {
+        assert.equal(conflictTellAct({ t: c() }).act, "tell");
+        const m = conflictTellText(c());
+        assert.match(m, /dev\/tr-x конфликтует со staging/);
+        assert.match(m, /- apps\/backend\/src\/a\.ts/);
+        assert.match(m, /git merge staging/);
+    });
+    test("автоподтягивание включено, конфликта нет, занят, уже сказано, влито — молчать", () => {
+        assert.equal(conflictTellAct({ on: true, t: c() }).act, "");
+        assert.equal(conflictTellAct({ t: c({ conflict: [] }) }).act, "");
+        assert.equal(conflictTellAct({ t: c({ conflict: null }) }).act, "");
+        assert.equal(conflictTellAct({ t: c(), busy: true }).act, "");
+        assert.equal(conflictTellAct({ t: c(), told: true }).act, "");
+        assert.equal(conflictTellAct({ t: c({ verdict: { merged: true } }) }).act, "");
     });
 });

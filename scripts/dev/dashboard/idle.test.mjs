@@ -10,6 +10,10 @@ describe("syncTargets — кого перематывать на staging", () =>
     test("отставший нетронутый слот активного эпика — перематывать", () => {
         assert.deepEqual(pick([tree("wv0970")]), ["wv0970"]);
     });
+    test("список эпиков — перематываются слоты всех открытых эпиков, а не только открытого на странице", () => {
+        assert.deepEqual(pick([tree("wv0942-other", { epic: RP }), tree("wv0970"), tree("wv0950-x", { epic: "epic-c" })], { epic: [WB, RP] }), ["wv0942-other", "wv0970"]);
+        assert.deepEqual(pick([tree("wv0970")], { epic: [] }), []);
+    });
     test("слоты другого эпика не трогаются, даже отставшие", () => {
         assert.deepEqual(pick([tree("wv0942-other", { epic: RP }), tree("wv0970"), tree("wv0950-other", { epic: RP })]), ["wv0970"]);
     });

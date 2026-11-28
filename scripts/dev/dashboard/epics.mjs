@@ -407,26 +407,27 @@ const syncDone = new Map();
 let syncRun = null;
 
 /**
- * Автоперемотка слотов активного эпика на свежий staging — только вперёд (ffOnly). Слоты идут по одному с паузой:
+ * Автоперемотка слотов открытых эпиков на свежий staging — только вперёд (ffOnly). Слоты идут по одному с паузой:
  * каждая перемотка двигает файлы, на которые смотрят снимок и агенты. Эпик сменился или включён режим «к перезапуску» —
  * проход останавливается на следующем слоте.
  */
 export function autoSyncSlots() {
-    if (DRY || syncRun || !snapNow() || !viewEpic() || S.drainMode)
+    if (DRY || syncRun || !snapNow() || !openEpics().length || S.drainMode)
         return syncRun || Promise.resolve();
     const staging = (snapNow().pl && snapNow().pl.staging) || "";
     const busy = new Set(snapNow().trees.filter((t) => {
         const a = agents.get(t.key);
         return (a && !a.dead && (a.busy || a.pending.size)) || jobList().some((j) => j.tree === t.key && !FINAL.includes(j.status));
     }).map((t) => t.key));
-    const list = syncTargets({ trees: snapNow().trees, epic: viewEpic().id, staging, done: syncDone, busy });
+    // Все открытые эпики: ночью страница стояла на одном эпике, и ветки другого не подтягивались вовсе.
+    const eps = openEpics().map((e) => e.id), list = syncTargets({ trees: snapNow().trees, epic: eps, staging, done: syncDone, busy });
     if (!list.length)
         return Promise.resolve();
     S.autoSyncAt = Date.now();
     syncRun = (async () => {
         for (const t0 of list) {
             const t = treeByKey(t0.key);
-            if (!t || !viewEpic() || t.epic !== viewEpic().id || S.drainMode)
+            if (!t || !openEpics().some((e) => e.id === t.epic) || S.drainMode)
                 continue;
             const r = await syncSlot(t, { ffOnly: true, why: "авто" }).catch((e) => ({ fail: e.message }));
             const memo = syncMemo(r);

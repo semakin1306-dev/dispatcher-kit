@@ -4,11 +4,11 @@ import { DRY, logEvent, settings } from "./config.mjs";
 import { jobList } from "./jobs.mjs";
 import { agents, push, sendWhenFree } from "./agents.mjs";
 import { snapNow, rebuildOne } from "./snapshot.mjs";
-import { epicSlots, treeByKey, viewEpic } from "./trees.mjs";
+import { epicSlots, openEpics, treeByKey } from "./trees.mjs";
 import { drainState, syncReport, syncSlot } from "./epics.mjs";
 import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { late } from "./late.mjs";
-import { askDoneAct, askDoneText, autoMergeAct, autoSyncAct, holdReason, mergePin } from "./auto-merge-rules.mjs";
+import { askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, mergePin } from "./auto-merge-rules.mjs";
 import { git } from "./git.mjs";
 import { TASKS } from "./tasks.mjs";
 import { MAIN } from "../slots.mjs";
@@ -142,14 +142,26 @@ function redOnCode(t) {
 const syncTried = new Map();
 let syncRun = false;
 
+const conflictTold = new Map();
+
 export async function autoSyncConflicts() {
-    if (DRY || syncRun || !autoSyncOn() || !snapNow() || !viewEpic() || drainState())
+    if (DRY || syncRun || !snapNow() || !openEpics().length || drainState())
         return;
     syncRun = true;
     try {
-        const staging = (snapNow().pl && snapNow().pl.staging) || "", epic = viewEpic().id;
-        for (const t0 of snapNow().trees.filter((x) => x.epic === epic)) {
+        // Все открытые эпики, а не только открытый на странице: ночью вид стоял на другом эпике, и конфликт Т1 не видел никто.
+        const staging = (snapNow().pl && snapNow().pl.staging) || "", eps = new Set(openEpics().map((e) => e.id));
+        for (const t0 of snapNow().trees.filter((x) => eps.has(x.epic))) {
             const sig = staging + "|" + t0.fp;
+            const tell = conflictTellAct({ on: autoSyncOn(), t: t0, busy: busyOf(t0.key), told: conflictTold.get(t0.key) === sig });
+            if (tell.act === "tell") {
+                conflictTold.set(t0.key, sig);
+                logEvent("slot.conflict.told", { tree: t0.key, why: tell.why.slice(0, 200) });
+                sendWhenFree(t0.key, conflictTellText(t0));
+                continue;
+            }
+            if (!autoSyncOn())
+                continue;
             const d = autoSyncAct({ on: autoSyncOn(), t: t0, busy: busyOf(t0.key), tried: syncTried.get(t0.key) === sig, red: redOnCode(t0) });
             if (d.act !== "sync")
                 continue;

@@ -128,3 +128,29 @@ export function autoSyncAct({ on = true, t, busy = false, tried = false, red = f
         return { act: "sync", why: "станция красная на этом коде, а staging ушёл вперёд на " + t.behind + " — подтягиваю staging и перепрогоняю" };
     return { act: "sync", why: "конфликт со staging: " + t.conflict.slice(0, 3).join(", ") + " — подтягиваю staging, конфликт агенту" };
 }
+
+/**
+ * Сказать агенту о конфликте ветки со staging, когда автоподтягивание выключено → { act: "tell" | "", why }. Иначе ветка
+ * стоит (влив не идёт из-за конфликта), а агент ждёт «итога» — ему никто не сказал (Т1 03:05). Один раз на staging и код.
+ */
+export function conflictTellAct({ on = false, t, busy = false, told = false } = {}) {
+    if (on)
+        return { act: "", why: "автоподтягивание включено — подтянет само" };
+    if (!t || t.kind !== "slot" || !t.exists || t.readOnly || (t.verdict && t.verdict.merged) || !(t.ahead > 0))
+        return { act: "", why: "не ветка волны с невлитым кодом" };
+    if (!(Array.isArray(t.conflict) && t.conflict.length))
+        return { act: "", why: "конфликта нет" };
+    if (busy)
+        return { act: "", why: "агент или прогоны заняты" };
+    if (told)
+        return { act: "", why: "на этом staging и коде агенту уже сказано" };
+    return { act: "tell", why: "конфликт со staging: " + t.conflict.slice(0, 3).join(", ") };
+}
+
+export function conflictTellText(t) {
+    const files = (t.conflict || []).slice(0, 12);
+    return "[Диспетчерская] Ветка " + (t.branch || t.key) + " конфликтует со staging — влив стоит, пока конфликт не снят. Файлы:\n" +
+        files.map((f) => "- " + f).join("\n") +
+        "\nВлей staging в свою ветку (git merge staging), разреши конфликты по смыслу обеих сторон и закоммить слияние; " +
+        "проверки на новом коде диспетчерская поставит сама. Ждать нечего — без этого шага ветка не вольётся.";
+}

@@ -28,3 +28,15 @@ test("деньги, оферта, права, прод — не трогаем; 
     assert.deepEqual(mixed.skipped, ["2"]);
     assert.match(mixed.text, /Вопросы 2 ждут владельца/);
 });
+
+test("срок ночного режима задаётся: часы от сейчас, потолок 48 ч, 0 — выкл; «ночной режим на 6 часов» словами", async () => {
+    const { autoOwnerUntil, AUTO_OWNER_MAX_HOURS } = await import("./auto-owner.mjs");
+    const now = 1e12, H = 3600e3;
+    assert.equal(autoOwnerUntil(8, now), now + 8 * H);
+    assert.equal(autoOwnerUntil("1,5", now), now + 1.5 * H);
+    assert.equal(autoOwnerUntil(100, now), now + AUTO_OWNER_MAX_HOURS * H);
+    assert.equal(autoOwnerUntil(0, now), 0);
+    assert.equal(autoOwnerUntil(undefined, now), now + AUTO_OWNER_HOURS * H);
+    assert.equal(autoOwnerToggle("ночной режим на 6 часов", now), now + 6 * H);
+    assert.equal(autoOwnerToggle("ночной режим", now), now + AUTO_OWNER_HOURS * H);
+});

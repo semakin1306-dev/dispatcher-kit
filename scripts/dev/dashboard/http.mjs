@@ -55,7 +55,7 @@ import { ANSI, DATA, DRY, FINAL, HERE, PORT, SETTINGS_FILE, TOKEN, logEvent, log
 import { spawn as spawnChild } from "node:child_process";
 import { restartSpawnArgs } from "./restart-rules.mjs";
 import { brief } from "./epic-journal.mjs";
-import { AUTO_OWNER_HOURS, autoOwnerToggle } from "./auto-owner.mjs";
+import { autoOwnerToggle, autoOwnerUntil } from "./auto-owner.mjs";
 import { epicJournalOp, epicProgressOp } from "./epic-progress.mjs";
 import { retroGet, retroStart } from "./retro.mjs";
 import { dispatcherState, dispatcherSend, dispatcherRunNow } from "./dispatcher-agent.mjs";
@@ -1290,9 +1290,10 @@ export async function api(req, res, url) {
         return send(res, 400, { error: "op: send или dismiss" });
     }
     if (url.pathname === "/api/settings") {
-        if (typeof b.autoOwner === "boolean") {
-            settings.autoOwnerUntil = b.autoOwner ? Date.now() + AUTO_OWNER_HOURS * 3600e3 : 0;
-            logEvent("auto.owner.mode", { on: b.autoOwner, until: settings.autoOwnerUntil, via: "settings" });
+        // ночной режим: autoOwner — вкл/выкл, autoOwnerHours — срок в часах от сейчас (без него — 12 ч; 0 — выключить)
+        if (typeof b.autoOwner === "boolean" || b.autoOwnerHours !== undefined) {
+            settings.autoOwnerUntil = b.autoOwner === false ? 0 : autoOwnerUntil(b.autoOwnerHours);
+            logEvent("auto.owner.mode", { on: settings.autoOwnerUntil > 0, until: settings.autoOwnerUntil, hours: b.autoOwnerHours ?? null, via: "settings" });
         }
         if (typeof b.autoCommit === "boolean")
             settings.autoCommit = b.autoCommit;

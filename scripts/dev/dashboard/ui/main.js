@@ -834,9 +834,16 @@ document.addEventListener("click", async (e) => {
         else if (a === "tgbot")
             press("tgbot", () => call("/api/settings", { tgBot: !(S.settings && S.settings.tgBot) }), (r) => "Бот в Telegram: " + (r.settings.tgBot ? "включён" : "выключен"));
         else if (a === "nightmode") {
-            const on = ((S.settings && S.settings.autoOwnerUntil) || 0) > Date.now();
+            const u = (S.settings && S.settings.autoOwnerUntil) || 0, on = u > Date.now();
+            const till = on ? new Date(u).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
+            const ans = prompt(on ? "Ночной режим включён до " + till + ". Новый срок — часов от сейчас (0 — выключить):" : "Ночной режим: на сколько часов включить?", on ? "0" : "12");
+            if (ans === null)
+                return;
+            const hours = Number(String(ans).replace(",", "."));
+            if (!Number.isFinite(hours))
+                return toast("Срок — число часов, например 8", false);
             // Включение ночного режима тянет за собой автопоезд и автоотчёт слоту: без них ночью поезда стоят.
-            press("nightmode", () => call("/api/settings", on ? { autoOwner: false } : { autoOwner: true, autoTrain: true, autoResults: true }),
+            press("nightmode", () => call("/api/settings", hours <= 0 ? { autoOwner: false } : { autoOwner: true, autoOwnerHours: hours, autoTrain: true, autoResults: true }),
                 (r) => "Ночной режим: " + (((r.settings || {}).autoOwnerUntil || 0) > Date.now() ? "включён до " + new Date(r.settings.autoOwnerUntil).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "выключен"));
         }
         else if (a === "saferestart") {

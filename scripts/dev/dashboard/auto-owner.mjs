@@ -7,12 +7,26 @@ export const AUTO_ON_RE = /ночн[а-яё]*\s+режим|без\s+меня|о�
 export const AUTO_OFF_RE = /я\s+(тут|здесь|вернулся|проснулся)|стоп\s+автоответ|выключи\s+автоответ/i;
 export const HUMAN_ONLY_RE = /деньг|денеж|ставк|комисс|выплат|оферт|персональн|согласи|юрид|права\s+доступа|роль|прод\b|в\s+прод|main\b|релиз/i;
 
+/** Наибольший срок ночного режима одним включением, часов. */
+export const AUTO_OWNER_MAX_HOURS = 48;
+
+/** Срок ночного режима на hours часов от now (не больше AUTO_OWNER_MAX_HOURS); 0 и меньше — выключен; не число — 12 ч. */
+export function autoOwnerUntil(hours, now = Date.now()) {
+    const h = hours === undefined || hours === null || hours === "" ? AUTO_OWNER_HOURS : Number(String(hours).replace(",", "."));
+    if (!Number.isFinite(h))
+        return now + AUTO_OWNER_HOURS * 3600e3;
+    return h <= 0 ? 0 : now + Math.min(h, AUTO_OWNER_MAX_HOURS) * 3600e3;
+}
+
 export function autoOwnerToggle(text, now = Date.now()) {
     const s = String(text || "");
     if (AUTO_OFF_RE.test(s))
         return 0;
-    if (AUTO_ON_RE.test(s))
-        return now + AUTO_OWNER_HOURS * 3600e3;
+    if (AUTO_ON_RE.test(s)) {
+        // «ночной режим на 6 часов» — свой срок; без срока — 12 ч
+        const m = /(?:^|\s)на\s+(\d{1,2}(?:[.,]\d)?)\s*(?:ч(?![а-яё])|час)/i.exec(s);
+        return autoOwnerUntil(m ? m[1] : undefined, now);
+    }
     return null;
 }
 

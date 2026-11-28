@@ -43,8 +43,16 @@ import {
     parseAcceptOutput,
     parseChecklist,
     rateLimitedItems,
+    remApplyRan,
+    remClose,
+    remCmdOf,
     remCmdRe,
+    remMerge,
     remRawMode,
+    remRepeatOf,
+    remSources,
+    remStage,
+    remWantsProd,
     standExecArgs,
     standReady,
     reminderLines,
@@ -781,59 +789,143 @@ export async function acceptOp(b) {
 }
 
 // ───────────────────────────── напоминания «ПОСЛЕ ВЫКАТА» ─────────────────────────────
+// Карточка закрывается только событиями, без опроса: кнопкой «Выполнить» (код 0), «Сделано», сообщением ran (API или
+// scripts/dev/run-on-stand.mjs) и пробой check — один раз после выката стенда и по кнопке. Одна команда — одна карточка.
 export const REM_FILE = path.join(DATA, "reminders.json");
 export const saveRem = () => saveJson(REM_FILE, S.reminders, 1);
 export const remindersList = () => S.reminders;
 export const addReminder = (r) => { S.reminders.push(r); };
 /** С кнопки запускается только задача проекта без ввода — по её id. */
 export const REM_CMD = remCmdRe(PROJECT.tasks);
+const STAND_EXEC = () => PROJECT.release.stand.exec;
+const REM_CFG = () => PROJECT.release.reminders || { prodRe: "", checkSec: 120 };
+/** У проекта есть прод (прод-ветка): иначе пометка «и на проде» не в счёт — карточке некуда переезжать. */
+const PROD_ON = () => !!PROJECT.repo.upstream.main;
 export function loadReminders() {
     S.reminders = readJson(REM_FILE, []) || [];
 }
+const remId = () => "r" + Date.now().toString(36) + S.reminders.length;
 
-/** Строки «ПОСЛЕ ВЫКАТА: что :: задача» из ответа агента — в напоминания (без повторов). */
-export function remAddFromText(from, text) {
-    let n = 0;
-    for (const { what, cmd } of reminderLines(text)) {
-        if (S.reminders.some((r) => r.status !== "done" && r.text === what && (r.cmd || r.cmdRaw) === cmd))
-            continue;
-        const ok = REM_CMD.test(cmd);
-        S.reminders.push({ id: "r" + Date.now().toString(36) + S.reminders.length, text: what, cmd: ok ? cmd : "", cmdRaw: ok ? "" : cmd, from, at: Date.now(), status: "wait" });
-        n++;
+/**
+ * Завести карточку или влить в ждущую с той же командой (remMerge). rec — { text, cmd, from, prod?, check? }; команда —
+ * id задачи проекта (cmd) или команда стенда (cmdRaw). → { r, merged }.
+ */
+export function remAdd(rec) {
+    const cmd = String(rec.cmd || "").trim(), ok = REM_CMD.test(cmd), check = String(rec.check || "").trim().slice(0, 300);
+    const prod = remWantsProd(rec.text, rec.prod, REM_CFG().prodRe || undefined);
+    const base = { text: String(rec.text).trim().slice(0, 500), cmd: ok ? cmd : "", cmdRaw: ok ? "" : cmd.slice(0, 300), from: rec.from || "человек",
+        ...(prod ? { prod: true } : {}), ...(check ? { check } : {}) };
+    const m = remMerge(S.reminders, base, STAND_EXEC());
+    if (m) {
+        logEvent("reminder.merged", { id: m.id, from: base.from, sources: remSources(m).length });
+        return { r: m, merged: true };
     }
-    if (n)
+    const r = { id: remId(), ...base, at: Date.now(), status: "wait" };
+    S.reminders.push(r);
+    return { r, merged: false };
+}
+
+/** Строки «ПОСЛЕ ВЫКАТА: что :: команда» из ответа агента — в напоминания (та же команда — в ту же карточку). */
+export function remAddFromText(from, text) {
+    let n = 0, changed = false;
+    const dep = lastStand(), since = dep ? dep.endedAt || 0 : Date.now() - 24 * 3600e3;
+    for (const { what, cmd, prod, check } of reminderLines(text)) {
+        if (!cmd && S.reminders.some((r) => r.status === "wait" && r.text === what && !remCmdOf(r)))
+            continue;
+        // повтор строки в следующем докладе, а команду уже выполнили (или убрали) после последнего выката — не заводить снова
+        if (cmd && remRepeatOf(S.reminders, cmd, since, STAND_EXEC()))
+            continue;
+        const { merged } = remAdd({ text: what, cmd, from, prod, check });
+        changed = true;
+        if (!merged)
+            n++;
+    }
+    if (changed)
         saveRem();
     return n;
 }
 
+/**
+ * Команда выполнена (кнопкой, мимо кнопки, пробой): закрыть все ждущие карточки с ней на этом этапе. where — "stand" |
+ * "prod"; code — код выхода (не 0 — только событие, карточки остаются). → { closed, moved, ids }.
+ */
+export function remRan({ cmd, where = "stand", by = "", code = 0, how = "ran" }) {
+    const c = String(cmd || "").trim(), w = where === "prod" ? "prod" : "stand";
+    if (Number(code) !== 0) {
+        logEvent("reminder.ran", { where: w, by, code: Number(code), how, cmd: c.slice(0, 160), closed: 0 });
+        return { closed: 0, moved: 0, ids: [] };
+    }
+    const res = remApplyRan(S.reminders, { cmd: c, where: w, by, how, exec: STAND_EXEC(), prodOn: PROD_ON() });
+    if (res.length)
+        saveRem();
+    const closed = res.filter((x) => x.result === "done").length, moved = res.filter((x) => x.result === "moved").length;
+    logEvent("reminder.ran", { where: w, by, code: 0, how, cmd: c.slice(0, 160), closed, moved, ids: res.map((x) => x.id) });
+    return { closed, moved, ids: res.map((x) => x.id) };
+}
+
+/** Карточка сделана на своём этапе (кнопка «Сделано» или проба без команды) — вместе с ждущими карточками той же команды. */
+function remDoneOne(r, { by, how }) {
+    const where = remStage(r);
+    if (remCmdOf(r))
+        return remRan({ cmd: remCmdOf(r), where, by, how });
+    const res = remClose(r, { where, by, how, prodOn: PROD_ON() });
+    saveRem();
+    logEvent("reminder.ran", { where, by, code: 0, how, cmd: "", closed: res === "done" ? 1 : 0, moved: res === "moved" ? 1 : 0, ids: [r.id] });
+    return { closed: res === "done" ? 1 : 0, moved: res === "moved" ? 1 : 0, ids: [r.id] };
+}
+
+/** Конец задачи с кнопки напоминания (runner.mjs): код 0 — карточка и её двойники закрыты (или переехали в шаги прода). */
+export function remJobDone(job) {
+    const r = job.reminder && S.reminders.find((x) => x.id === job.reminder);
+    if (r && job.status === "ok" && r.status === "wait")
+        remDoneOne(r, { by: "кнопка " + job.id, how: "button" });
+}
+
+const lastProd = () => [...jobList()].reverse().find((j) => j.task === "release" && j.status === "ok");
+
 export function remindersPublic() {
-    const dep = lastStand();
+    const dep = lastStand(), rel = lastProd();
     const slotTree = (k) => snapNow() && snapNow().trees.find((x) => x.key === k && x.kind === "slot");
-    // напоминание волны появляется после её влива: до того это черновая заметка агента
-    return S.reminders.filter((r) => r.status !== "dismissed").filter((r) => {
-        const t = slotTree(r.from);
-        return !t || r.status === "done" || !!t.merge;
-    }).slice(-40).map((r) => {
-        const j = r.jobId && jobList().find((x) => x.id === r.jobId), t = slotTree(r.from);
+    // напоминание волны появляется после её влива: до того это черновая заметка агента (источников несколько — хватит одного)
+    return S.reminders.filter((r) => r.status !== "dismissed").filter((r) => r.status === "done" || remSources(r).some((k) => {
+        const t = slotTree(k);
+        return !t || !!t.merge;
+    })).slice(-40).map((r) => {
+        const j = r.jobId && jobList().find((x) => x.id === r.jobId), t = slotTree(r.from), stage = remStage(r);
         const onStand = t ? !!(t.merge && (t.stages || []).find((x) => x.id === "stand" && x.done)) : !!(dep && dep.endedAt > r.at);
-        const st = r.status === "done" ? "done" : j && !FINAL.includes(j.status) ? "run" : j && j.status === "fail" ? "fail" : onStand ? "ready" : "wait";
-        const raw = r.cmd ? { mode: "", why: "" } : remRawMode(r.cmdRaw, PROJECT.release.stand.exec);
-        return { ...r, st, fromTag: (treeByKey(r.from) || {}).tag || r.from, jobId: r.jobId || null, rawMode: raw.mode, rawWhy: raw.why };
+        const st = r.status === "done" ? "done"
+            : stage === "prod" ? (rel && rel.endedAt > (r.standDoneAt || 0) ? "prodready" : "prodwait")
+                : j && !FINAL.includes(j.status) ? "run" : j && j.status === "fail" ? "fail" : onStand ? "ready" : "wait";
+        const raw = r.cmd ? { mode: "", why: "" } : remRawMode(r.cmdRaw, STAND_EXEC());
+        const chk = r.check ? (REM_CMD.test(r.check) ? { mode: "task", why: "" } : remRawMode(r.check, STAND_EXEC())) : { mode: "", why: "" };
+        return { ...r, st, stage, fromTag: (treeByKey(r.from) || {}).tag || r.from, fromTags: remSources(r).map((k) => (treeByKey(k) || {}).tag || k),
+            jobId: r.jobId || null, rawMode: raw.mode, rawWhy: raw.why, checkMode: chk.mode, checkWhy: chk.why };
     });
 }
 
-/** Выполнить задачу напоминания в основной папке проекта (с адресом стенда в окружении). */
+/** Шаг запуска команды напоминания: задача проекта — в основной папке, прочее — на стенде по release.stand.exec. */
+function remStep(cmd, { timeoutSec = 0 } = {}) {
+    if (REM_CMD.test(cmd) && TASKS[cmd])
+        return { ...stepOfTask(TASKS[cmd], MAIN), env: { DISPATCHER_STAND_URL: STAND_URL } };
+    const ex = STAND_EXEC(), m = remRawMode(cmd, ex);
+    if (m.mode !== "stand")
+        throw new Error(m.why || "команда с кнопки не запускается");
+    const [file, args] = standExecArgs(timeoutSec ? "timeout " + timeoutSec + " bash -c " + shq(cmd) : cmd, ex);
+    return { cmd: file, args, show: "ssh " + ex.ssh + " — " + cmd + " (в " + ex.dir + ")", cwd: MAIN, env: { DISPATCHER_STAND_URL: STAND_URL } };
+}
+const shq = (x) => "'" + String(x).replace(/'/g, "'\\''") + "'";
+
+/** Выполнить задачу напоминания в основной папке проекта (с адресом стенда в окружении) или команду на стенде. */
 export async function remRun(r) {
+    if (remStage(r) === "prod")
+        throw new Error("шаг прода кнопка не выполняет: выполните на проде и нажмите «Сделано на проде»");
     if (!r.cmd && r.cmdRaw) {
         // команда не вида «задача проекта» (например `cd apps/backend && npx medusa exec …`) — на машине стенда по release.stand.exec
-        const ex = PROJECT.release.stand.exec, m = remRawMode(r.cmdRaw, ex);
-        if (m.mode !== "stand")
-            throw new Error(m.why || "команда с кнопки не запускается");
-        const [file, args] = standExecArgs(r.cmdRaw, ex);
+        const step = remStep(r.cmdRaw);
         const job = await enqueue({
             treeKey: STAGING_TREE, cwd: MAIN, label: "После выката (на стенде): " + r.text.slice(0, 60), taskId: "reminder", lane: "ops", profile: "eco",
             extra: { pipeline: true, reminder: r.id },
-            steps: [{ cmd: file, args, show: "ssh " + ex.ssh + " — " + r.cmdRaw + " (в " + ex.dir + ")", cwd: MAIN, env: { DISPATCHER_STAND_URL: STAND_URL } }],
+            steps: [step],
         });
         r.jobId = job.id;
         saveRem();
@@ -841,7 +933,6 @@ export async function remRun(r) {
     }
     if (!r.cmd || !REM_CMD.test(r.cmd) || !TASKS[r.cmd])
         throw new Error("с кнопки запускается только задача проекта без ввода (id из tasks в dispatcher.project.json)");
-    const step = { ...stepOfTask(TASKS[r.cmd], MAIN), env: { DISPATCHER_STAND_URL: STAND_URL } };
     const job = await enqueue({
         treeKey: STAGING_TREE,
         cwd: MAIN,
@@ -850,25 +941,95 @@ export async function remRun(r) {
         lane: "ops",
         profile: "eco",
         extra: { pipeline: true, reminder: r.id },
-        steps: [step],
+        steps: [remStep(r.cmd)],
     });
     r.jobId = job.id;
     saveRem();
     return job;
 }
 
-/** Действия с напоминаниями (POST /api/reminders): add, run, done, dismiss. → { code, body } */
+const checkable = (r) => r.status === "wait" && remStage(r) === "stand" && r.check && (REM_CMD.test(r.check) || remRawMode(r.check, STAND_EXEC()).mode === "stand");
+const checkLive = () => jobList().some((j) => j.task === "reminder-check" && !FINAL.includes(j.status));
+
+/**
+ * Пробы «уже сделано?» (поле check) — одной задачей, по очереди, каждая с пределом release.reminders.checkSec. Код 0 —
+ * сделано: карточка закрывается, как после выполнения. Зовётся один раз после выката стенда и кнопкой — не по таймеру.
+ * ids — какие карточки (null — все ждущие с пробой). → задача или null (проверять нечего / пробы уже идут).
+ */
+export async function remCheck(ids = null, { why = "кнопка" } = {}) {
+    const list = S.reminders.filter((r) => checkable(r) && (!ids || ids.includes(r.id)));
+    if (!list.length || checkLive())
+        return null;
+    const sec = REM_CFG().checkSec || 120;
+    return enqueue({
+        treeKey: STAGING_TREE, cwd: MAIN, label: "Проба напоминаний (" + list.length + ") · " + why, taskId: "reminder-check", lane: "ops", profile: "eco",
+        extra: { pipeline: true, remCheck: list.map((r) => r.id) },
+        steps: [{
+            show: "проба «уже сделано?» у " + list.length + " напоминаний",
+            cwd: MAIN,
+            js: async (write, job) => {
+                const run = (step, w) => spawnStep(job, step, w);
+                if (why !== "кнопка") {
+                    const rd = await waitStandReady({ write, run });
+                    if (!rd.ok)
+                        throw new Error("стенд не готов (" + rd.why + ") — пробы не запускаю");
+                }
+                let done = 0;
+                for (const r of list) {
+                    if (job.cancelled || !checkable(r))
+                        continue;
+                    write("\n── " + r.text.slice(0, 80) + "\n$ " + r.check + "\n");
+                    let code;
+                    try {
+                        code = await run(remStep(r.check, { timeoutSec: REM_CMD.test(r.check) ? 0 : sec }), write);
+                    }
+                    catch (e) {
+                        write("✗ " + e.message + "\n");
+                        code = 127;
+                    }
+                    Object.assign(r, { checkAt: Date.now(), checkCode: code });
+                    write(code === 0 ? "✓ уже сделано — карточка закрыта\n" : "· не сделано (код " + code + ")\n");
+                    if (code === 0) {
+                        remDoneOne(r, { by: "проба " + job.id, how: "check" });
+                        done++;
+                    }
+                }
+                saveRem();
+                write("\nпробы: сделано " + done + " из " + list.length + "\n");
+            },
+        }],
+    });
+}
+
+/** Действия с напоминаниями (POST /api/reminders): add, ran, run, check, done, dismiss. → { code, body } */
 export async function remindersOp(b) {
     const op = String(b.op || ""), r = S.reminders.find((x) => x.id === b.id);
     if (op === "add") {
         const text = String(b.text || "").trim(), cmd = String(b.cmd || "").trim();
         if (text.length < 4)
             return { code: 400, body: { error: "что сделать — хотя бы пару слов" } };
-        if (cmd && !REM_CMD.test(cmd))
-            return { code: 400, body: { error: "команда — только id задачи проекта без ввода" } };
-        addReminder({ id: "r" + Date.now().toString(36), text: text.slice(0, 500), cmd, cmdRaw: "", from: "человек", at: Date.now(), status: "wait" });
+        if (/[\r\n]/.test(cmd))
+            return { code: 400, body: { error: "команда — одной строкой" } };
+        const by = String(b.from || b.by || "").trim().slice(0, 80) || "человек";
+        const x = remAdd({ text, cmd, from: by, prod: typeof b.prod === "boolean" ? b.prod : undefined, check: b.check });
         saveRem();
-        return { code: 200, body: { ok: true } };
+        return { code: 200, body: { ok: true, id: x.r.id, merged: x.merged, message: x.merged ? "Такая команда уже ждёт — источник добавлен в карточку" : "Напоминание добавлено" } };
+    }
+    if (op === "ran") {
+        const cmd = String(b.cmd || "").trim();
+        if (!cmd)
+            return { code: 400, body: { error: "cmd — выполненная команда" } };
+        if (b.where !== undefined && !["stand", "prod"].includes(b.where))
+            return { code: 400, body: { error: "where: stand или prod" } };
+        const code = b.code === undefined ? 0 : Number(b.code);
+        if (!Number.isInteger(code))
+            return { code: 400, body: { error: "code — код выхода (целое)" } };
+        const x = remRan({ cmd, where: b.where || "stand", by: String(b.by || "").slice(0, 80) || "мимо кнопки", code, how: "ran" });
+        return { code: 200, body: { ok: true, ...x, message: code ? "код " + code + ": карточки не закрыты" : "закрыто: " + x.closed + (x.moved ? ", в шаги прода: " + x.moved : "") } };
+    }
+    if (op === "check" && !b.id) {
+        const j = await remCheck(null);
+        return { code: 200, body: { ok: true, id: j ? j.id : null, message: j ? "Пробы в очереди: " + j.id : "Проверять нечего (или пробы уже идут)" } };
     }
     if (!r)
         return { code: 404, body: { error: "нет такого напоминания" } };
@@ -881,16 +1042,23 @@ export async function remindersOp(b) {
             return { code: 400, body: { error: e.message } };
         }
     }
+    if (op === "check") {
+        if (!checkable(r))
+            return { code: 400, body: { error: r.check ? "пробу этой карточки кнопка не выполняет" : "у карточки нет пробы (check)" } };
+        const j = await remCheck([r.id]);
+        return { code: 200, body: { ok: true, id: j ? j.id : null, message: j ? "Проба в очереди: " + j.id : "Пробы уже идут" } };
+    }
     if (op === "done") {
-        r.status = "done";
-        r.doneAt = Date.now();
-        saveRem();
-        return { code: 200, body: { ok: true } };
+        if (r.status !== "wait")
+            return { code: 200, body: { ok: true } };
+        const x = remDoneOne(r, { by: String(b.by || "").slice(0, 80) || "человек", how: "done" });
+        return { code: 200, body: { ok: true, ...x, message: x.moved ? "Сделано на стенде — шаг ждёт выката прода" : "Отмечено: сделано" } };
     }
     if (op === "dismiss") {
         r.status = "dismissed";
+        r.dismissedAt = Date.now();
         saveRem();
         return { code: 200, body: { ok: true } };
     }
-    return { code: 400, body: { error: "op: add, run, done, dismiss" } };
+    return { code: 400, body: { error: "op: add, ran, run, check, done, dismiss" } };
 }

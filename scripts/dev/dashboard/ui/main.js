@@ -1101,11 +1101,13 @@ document.addEventListener("click", async (e) => {
                 press("remrun|" + r.id, () => call("/api/reminders", { op: "run", id: r.id }), (x) => x.message);
         }
         else if (a === "remdone")
-            press("remdone|" + el.dataset.id, () => call("/api/reminders", { op: "done", id: el.dataset.id }), "Отмечено: сделано");
+            press("remdone|" + el.dataset.id, () => call("/api/reminders", { op: "done", id: el.dataset.id }), (x) => x.message || "Отмечено: сделано");
+        else if (a === "remcheck")
+            press("remchk|" + el.dataset.id, () => call("/api/reminders", { op: "check", id: el.dataset.id }), (x) => x.message);
         else if (a === "remdismiss")
             press("remdis|" + el.dataset.id, () => call("/api/reminders", { op: "dismiss", id: el.dataset.id }));
         else if (a === "remadd")
-            press("remadd", () => call("/api/reminders", { op: "add", text: $("remText").value, cmd: $("remCmd").value }), "Напоминание добавлено");
+            press("remadd", () => call("/api/reminders", { op: "add", text: $("remText").value, cmd: $("remCmd").value, ...($("remProd") && $("remProd").checked ? { prod: true } : {}) }), (x) => x.message || "Напоминание добавлено");
         else if (a === "accask")
             press("accask", () => call("/api/accept", { op: "ask" }), (r) => r.message);
         else if (a === "accrun")

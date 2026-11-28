@@ -177,6 +177,12 @@ describe("итоги и напоминания", () => {
         const r = R.reminderLines("Готово.\nПОСЛЕ ВЫКАТА: засеять демо-данные :: seed-stand\n> ПОСЛЕ ВЫКАТА СТЕНДА: проверить письма\nПОСЛЕ ВЫКАТА: ничего не нужно\nПОСЛЕ ВЫКАТА: ok");
         assert.deepEqual(r, [{ what: "засеять демо-данные", cmd: "seed-stand" }, { what: "проверить письма", cmd: "" }]);
     });
+    test("строка «ПОСЛЕ ВЫКАТА И НА ПРОДЕ» — пометка прода; третье поле «проверка:» — проба", () => {
+        assert.deepEqual(R.reminderLines("ПОСЛЕ ВЫКАТА И НА ПРОДЕ: пересев вики :: `cd x && y` :: проверка: test -f /tmp/a"), [
+            { what: "пересев вики", cmd: "cd x && y", prod: true, check: "test -f /tmp/a" },
+        ]);
+        assert.deepEqual(R.reminderLines("ПОСЛЕ ВЫКАТА ПРОДА: x y z :: q")[0], undefined, "«после выката прода» без стенда — не эта строка");
+    });
     test("с кнопки — только задача проекта без ввода", () => {
         const re = R.remCmdRe({ seed: { id: "seed", input: null }, "api-test": { id: "api-test", input: { label: "x" } } });
         assert.ok(re.test("seed"));
@@ -241,5 +247,70 @@ describe("напоминания «после выката» с командой
         const [file, args] = R.standExecArgs("cd apps/backend && npx medusa exec ./x.ts", ex);
         assert.equal(file, "ssh");
         assert.deepEqual(args.slice(-2), ["stand", "bash -lc 'cd '\\''/srv/recca'\\'' && set -a; . ./.env; set +a; cd apps/backend && npx medusa exec ./x.ts'"]);
+    });
+});
+
+describe("напоминания: одна команда — одна карточка, закрытие по событиям, шаги прода", () => {
+    const ex = { ssh: "stand", dir: "/var/www/stand", env: ". scripts/node-bin.sh && export PATH=\"$(nb):$PATH\" APP_ENV=staging &&" };
+    const seed = "cd apps/backend && TS_NODE_TRANSPILE_ONLY=true WIKI_SEED_APPLY=1 npx medusa exec ./src/scripts/seed-wiki-articles.ts";
+    test("ключ команды: пробелы, обратные кавычки и порядок переменных окружения не в счёт; значения — в счёт", () => {
+        const k = R.remCmdKey(seed);
+        assert.equal(R.remCmdKey("  cd apps/backend &&WIKI_SEED_APPLY=1   TS_NODE_TRANSPILE_ONLY=true npx medusa exec ./src/scripts/seed-wiki-articles.ts "), k);
+        assert.equal(R.remCmdKey("`" + seed + "`"), k);
+        assert.notEqual(R.remCmdKey("cd apps/backend && WV0413_BACKFILL_DAYS=120 npx medusa exec ./a.ts"), R.remCmdKey("cd apps/backend && npx medusa exec ./a.ts"));
+        assert.notEqual(R.remCmdKey("echo 'a  b'"), R.remCmdKey("echo 'a b'"), "в кавычках пробелы значимы");
+        assert.equal(R.remCmdKey(""), "");
+    });
+    test("та же команда, выполненная через ssh целиком (cd в папку стенда и префикс окружения стенда), — та же", () => {
+        const full = "cd /var/www/stand/ && . scripts/node-bin.sh && export PATH=\"$(nb):$PATH\" APP_ENV=staging && " + seed;
+        assert.equal(R.remCmdKey(full, ex), R.remCmdKey(seed, ex));
+        assert.equal(R.remCmdKey("cd /var/www/stand && " + seed, ex), R.remCmdKey(seed, ex));
+        assert.notEqual(R.remCmdKey("cd /other && " + seed, ex), R.remCmdKey(seed, ex));
+    });
+    test("шаг нужен и на проде: явное поле главнее текста; по тексту — «на проде», «и проде», «выката прода»", () => {
+        for (const t of ["тот же шаг на проде", "nginx-apply на стенде и проде", "после выката прода повторить", "на /store/ прода и стенда"])
+            assert.equal(R.remWantsProd(t), true, t);
+        for (const t of ["догнать свёртку кликов стенда", "продукт и продажи", "проверить продление"])
+            assert.equal(R.remWantsProd(t), false, t);
+        assert.equal(R.remWantsProd("на проде тоже", false), false);
+        assert.equal(R.remWantsProd("только стенд", true), true);
+        assert.equal(R.remWantsProd("на сервере Б", undefined, "сервере\\s+Б"), true, "регулярка из конфига");
+    });
+    test("слияние: в ждущую карточку стенда — источник, пометка прода и проба; закрытую и карточку прода не трогает", () => {
+        const list = [{ id: "a", text: "x", cmd: "", cmdRaw: seed, from: "wv1", status: "wait" }];
+        const m = R.remMerge(list, { cmdRaw: seed.replace(" && ", " &&  "), from: "orch", prod: true, check: "test -f a" });
+        assert.equal(m, list[0]);
+        assert.deepEqual([R.remSources(m), m.prod, m.check], [["wv1", "orch"], true, "test -f a"]);
+        R.remMerge(list, { cmdRaw: seed, from: "orch" });
+        assert.deepEqual(R.remSources(m), ["wv1", "orch"], "источник не повторяется");
+        assert.equal(R.remMerge([{ ...list[0], status: "done" }], { cmdRaw: seed }), null);
+        assert.equal(R.remMerge([{ ...list[0], stage: "prod" }], { cmdRaw: seed }), null, "на стенде шаг снова нужен — новая карточка");
+        assert.equal(R.remMerge(list, { cmdRaw: "" }), null);
+    });
+    test("ran: стенд закрывает карточки стенда, шаг прода переезжает; прод закрывает шаги прода; без прода у проекта — закрыт сразу", () => {
+        const L = () => [
+            { id: "s", cmdRaw: seed, status: "wait" },
+            { id: "p", cmdRaw: seed, status: "wait", prod: true },
+            { id: "o", cmdRaw: "npx other", status: "wait" },
+            { id: "d", cmdRaw: seed, status: "done" },
+        ];
+        let list = L();
+        assert.deepEqual(R.remApplyRan(list, { cmd: seed, where: "stand", by: "b", at: 5 }), [{ id: "s", result: "done" }, { id: "p", result: "moved" }]);
+        assert.deepEqual([list[1].stage, list[1].standDoneAt, list[1].status], ["prod", 5, "wait"]);
+        assert.deepEqual(R.remApplyRan(list, { cmd: seed, where: "prod", by: "b" }), [{ id: "p", result: "done" }]);
+        list = L();
+        assert.deepEqual(R.remApplyRan(list, { cmd: seed, where: "prod" }), [{ id: "p", result: "prod-noted" }], "прод раньше стенда — запомнить");
+        assert.deepEqual(R.remApplyRan(list, { cmd: seed, where: "stand" }).map((x) => x.result), ["done", "done"]);
+        list = L();
+        assert.deepEqual(R.remApplyRan(list, { cmd: seed, where: "stand", prodOn: false }).map((x) => x.result), ["done", "done"]);
+        assert.deepEqual(R.remApplyRan(list, { cmd: "" }), []);
+    });
+    test("повтор строки: команда закрыта после последнего выката — не заводить снова; закрыта до выката — новая карточка", () => {
+        const list = [{ id: "a", cmdRaw: seed, status: "done", doneAt: 50 }, { id: "b", cmdRaw: "npx x", status: "dismissed", dismissedAt: 50 }, { id: "c", cmdRaw: "npx old", status: "dismissed" }];
+        assert.equal(R.remRepeatOf(list, seed.replace(" &&", "  &&"), 40).id, "a");
+        assert.equal(R.remRepeatOf(list, "npx x", 40).id, "b");
+        assert.equal(R.remRepeatOf(list, seed, 60), null, "после закрытия был выкат");
+        assert.equal(R.remRepeatOf(list, "npx old", 0), null, "убрана без времени (старый код) — не в счёт");
+        assert.equal(R.remRepeatOf(list, "", 0), null);
     });
 });

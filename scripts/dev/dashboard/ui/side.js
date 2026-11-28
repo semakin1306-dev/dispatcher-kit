@@ -4,7 +4,7 @@ import { FILTER, PENDING, S } from "./state.js";
 import { $, branchLabel, agentIcon, agentState, dur, esc, gateTasks, hasMain, ls, modOn, pageScrollTop, runWhen, setHTML, SPIN } from "./core.js";
 import { lastJobOf, loadAccept, treeOf } from "./data.js";
 import { chipOf, extraChips, farOf, GROUPS, nextStep, reviewBtn, slotGroup } from "./lines.js";
-import { failedUnresolved, flakyCards, FLY_MS, pendingCards, stgCards, taskCard, trainCard, trainStatusCard } from "./tasks.js";
+import { failedUnresolved, flakyCards, FLY_MS, pendingCards, prodSteps, stgCards, taskCard, trainCard, trainStatusCard } from "./tasks.js";
 import { setSidebar, SIDEBAR, sideChatKey } from "./chat.js";
 import { DISP_KEY, dispHeader } from "./dispatcher-chat.js";
 import { NOTES } from "./dialogs.js";
@@ -206,6 +206,7 @@ function shipPanel() {
     ${main ? `<div class="sp-sec"><div class="sp-h">${esc(branchLabel("main"))} · прод <span class="mono mute" style="font-weight:400">@ ${esc(P.main)}</span></div><div class="chips">${P.mainVsOrigin && P.mainVsOrigin[0] ? `<span class="chip queued">${upM} впереди: ${P.mainVsOrigin[0]} (возможен hotfix)</span>` : `<span class="chip ok">совпадает с ${upM}</span>`}</div><div class="sub">последнее: ${esc(((P.lastMain || [])[0] || {}).subject || "")} · ${esc(((P.lastMain || [])[0] || {}).when || "")}</div></div>
     <div class="sp-sec"><div class="sp-h">В прод <span class="chip">${P.unreleased}</span></div>${(P.cars || []).map(row).join("") || '<div class="sub">Пусто: staging совпадает с main.</div>'}
       <div class="chips"><button class="sm danger" data-act="pl" data-action="release" ${P.unreleased ? "" : "disabled"}>Выкат в прод…</button></div>
+      ${prodSteps() ? `<div class="sp-h" style="margin-top:8px">Шаги после выката прода <span class="chip">${(S.reminders || []).filter((r) => r.stage === "prod" && r.st !== "done").length}</span></div><div class="tklist">${prodSteps()}</div>` : ""}
       ${P.pushDeploys ? `<div class="sub">Пуш в ${upM} сам выкатывает прод.</div>` : ""}
       <details><summary class="sub" style="cursor:pointer">Последнее в проде</summary>${(P.lastMain || []).map(row).join("")}</details></div>` : '<div class="sp-sec"><div class="sub">Отдельной прод-ветки у проекта нет: выкат в прод не ведётся.</div></div>'}`;
 }

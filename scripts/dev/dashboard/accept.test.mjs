@@ -23,6 +23,8 @@ const { S } = await import("./state.mjs");
 const { settled } = await import("./store.mjs");
 A.loadAcceptance();
 A.loadReminders();
+if (!Array.isArray(S.jobs))
+    (await import("./jobs.mjs")).loadJobs([]);
 
 // Запуск шага как у раннера: строка — в оболочку, окружение — поверх своего.
 const run = (step, write) => new Promise((res) => {
@@ -150,9 +152,87 @@ test("напоминания: строки «ПОСЛЕ ВЫКАТА» из от
     assert.ok(A.REM_CMD.test("typecheck"));
     assert.equal(A.REM_CMD.test("api-test"), false, "задача с вводом с кнопки не запускается");
     await assert.rejects(A.remRun(r2), /запуск на стенде не настроен \(release\.stand\.exec\)/);
-    assert.equal((await A.remindersOp({ op: "add", text: "проверить", cmd: "curl x" })).code, 400);
+    const add = await A.remindersOp({ op: "add", text: "проверить", cmd: "curl x" });
+    assert.equal(add.code, 200, "команда стенда — в карточку текстом; кнопка запуска — по release.stand.exec");
+    assert.equal(A.remindersList().find((x) => x.id === add.body.id).cmdRaw, "curl x");
+    assert.equal((await A.remindersOp({ op: "add", text: "проверить", cmd: "a\nb" })).code, 400, "многострочная — нет");
     assert.equal((await A.remindersOp({ op: "done", id: r1.id })).code, 200);
     assert.equal(r1.status, "done");
+});
+
+test("напоминания: одна команда — одна карточка; кнопка, ran и «Сделано» закрывают все ждущие с этой командой (28.11: три «пересева вики»)", async () => {
+    S.reminders.length = 0;
+    const seed = "cd apps/backend && TS_NODE_TRANSPILE_ONLY=true WIKI_SEED_APPLY=1 npx medusa exec ./src/scripts/seed-wiki-articles.ts";
+    A.remAddFromText("wv0001-a", "ПОСЛЕ ВЫКАТА: пересев вики-справки :: " + seed);
+    const seed2 = "cd apps/backend &&  WIKI_SEED_APPLY=1 TS_NODE_TRANSPILE_ONLY=true npx medusa exec ./src/scripts/seed-wiki-articles.ts";
+    A.remAddFromText("orchestrator@demo", "ПОСЛЕ ВЫКАТА: пересев вики, статья postback-setup :: " + seed2);
+    A.remAddFromText("orchestrator@demo", "ПОСЛЕ ВЫКАТА: пересев вики ещё раз :: `" + seed + "`");
+    assert.equal(A.remindersList().length, 1, "дубли слились");
+    const [r] = A.remindersList();
+    assert.deepEqual([r.from, r.froms], ["wv0001-a", ["orchestrator@demo"]]);
+    assert.deepEqual(A.remindersPublic()[0].fromTags.length, 2, "на странице — «от П1, ОРК»");
+    // карточки, заведённые до слияния (старый код), закрываются вместе
+    A.addReminder({ id: "old1", text: "пересев (старая)", cmd: "", cmdRaw: seed + " ", from: "x", at: 1, status: "wait" });
+    A.addReminder({ id: "old2", text: "другая команда", cmd: "", cmdRaw: "WV0413_BACKFILL_DAYS=120 npx medusa exec ./b.ts", from: "x", at: 1, status: "wait" });
+    A.remJobDone({ id: "j9", reminder: r.id, status: "ok" });
+    assert.deepEqual(A.remindersList().map((x) => x.status), ["done", "done", "wait"]);
+    assert.equal(A.remindersList()[1].doneHow, "button");
+    // мимо кнопки: код не 0 — карточки остаются; 0 — закрыты, событие в журнале
+    let x = await A.remindersOp({ op: "ran", cmd: "npx medusa exec ./b.ts  WV0413_BACKFILL_DAYS=120", where: "stand", by: "главный агент", code: 0 });
+    assert.equal(x.body.closed, 0, "другая команда — не та");
+    x = await A.remindersOp({ op: "ran", cmd: "WV0413_BACKFILL_DAYS=120  npx medusa exec ./b.ts", by: "главный агент", code: 1 });
+    assert.equal(A.remindersList()[2].status, "wait", "код 1 — не сделано");
+    x = await A.remindersOp({ op: "ran", cmd: "WV0413_BACKFILL_DAYS=120  npx medusa exec ./b.ts", by: "главный агент", code: 0 });
+    assert.deepEqual([x.code, x.body.closed, A.remindersList()[2].status, A.remindersList()[2].doneBy], [200, 1, "done", "главный агент"]);
+    // агент повторил строку в следующем докладе — команда уже выполнена после последнего выката: карточка не возвращается
+    assert.equal(A.remAddFromText("orchestrator@demo", "ПОСЛЕ ВЫКАТА: пересев вики :: " + seed), 0);
+    assert.equal(A.remindersList().filter((y) => y.status === "wait").length, 0);
+    await A.remindersOp({ op: "dismiss", id: A.remindersList()[0].id });
+    assert.equal((await A.remindersOp({ op: "ran", cmd: "x", where: "moon" })).code, 400);
+    assert.equal((await A.remindersOp({ op: "ran", cmd: "" })).code, 400);
+});
+
+test("напоминания: шаг и для прода — после стенда переезжает в шаги прода, закрывается на проде (поле prod главнее текста)", async () => {
+    S.reminders.length = 0;
+    let x = await A.remindersOp({ op: "add", text: "открыть заголовок в CORS", cmd: "bash scripts/cors.sh", prod: true, from: "orchestrator@demo" });
+    const r = A.remindersList().find((y) => y.id === x.body.id);
+    assert.equal(r.prod, true);
+    A.remAddFromText("wv0001-a", "ПОСЛЕ ВЫКАТА: пересев вики; после выката прода — тот же шаг на проде :: npx seed-wiki");
+    A.remAddFromText("wv0001-a", "ПОСЛЕ ВЫКАТА И НА ПРОДЕ: перестроить индекс :: npx reindex");
+    x = await A.remindersOp({ op: "add", text: "на проде не нужно, только стенд", cmd: "npx only-stand", prod: false });
+    assert.deepEqual(A.remindersList().map((y) => !!y.prod), [true, true, true, false], "явное поле, текст «на проде», пометка строки; prod:false главнее текста");
+    x = await A.remindersOp({ op: "ran", cmd: "bash  scripts/cors.sh", where: "stand", by: "run-on-stand", code: 0 });
+    assert.deepEqual([x.body.closed, x.body.moved, r.status, r.stage], [0, 1, "wait", "prod"]);
+    const pub = A.remindersPublic().find((y) => y.id === r.id);
+    assert.deepEqual([pub.stage, pub.st], ["prod", "prodwait"]);
+    await assert.rejects(A.remRun(r), /шаг прода кнопка не выполняет/);
+    x = await A.remindersOp({ op: "ran", cmd: "bash scripts/cors.sh", where: "stand", code: 0 });
+    assert.equal(x.body.moved + x.body.closed, 0, "на стенде уже сделано — повтор ничего не меняет");
+    x = await A.remindersOp({ op: "ran", cmd: "bash scripts/cors.sh", where: "prod", by: "владелец", code: 0 });
+    assert.deepEqual([x.body.closed, r.status], [1, "done"]);
+    // «Сделано» на стенде у шага прода — переезд; второе «Сделано» — закрыт
+    const s2 = A.remindersList()[1];
+    x = await A.remindersOp({ op: "done", id: s2.id });
+    assert.deepEqual([x.body.moved, s2.stage, s2.status], [1, "prod", "wait"]);
+    x = await A.remindersOp({ op: "done", id: s2.id });
+    assert.equal(s2.status, "done");
+    // сделано на проде раньше стенда: после стенда — закрыт сразу
+    const s3 = A.remindersList()[2];
+    await A.remindersOp({ op: "ran", cmd: "npx reindex", where: "prod", code: 0 });
+    assert.equal(s3.status, "wait");
+    await A.remindersOp({ op: "ran", cmd: "npx reindex", code: 0 });
+    assert.equal(s3.status, "done");
+});
+
+test("напоминания: проба check — поле карточки; без пробы кнопка «Проверить» отказывает, без release.stand.exec команда не проба", async () => {
+    S.reminders.length = 0;
+    A.remAddFromText("wv0001-a", "ПОСЛЕ ВЫКАТА: засеять справку :: npx seed :: проверка: test -f /tmp/seeded");
+    const [r] = A.remindersList();
+    assert.equal(r.check, "test -f /tmp/seeded");
+    const pub = A.remindersPublic()[0];
+    assert.equal(pub.checkMode, "", "у демо нет release.stand.exec — пробу не на чем выполнить");
+    assert.equal((await A.remindersOp({ op: "check", id: r.id })).code, 400);
+    assert.equal((await A.remindersOp({ op: "check" })).body.id, null, "проверять нечего — задачи нет");
 });
 
 test("модуль выключен (у демо-проекта нет accept.run) — действия панели отвечают 404, опрос агентов не идёт", async () => {

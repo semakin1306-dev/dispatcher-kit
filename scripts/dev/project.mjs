@@ -288,6 +288,15 @@ export function validateProject(raw) {
         }
       }
     }
+    // reminders — карточки «После выката»: prodRe — регулярка текста «шаг нужен и на проде», checkSec — предел пробы «уже сделано?»
+    if (release.reminders !== undefined) {
+      const rm = release.reminders
+      if (!isObj(rm)) E("release.reminders", "ожидается объект { prodRe?, checkSec? }")
+      else {
+        if (rm.prodRe !== undefined) { let ok = isStr(rm.prodRe); if (ok) try { new RegExp(rm.prodRe, "i") } catch { ok = false } if (!ok) E("release.reminders.prodRe", "регулярка (строка)") }
+        if (rm.checkSec !== undefined && !(Number.isInteger(rm.checkSec) && rm.checkSec > 0 && rm.checkSec <= 3600)) E("release.reminders.checkSec", "целое число секунд 1…3600")
+      }
+    }
     if (isObj(release.prod)) {
       optStr(release.prod, "release.prod", "run"); optStr(release.prod, "release.prod", "verify"); optBool(release.prod, "release.prod", "pushDeploys")
       if (isObj(raw.repo) && isObj(raw.repo.upstream) && raw.repo.upstream.main == null) E("release.prod", "выкат прода описан, а прод-ветки нет: задайте `repo.upstream.main`")
@@ -563,6 +572,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
           deny: rel.stand.exec.deny || STAND_EXEC_DENY,
         } : null,
       },
+      reminders: { prodRe: (isObj(rel.reminders) && rel.reminders.prodRe) || "", checkSec: (isObj(rel.reminders) && rel.reminders.checkSec) || 120 },
       prod: { run: (rel.prod && rel.prod.run) || "", verify: (rel.prod && rel.prod.verify) || "", pushDeploys: !!(rel.prod && rel.prod.pushDeploys) },
     },
     fullRun: raw.fullRun && isObj(raw.fullRun) ? {

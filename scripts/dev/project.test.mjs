@@ -418,3 +418,13 @@ test("release.stand.exec: хост и папка обязательны, deny �
   const bad = demo(); bad.release = { stand: { exec: { ssh: "a b" } } }
   assert.ok(paths(validateProject(bad).errors).includes("release.stand.exec"))
 })
+
+test("release.reminders: prodRe — регулярка, checkSec — 1…3600 с; по умолчанию встроенная регулярка и 120 с", () => {
+  assert.deepEqual(normalizeProject(demo()).release.reminders, { prodRe: "", checkSec: 120 })
+  const ok = demo(); ok.release = { ...(ok.release || {}), reminders: { prodRe: "на\\s+бою", checkSec: 30 } }
+  assert.deepEqual(validateProject(ok).errors, [])
+  assert.deepEqual(normalizeProject(ok).release.reminders, { prodRe: "на\\s+бою", checkSec: 30 })
+  const bad = demo(); bad.release = { reminders: { prodRe: "(", checkSec: 0 } }
+  const p = paths(validateProject(bad).errors)
+  assert.ok(p.includes("release.reminders.prodRe") && p.includes("release.reminders.checkSec"), String(p))
+})

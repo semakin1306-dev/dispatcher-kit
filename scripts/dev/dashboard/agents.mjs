@@ -104,7 +104,7 @@ export function genSlotPrompt(key) {
   return (persona ? persona + "\n\n=====\nЗАДАЧА СЛОТА\n=====\n\n" : "") + task + "\n"
 }
 
-const AFTER_DEPLOY = prompt("after-deploy")
+const AFTER_DEPLOY = prompt("after-deploy", { standRun: fwd(HOME) + "/scripts/dev/run-on-stand.mjs" })
 
 /** Правила оркестратора: постоянные — первыми; эпик и список слотов (меняются с новыми волнами) — последним абзацем. */
 function orchSystemPrompt(key) {

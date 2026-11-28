@@ -385,22 +385,223 @@ export function summaryText(accepted, rejected) {
 }
 
 // ───────────────────────────── напоминания «ПОСЛЕ ВЫКАТА» ─────────────────────────────
-// Агент пишет строку «ПОСЛЕ ВЫКАТА: что сделать :: задача» — она становится карточкой, которая висит, пока не сделано.
-// С кнопки запускается только задача проекта без ввода (id из tasks конфига); прочие команды — только текстом.
+// Агент пишет строку «ПОСЛЕ ВЫКАТА: что сделать :: команда» — она становится карточкой, которая висит, пока не сделано.
+// С кнопки запускается задача проекта без ввода (id из tasks конфига) или команда на стенде (release.stand.exec).
+// «ПОСЛЕ ВЫКАТА И НА ПРОДЕ: …» — шаг нужен и на проде: выполненный на стенде, он переезжает в шаги выката прода.
+// Третье поле «:: проверка: <команда>» — проба «уже сделано?» (код 0 — сделано): один раз после выката стенда и по кнопке.
 
-export const REM_LINE = /^[\s>*_-]*ПОСЛЕ\s+ВЫКАТА(?:\s+СТЕНДА)?\s*:\s*(.+)$/gim;
+export const REM_LINE = /^[\s>*_-]*ПОСЛЕ\s+ВЫКАТА(?:\s+СТЕНДА)?(\s+И\s+(?:НА\s+)?ПРОД[АЕ]?)?\s*:\s*(.+)$/gim;
 const NOTHING_TO_DO = /^\s*(нет|ничего|не\s+нужн|не\s+требу|без\s)|\bне\s+нужн|\bне\s+требуется|обычн\w+\s+выкат\w*\s+(хватит|достаточно)/i;
+const CHECK_PART = /^(?:проверка|проба|check)\s*:?\s*(.+)$/i;
+const unquote = (x) => String(x || "").replace(/^`+|`+$/g, "").trim();
 
-/** Строки «ПОСЛЕ ВЫКАТА» из текста агента → [{ what, cmd }]. «Делать нечего» без команды напоминанием не становится. */
+/**
+ * Строки «ПОСЛЕ ВЫКАТА» из текста агента → [{ what, cmd, prod?, check? }]. «Делать нечего» без команды напоминанием
+ * не становится. prod — явная пометка «И НА ПРОДЕ» в начале строки; check — третье поле «проверка: <команда>».
+ */
 export function reminderLines(text) {
     const out = [];
     for (const m of String(text || "").matchAll(REM_LINE)) {
-        const [what, cmdRaw] = m[1].split(/\s*::\s*/), cmd = String(cmdRaw || "").replace(/^`+|`+$/g, "").trim();
+        const [what, cmdRaw, ...rest] = m[2].split(/\s*::\s*/), cmd = unquote(cmdRaw);
         if (!what || what.trim().length < 4)
             continue;
         if (!cmd && NOTHING_TO_DO.test(what))
             continue;
-        out.push({ what: what.trim().slice(0, 500), cmd: cmd.slice(0, 300) });
+        const chk = rest.map((x) => CHECK_PART.exec(x.trim())).find(Boolean);
+        out.push({ what: what.trim().slice(0, 500), cmd: cmd.slice(0, 300), ...(m[1] ? { prod: true } : {}), ...(chk ? { check: unquote(chk[1]).slice(0, 300) } : {}) });
+    }
+    return out;
+}
+
+/**
+ * Текст напоминания говорит, что шаг нужен и на проде (запасной путь, когда явной пометки нет): «на проде», «и проде»,
+ * «после выката прода», «прода и стенда». Регулярку можно заменить конфигом (release.reminders.prodRe).
+ */
+export const PROD_TEXT_RE = "(?<![а-яё])(?:на|в|и)\\s+проде(?![а-яё])|(?<![а-яё])выкат[а-яё]*\\s+(?:в\\s+)?прода?(?![а-яё])|(?<![а-яё])прода\\s+и\\s+стенда(?![а-яё])";
+/** Нужен ли шаг и на проде: явное поле (true/false) главнее текста. */
+export function remWantsProd(text, explicit, re = PROD_TEXT_RE) {
+    if (explicit === true || explicit === false)
+        return explicit;
+    try {
+        return new RegExp(re, "i").test(String(text || ""));
+    }
+    catch {
+        return false;
+    }
+}
+
+// ── одна команда — одна карточка ──
+const SEP = new Set(["&&", "||", ";", "|"]);
+/** Слова оболочки: пробелы вне кавычек делят, «&&», «||», «;», «|» вне кавычек — отдельные слова. Кавычки остаются. */
+export function shWords(cmd) {
+    const out = [], s = String(cmd || "");
+    let cur = "", q = "";
+    const flush = () => { if (cur) out.push(cur); cur = ""; };
+    for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (q) {
+            cur += c;
+            if (c === q)
+                q = "";
+            continue;
+        }
+        if (c === "'" || c === '"') {
+            q = c;
+            cur += c;
+        }
+        else if (/\s/.test(c))
+            flush();
+        else if ((c === "&" || c === "|") && s[i + 1] === c) {
+            flush();
+            out.push(c + c);
+            i++;
+        }
+        else if (c === ";" || c === "|") {
+            flush();
+            out.push(c);
+        }
+        else
+            cur += c;
+    }
+    flush();
+    return out;
+}
+const ENV_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/** Команда → куски между «&&», «;», «||», «|» (каждый — слова, присваивания окружения в начале отсортированы) и разделители. */
+function cmdSegs(cmd) {
+    const segs = [[]], seps = [];
+    for (const w of shWords(cmd)) {
+        if (SEP.has(w)) {
+            seps.push(w);
+            segs.push([]);
+        }
+        else
+            segs[segs.length - 1].push(w);
+    }
+    return { segs: segs.map((ws) => {
+        let i = 0;
+        while (i < ws.length && ENV_WORD.test(ws[i]))
+            i++;
+        return [...ws.slice(0, i).sort(), ...ws.slice(i)].join(" ");
+    }), seps };
+}
+const trimDir = (d) => String(d || "").trim().replace(/^["']|["']$/g, "").replace(/\/+$/, "");
+
+/**
+ * Ключ сравнения команд напоминаний: лишние пробелы и обратные кавычки не в счёт, присваивания окружения в начале каждого
+ * куска — в одном порядке; ведущие «cd <папка стенда>» и префикс окружения стенда (release.stand.exec dir, env) снимаются —
+ * та же команда, выполненная через ssh целиком, совпадает с командой карточки. Пустая команда — "".
+ */
+export function remCmdKey(cmd, exec = null) {
+    const c = unquote(cmd);
+    if (!c)
+        return "";
+    let { segs, seps } = cmdSegs(c);
+    const dir = trimDir(exec && exec.dir), env = exec && exec.env ? cmdSegs(exec.env).segs.filter(Boolean) : [];
+    const drop = (n) => { segs = segs.slice(n); seps = seps.slice(n); };
+    for (let changed = true; changed && segs.length > 1;) {
+        changed = false;
+        const m = /^cd\s+(\S+)$/.exec(segs[0]);
+        if (m && (trimDir(m[1]) === "." || (dir && trimDir(m[1]) === dir)) && seps[0] === "&&") {
+            drop(1);
+            changed = true;
+        }
+        else if (env.length && segs.length > env.length && env.every((e, i) => segs[i] === e)) {
+            drop(env.length);
+            changed = true;
+        }
+    }
+    return segs.map((x, i) => x + (i < seps.length ? " " + seps[i] : "")).join(" ").trim();
+}
+
+/** Команда карточки (задача проекта или команда стенда). */
+export const remCmdOf = (r) => (r && (r.cmd || r.cmdRaw)) || "";
+/** Этап карточки: "stand" — ждёт выката стенда, "prod" — выполнена на стенде, ждёт прода. */
+export const remStage = (r) => (r && r.stage) || "stand";
+/** Источники карточки: первый — кто завёл, дальше — кто прислал ту же команду. */
+export const remSources = (r) => [...new Set([r.from, ...(r.froms || [])].filter(Boolean))];
+const waiting = (r) => r && r.status === "wait";
+
+/**
+ * Новая карточка с командой, как у ждущей карточки стенда, не заводится: источник, пометка прода и проба добавляются в
+ * существующую. → существующая карточка (изменённая) или null — заводить новую.
+ */
+export function remMerge(list, rec, exec = null) {
+    const key = remCmdKey(remCmdOf(rec), exec);
+    if (!key)
+        return null;
+    const r = (list || []).find((x) => waiting(x) && remStage(x) === "stand" && remCmdKey(remCmdOf(x), exec) === key);
+    if (!r)
+        return null;
+    if (rec.from && !remSources(r).includes(rec.from))
+        r.froms = [...(r.froms || []), rec.from];
+    if (rec.prod && !r.prod)
+        r.prod = true;
+    if (rec.check && !r.check)
+        r.check = rec.check;
+    return r;
+}
+
+/**
+ * Повтор уже закрытого: агенты повторяют строку «ПОСЛЕ ВЫКАТА» в следующих докладах. Карточка с той же командой, закрытая
+ * (сделана или убрана) позже since — последнего выката стенда, — значит, на стенде с тех пор ничего нового: повтор не
+ * заводит карточку снова. После нового выката та же строка — новая карточка. → закрытая карточка или null.
+ */
+export function remRepeatOf(list, cmd, since, exec = null) {
+    const key = remCmdKey(cmd, exec);
+    if (!key)
+        return null;
+    return (list || []).find((r) => {
+        const at = r.status === "done" ? r.doneAt : r.status === "dismissed" ? r.dismissedAt : 0;
+        return at && at > since && remCmdKey(remCmdOf(r), exec) === key;
+    }) || null;
+}
+
+/**
+ * Карточка выполнена там-то (where: "stand" | "prod"). На стенде: шаг, нужный и проду, переезжает в шаги прода (stage
+ * "prod"), если на проде его ещё не сделали; иначе — закрыт. На проде: карточка этапа прода — закрыта; ещё не сделанная
+ * на стенде, но нужная проду, — запоминает, что прод сделан. prodOn — у проекта есть прод (иначе пометка прода не в счёт).
+ * → "done" | "moved" | "" (не изменилась).
+ */
+export function remClose(r, { where = "stand", at = Date.now(), by = "", how = "", prodOn = true } = {}) {
+    if (!waiting(r))
+        return "";
+    const done = () => {
+        Object.assign(r, { status: "done", doneAt: at, doneBy: by, doneHow: how });
+        return "done";
+    };
+    if (where === "prod") {
+        if (remStage(r) === "prod")
+            return done();
+        if (r.prod && prodOn && !r.prodDoneAt) {
+            r.prodDoneAt = at;
+            return "";
+        }
+        return "";
+    }
+    if (remStage(r) !== "stand")
+        return "";
+    if (r.prod && prodOn && !r.prodDoneAt) {
+        Object.assign(r, { stage: "prod", standDoneAt: at, standBy: by, standHow: how });
+        return "moved";
+    }
+    return done();
+}
+
+/**
+ * Команда выполнена мимо карточки (или кнопкой одной из них): все ждущие карточки с той же командой на этом этапе
+ * закрываются (remClose). → [{ id, result }] — только изменённые.
+ */
+export function remApplyRan(list, { cmd, where = "stand", at = Date.now(), by = "", how = "", exec = null, prodOn = true }) {
+    const key = remCmdKey(cmd, exec), out = [];
+    if (!key)
+        return out;
+    for (const r of list || []) {
+        if (!waiting(r) || remCmdKey(remCmdOf(r), exec) !== key)
+            continue;
+        const before = r.prodDoneAt, res = remClose(r, { where, at, by, how, prodOn });
+        if (res || r.prodDoneAt !== before)
+            out.push({ id: r.id, result: res || "prod-noted" });
     }
     return out;
 }

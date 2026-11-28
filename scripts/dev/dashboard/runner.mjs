@@ -32,7 +32,7 @@ import { shardApi } from "./shard.mjs";
 import { localServices, usesServices } from "./services.mjs";
 import { inboxCards } from "./inbox.mjs";
 import { addJob, jobList, keepLastJobs, nextSeq } from "./jobs.mjs";
-import { acceptAsk, remindersList, saveRem } from "./accept.mjs";
+import { acceptAsk, remCheck, remJobDone } from "./accept.mjs";
 import { agents, push, recordRelay, slotOf } from "./agents.mjs";
 import { autoChain, autoTrain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
@@ -942,17 +942,20 @@ export async function runJob(job) {
                 rebuildOne(t.key).then(() => kickTrainLate(t.key)).catch((e) => console.error("поезд после влива:", t.key, e.message));
         }, 3000);
     }
+    // кнопка напоминания с кодом 0 закрывает карточку и все ждущие карточки той же команды (шаг прода — переезжает)
     if (job.reminder && job.status === "ok") {
-        const r = remindersList().find((x) => x.id === job.reminder);
-        if (r) {
-            r.status = "done";
-            r.doneAt = Date.now();
-            saveRem();
+        try {
+            remJobDone(job);
+        }
+        catch (e) {
+            console.error("напоминание:", e.message);
         }
     }
     if (job.task === "deploy-staging" && job.status === "ok")
         setTimeout(() => {
             rebuildFresh().then(() => acceptAsk(null)).catch((e) => console.error("приёмка: опрос после выката:", e.message));
+            // проба «уже сделано?» у напоминаний — один раз на выкат, не по таймеру
+            remCheck(null, { why: "после выката стенда " + job.id }).catch((e) => console.error("пробы напоминаний:", e.message));
         }, 5000);
     try {
         if (job.task === "review") {

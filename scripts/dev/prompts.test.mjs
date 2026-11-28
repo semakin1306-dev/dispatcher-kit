@@ -143,10 +143,11 @@ function cases() {
 // Куски, которые не видны через публичные функции на конфиге примера (модуль выключен, текст внутри асинхронной станции):
 // эталон — сам файл подсказки. piece.<имя> в эталоне — текст файла <имя>.md.
 const PIECES = ["after-deploy", "red-proof-ask"]
+const PIECE_VARS = { "after-deploy": { standRun: "/opt/dispatcher-kit/scripts/dev/run-on-stand.mjs" } }
 
 test("эталон: итоговые подсказки агентам не изменились (вынос в файлы — без единого знака разницы)", () => {
   const got = cases()
-  for (const n of PIECES) got["piece." + n] = prompt(n)
+  for (const n of PIECES) got["piece." + n] = prompt(n, PIECE_VARS[n] || {})
   if (process.env.DK_PROMPTS_GOLDEN === "write") {
     fs.writeFileSync(GOLDEN, JSON.stringify(got, null, 2) + "\n")
     return

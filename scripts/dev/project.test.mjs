@@ -379,3 +379,21 @@ test("stations.afterMerge: задачи из tasks, пути — список; �
     assert.ok(paths(validateProject(bad).errors).includes(p), p)
   }
 })
+
+test("tasks.<id>.split и machines.<id>.procs: проверка и нормализация деления по машинам", () => {
+  const raw = demo(), withInput = Object.keys(raw.tasks).find((id) => raw.tasks[id].input), noInput = Object.keys(raw.tasks).find((id) => !raw.tasks[id].input)
+  raw.tasks[withInput].split = { minFiles: 8 }
+  raw.tasks[noInput].split = { mode: "shard", maxParts: 2 }
+  raw.machines = { ...(raw.machines || {}), local: { ...((raw.machines || {}).local || {}), procs: { env: "JEST_MAX_WORKERS", max: 4 } } }
+  assert.deepEqual(validateProject(raw).errors, [])
+  const n = normalizeProject(raw)
+  assert.deepEqual(n.tasks[withInput].split, { mode: "files", from: "input", dir: "", minFiles: 8, minSec: 120, maxParts: 4, timeRe: "" })
+  assert.equal(n.tasks[noInput].split.mode, "shard")
+  assert.deepEqual(n.machines.local.procs, { env: "JEST_MAX_WORKERS", per: 1, max: 4 })
+  assert.equal(normalizeProject(demo()).tasks[withInput].split, null)
+  const bad = demo()
+  bad.tasks[noInput].split = { minFiles: 0 }
+  bad.machines = { local: { procs: { env: "bad name" } } }
+  const p = paths(validateProject(bad).errors)
+  for (const k of ["tasks." + noInput + ".split", "tasks." + noInput + ".split.minFiles", "machines.local.procs"]) assert.ok(p.includes(k), k + " в " + p)
+})

@@ -185,6 +185,7 @@ export function validateProject(raw) {
           if (!ok) E(p + "." + k, "ожидается непустой регэксп (строка)")
         }
       if (t.naList !== undefined && t.naLog === undefined) E(p + ".naList", "naList работает только вместе с naLog")
+      if (t.split !== undefined) validateSplit(t.split, t, p + ".split", E)
     }
   }
   const refTasks = (list, p) => {
@@ -372,12 +373,32 @@ function validateMachines(machines, p0, E) {
       if (!isStrList(m.lanes) || !m.lanes.every((l) => ID_RE.test(l))) E(p + ".lanes", "дорожки — список id (строчная латиница, цифры, дефис)")
       else m.lanes.forEach((l) => servedLanes.add(l))
     } else anyServesAll = true
+    if (m.procs !== undefined && !(isObj(m.procs) && isStr(m.procs.env) && /^[A-Z_][A-Z0-9_]*$/.test(m.procs.env) &&
+      ["per", "max"].every((k) => m.procs[k] === undefined || (Number.isInteger(m.procs[k]) && m.procs[k] >= 1))))
+      E(p + ".procs", "procs — { env: ИМЯ_ПЕРЕМЕННОЙ, per?: целое, max?: целое } (процессы задачи, когда она на машине одна)")
     if (m.services !== undefined) {
       if (!Array.isArray(m.services)) E(p + ".services", "ожидается список служб { name, up, down?, check? }")
       else m.services.forEach((s, i) => { if (!isObj(s) || !isStr(s.name) || !isStr(s.up)) E(`${p}.services[${i}]`, "служба — объект с `name` и командой запуска `up`") })
     }
   }
   return { servedLanes, anyServesAll }
+}
+
+/** Деление задачи по машинам: { mode: files|shard, from: input|dir, dir, minFiles, minSec, maxParts, timeRe }. */
+export const SPLIT_MODES = ["files", "shard"]
+function validateSplit(sp, t, p, E) {
+  if (!isObj(sp)) { E(p, "ожидается объект { mode?, from?, dir?, minFiles?, minSec?, maxParts?, timeRe? }"); return }
+  if (sp.mode !== undefined && !SPLIT_MODES.includes(sp.mode)) E(p + ".mode", "вид деления — один из: " + SPLIT_MODES.join(", "))
+  if (sp.from !== undefined && !["input", "dir"].includes(sp.from)) E(p + ".from", "откуда файлы — input (ввод задачи) или dir (каталог)")
+  if (sp.from === "dir" && !isStr(sp.dir)) E(p + ".dir", "для from: dir нужен каталог спек (путь от корня репозитория)")
+  if ((sp.mode || "files") === "files" && !(isObj(t) && isObj(t.input))) E(p, "деление по файлам — только у задачи с вводом (ввод части — её файлы)")
+  for (const k of ["minFiles", "maxParts"]) if (sp[k] !== undefined && !(Number.isInteger(sp[k]) && sp[k] >= 1)) E(p + "." + k, "целое от 1")
+  if (sp.minSec !== undefined && !(typeof sp.minSec === "number" && sp.minSec >= 0)) E(p + ".minSec", "секунды — число от 0")
+  if (sp.timeRe !== undefined) {
+    let ok = isStr(sp.timeRe)
+    if (ok) try { ok = captureGroups(new RegExp(sp.timeRe)) >= 2 } catch { ok = false }
+    if (!ok) E(p + ".timeRe", "регулярка строки журнала: группа 1 — файл, группа 2 (или 3) — секунды")
+  }
 }
 
 function validateLimits(limits, p, E) {
@@ -428,6 +449,10 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       cwd: t.cwd ? fwd(t.cwd).replace(/\/+$/, "") : "", lane: t.lane || "main",
       parser: t.parser || "exit-code", gate: !!t.gate, timeoutMin: t.timeoutMin || 30,
       naLog: t.naLog || "", naList: t.naList || "",
+      split: isObj(t.split) ? {
+        mode: t.split.mode || "files", from: t.split.from || "input", dir: t.split.dir ? fwd(t.split.dir).replace(/\/+$/, "") : "",
+        minFiles: t.split.minFiles || 6, minSec: t.split.minSec ?? 120, maxParts: t.split.maxParts || 4, timeRe: t.split.timeRe || "",
+      } : null,
     }
   }
   const areas = {}
@@ -450,6 +475,8 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     // laneMax — потолок одновременных прогонов дорожки на машине ({ "db": 4 }), сверх него места дорожке не даются.
     prefer: m.prefer === true, laneMax: isObj(m.laneMax) ? { ...m.laneMax } : null,
     view: m.view === true, // экран прогонов этой машины (laptop-view.mjs): окно на машине, данные — только чтение отсюда
+    // procs — число процессов задачи, когда она на машине одна (split-rules.mjs procsFor): { env, per, max }
+    procs: isObj(m.procs) ? { env: m.procs.env, per: m.procs.per || 1, max: m.procs.max || m.procs.per || 1 } : null,
   })
   machines.local = mk("local", rawMachines.local || {})
   for (const [id, m] of Object.entries(rawMachines)) if (id !== "local") machines[id] = mk(id, m)

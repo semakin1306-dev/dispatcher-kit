@@ -36,6 +36,7 @@ import { acceptAsk, remindersList, saveRem } from "./accept.mjs";
 import { agents, push, recordRelay, slotOf } from "./agents.mjs";
 import { autoChain, autoTrain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
+import { SPLIT_LANE, coordinatorStep, envPrefix, planSplit, procsEnv, recordTimes, splitCfg } from "./split.mjs";
 import { ANSI, DATA, DRY, FINAL, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
 import { infraFailure, infraRequeueDue } from "./host-health.mjs";
 import { NEED_PKGS, drainState, orchFollow } from "./epics.mjs";
@@ -148,7 +149,8 @@ export const procs = new Map();
 // ───────────────────────────── дорожки ─────────────────────────────
 
 /** Служебные дорожки диспетчерской и их пределы. */
-export const LANE_MAX = { ops: 1, prep: 1, review: 2, commit: 4 };
+// split — родители деления задачи по машинам (split.mjs): места не занимают, только ждут свои части.
+export const LANE_MAX = { ops: 1, prep: 1, review: 2, commit: 4, [SPLIT_LANE]: 16 };
 const LOCAL = PROJECT.machines.local;
 /** Дорожки задач проекта. */
 export const PROJECT_LANES = [...new Set(Object.values(TASKS).map((t) => t.lane))];
@@ -406,7 +408,7 @@ export const HEAVY = new Set(["train"]);
 const placedTrain = (j) => HEAVY.has(j.task) && PROJECT_LANES.includes(j.lane);
 /** Прогон берёт место через модуль машин: задача проекта или поезд в дорожке задач. */
 const PROJECT_LOCAL_PREFER = !!(((PROJECT || {}).machines || {}).local || {}).prefer;
-const takesPlace = (j) => !!REMOTE_TASKS[j.task] || placedTrain(j);
+const takesPlace = (j) => !j.splitParent && (!!REMOTE_TASKS[j.task] || placedTrain(j));
 /** Прогон берёт место через модуль машин: машины включены, задача проекта (или поезд в её дорожке), у слота есть папка. */
 export const remoteEligible = (j) => remoteOn() && takesPlace(j) && (j.tree === "orchestrator-staging" || !!(treeByKey(j.tree) || {}).path);
 // Требования к месту: сколько прогон ждёт (правило мест со временем пускает его на эту машину) и тяжёлый ли он.
@@ -707,7 +709,7 @@ export async function runJob(job) {
         job.suiteDone = {};
         job.suiteExp = suiteExpected(job);
         // прогон со списком спек знает, чего ждать: спеки без итога при долгой тишине — висящие
-        if (job.suiteExp.length)
+        if (job.suiteExp.length && !job.splitParent)
             job.hangList = job.suiteExp;
     }
     // Висящие спеки: прогон знает список спек, часть из них без итога, а вывод давно молчит — снять и назвать эти спеки
@@ -737,7 +739,8 @@ export async function runJob(job) {
     // away — прогон на месте удалённой машины; remoteRun — вся задача проекта идёт там одной командой (у поезда там идут
     // только проверки состава — его шагом `on: "remote"`)
     const away = onRemote(job), remoteRun = away && !!REMOTE_TASKS[job.task];
-    const limMin = limitOf(job.task);
+    // у родителя деления предела нет: части ждут мест в очереди, у каждой — свой предел
+    const limMin = job.splitParent ? 0 : limitOf(job.task);
     const limTimer = limMin ? setTimeout(() => {
         if (markHung(Math.round((Date.now() - (job.lastOutAt || job.startedAt)) / 60000)))
             return;
@@ -753,7 +756,7 @@ export async function runJob(job) {
     }, limMin * 60000) : null;
     let code = 0, softFail = 0, si = 0;
     // службы этой машины (machines.local.services) — перед прогоном, которому они нужны; удалённая машина поднимает свои сама
-    const svcRun = !away && usesServices(job, TASKS) ? { jobId: job.id, key: job.tree, cwd: trPath || MAIN } : null;
+    const svcRun = !away && !job.splitParent && usesServices(job, TASKS) ? { jobId: job.id, key: job.tree, cwd: trPath || MAIN } : null;
     if (svcRun) {
         code = await localServices().up(svcRun, write, (c) => procs.set(job.id, c));
         procs.delete(job.id);
@@ -762,6 +765,10 @@ export async function runJob(job) {
         else if (code)
             write(`\n✗ службы этой машины не готовы (код ${code}) — команды прогона не запускались\n`);
     }
+    // переменные прогона: части деления (DISPATCHER_SHARD…) и число процессов задачи, если на машине она одна
+    const runEnv = { ...(job.env || {}), ...(job.splitParent ? {} : procsEnv(job) || {}) };
+    if (Object.keys(runEnv).length && !job.splitParent)
+        write("переменные прогона: " + Object.entries(runEnv).map(([k, v]) => k + "=" + v).join(" ") + "\n");
     if (remoteRun) {
         // прогон на удалённой машине: снимок кода слота → машина → проверка; вывод идёт в тот же лог и разбор
         job.step = 1;
@@ -772,7 +779,7 @@ export async function runJob(job) {
                     jobId: job.id,
                     key: job.tree,
                     cwd: trPath,
-                    cmd: remoteCmdFor(job.task, job.input),
+                    cmd: envPrefix(runEnv) + remoteCmdFor(job.task, job.input),
                     lane: job.lane,
                     heavy: !!REMOTE_TASKS[job.task].heavy,
                 },
@@ -810,7 +817,7 @@ export async function runJob(job) {
             }
             continue;
         }
-        code = await spawnStep(job, step, write);
+        code = await spawnStep(job, Object.keys(runEnv).length ? { ...step, env: { ...runEnv, ...(step.env || {}) } } : step, write);
         if (code !== 0 && step.ignore && !job.cancelled) {
             write("\n(код " + code + " — для этого шага не важен)\n");
             code = 0;
@@ -959,19 +966,30 @@ export async function runJob(job) {
         console.error("ревью:", e.message);
     }
     try {
-        recordSpecs(job);
+        recordTimes(job);
+    }
+    catch (e) {
+        console.error("замеры сьютов:", e.message);
+    }
+    // часть деления — не самостоятельный прогон: история спек, повтор, итог агенту и автопоезд идут по её родителю
+    const part = !!job.splitOf;
+    try {
+        if (!part)
+            recordSpecs(job);
     }
     catch (e) {
         console.error("история спек:", e.message);
     }
     try {
-        autoRetry(job);
+        if (!part)
+            autoRetry(job);
     }
     catch (e) {
         console.error("автоповтор:", e.message);
     }
     try {
-        foreignRedBaseline(job);
+        if (!part)
+            foreignRedBaseline(job);
     }
     catch (e) {
         console.error("сверка чужого красного:", e.message);
@@ -988,7 +1006,8 @@ export async function runJob(job) {
         console.error("поезд:", e.message);
     }
     try {
-        queueResult(job);
+        if (!part)
+            queueResult(job);
     }
     catch { }
     if (job.pipeline && job.status === "ok")
@@ -1024,7 +1043,7 @@ export async function runJob(job) {
     catch (e) {
         console.error("наборы после влива:", e.message);
     }
-    if (job.status === "ok")
+    if (job.status === "ok" && !part)
         setTimeout(() => autoTrain(job), 3000);
     out.end(`\n── ${job.status} (код ${code}) за ${Math.round((job.endedAt - job.startedAt) / 1000)} с ──\n`);
     save();
@@ -1116,6 +1135,19 @@ async function enqueueRun({ treeKey, cwd, label, taskId, input, steps, lane, pro
         if (no)
             throw new Error(no);
     }
+    // Деление по машинам: у задачи с `split` большой набор ставится родителем, который ставит части (split.mjs).
+    if (!extra.splitOf && !extra.noSplit && !extra.pipeline && !extra.train && !extra.fullRun && splitCfg(taskId) && TASKS[taskId]) {
+        const plan = await planSplit({ cwd, taskId, input: input || "", lane }).catch((e) => {
+            console.error("деление по машинам:", e.message);
+            return null;
+        });
+        if (plan) {
+            steps = [coordinatorStep(plan, { treeKey, cwd, label, taskId, lane, stepFor: (inp) => stepOfTask(TASKS[taskId], cwd, inp), extra: { by: extra.by || "" } })];
+            extra = { ...extra, splitParent: { n: plan.parts.length, mode: plan.mode, why: plan.why } };
+            lane = SPLIT_LANE;
+            label = label + " · по машинам ×" + plan.parts.length;
+        }
+    }
     // Дерево кода и чистота папки при постановке: по ним видно, на каком коде прогон ставили и были ли незакоммиченные правки.
     const [tree, st] = await Promise.all([git(cwd, ["rev-parse", "HEAD^{tree}"]), git(cwd, ["status", "--porcelain"])]);
     const job = {
@@ -1186,6 +1218,27 @@ export async function enqueueChecked(args, check) {
     return job;
 }
 
+/** Снять прогон (как кнопка ✕): из очереди — сразу, ждущий и идущий — отметкой; удалённый — ещё и на машине. */
+export async function cancelJobNow(j) {
+    if (j.status === "queued") {
+        for (const q of Object.values(queues)) {
+            const i = q.indexOf(j);
+            if (i >= 0)
+                q.splice(i, 1);
+        }
+        j.status = "cancelled";
+        j.endedAt = Date.now();
+        save();
+        return;
+    }
+    j.cancelled = true;
+    if (j.status === "running") {
+        if (j.runOn && j.runOn !== "local")
+            await shardApi().slotCancel(j.id, j.runOn).catch(() => { });
+        killTree(procs.get(j.id));
+    }
+}
+
 // Перезапуск сервера не должен терять работу: прогоны проверок, оборванные остановкой или сбоем связи с удалённой
 // машиной, ставятся в очередь заново (один раз). Выкат, влив и коммит заново сами не запускаются.
 export const isBaselineJob = (j) => !!(j && (j.baseline || (j.tree === "orchestrator-staging" && j.by === "сверка со staging")));
@@ -1206,6 +1259,9 @@ export async function requeueInterrupted() {
     };
     for (const j of jobList().filter((x) => !x.requeued && (x.bootInterrupted || infraRequeueDue(x, { hostUp: hostBack() })))) {
         j.requeued = true;
+        // часть деления сама не возвращается: её повторит родитель (а оборванного перезапуском родителя — поставит заново целиком)
+        if (j.splitOf)
+            continue;
         const task = TASKS[j.task], isStg = j.tree === "orchestrator-staging", tree = isStg ? null : treeByKey(j.tree);
         if (!task || j.pipeline || (isBaselineJob(j) && !STAGING_BASELINE_RUNS) || (Date.now() - (j.queuedAt || 0)) > 6 * 3600e3 || (!isStg && (!tree || !exists(tree.path))))
             continue;

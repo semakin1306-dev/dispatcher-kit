@@ -207,3 +207,23 @@ test("худший итог пункта из нескольких проект�
     assert.equal(e.items[0].auto.st, "skip", "skip хуже flaky");
     assert.equal(e.items[1].auto.st, "bad", "красный хуже пропуска");
 });
+
+describe("приёмка после выката: готовность стенда и предел запросов (ночь 27.11: 502 входа персон, 429 загрузок)", () => {
+    test("готовность: 5xx и обрыв — не готов, прочее — готов", () => {
+        for (const s of [502, 503, 504, 500, 0, undefined])
+            assert.equal(R.standReady(s), false, String(s));
+        for (const s of [200, 301, 401, 404])
+            assert.equal(R.standReady(s), true, String(s));
+    });
+    test("пункты на 429: ошибка после строки пункта помечает его; зелёные и чужие ошибки — нет", () => {
+        const out = [
+            "  ✘  1 [chromium] › wv-1201.spec.ts:10 › WV-1201 [i12] загрузка файла",
+            "    Error: expected 200, got 429 RATE_LIMITED",
+            "  ✘  2 [chromium] › wv-1201.spec.ts:20 › WV-1201 [i13] вторая загрузка",
+            "    Error: expect(received).toBe(expected)",
+            "  ✓  3 [chromium] › wv-1201.spec.ts:30 › WV-1201 [i14] список",
+        ].join("\n");
+        const results = R.parseAcceptOutput(out, ["WV-1201"]);
+        assert.deepEqual(R.rateLimitedItems(out, results, undefined, ["WV-1201"]), [{ wave: "WV-1201", id: "i12" }]);
+    });
+});

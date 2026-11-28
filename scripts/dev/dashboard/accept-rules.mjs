@@ -411,3 +411,26 @@ export function remCmdRe(tasks) {
     const ids = Object.values(tasks || {}).filter((t) => !t.input).map((t) => esc(t.id));
     return ids.length ? new RegExp("^(?:" + ids.join("|") + ")$") : /(?!)/;
 }
+
+/**
+ * Пункты, упавшие на пределе запросов стенда (429): строка с меткой [iN] задаёт текущий пункт, строка ошибки после неё
+ * (до следующей метки) по регулярке re — помечает его. → [{ wave, id }] только из красных итогов results.
+ */
+export function rateLimitedItems(text, results = [], reSrc = "\\b429\\b|RATE_LIMIT|Too Many Requests", waves = []) {
+    const re = new RegExp(reSrc), norm = waves.map(normWave).filter(Boolean), hit = new Set();
+    let cur = null;
+    for (const raw of String(text || "").split(/\r?\n/)) {
+        const l = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+        const m = ITEM_TAG_RE.exec(l);
+        if (m) {
+            const w = normWave(l);
+            cur = (w && (!norm.length || norm.includes(w)) ? w : norm.length === 1 ? norm[0] : w || "") + "|" + m[1].toLowerCase();
+        }
+        if (cur && re.test(l))
+            hit.add(cur);
+    }
+    return results.filter((r) => r.st === "bad" && hit.has(r.wave + "|" + r.id)).map((r) => ({ wave: r.wave, id: r.id }));
+}
+
+/** Ответ стенда при пробе готовности: 5xx и обрыв — не готов (перезапускается после выката); прочее — готов. */
+export const standReady = (status) => Number.isInteger(status) && status > 0 && status < 500;

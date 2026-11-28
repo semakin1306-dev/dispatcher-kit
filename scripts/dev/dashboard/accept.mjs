@@ -42,7 +42,9 @@ import {
     itemsGrep,
     parseAcceptOutput,
     parseChecklist,
+    rateLimitedItems,
     remCmdRe,
+    standReady,
     reminderLines,
     specsForWave,
     summaryText,
@@ -383,6 +385,41 @@ const MAX_OUT = 4 * 1024 * 1024;
  * Запустить команду приёмки и разобрать вывод. run(step, write) → код возврата (в сервере — spawnStep раннера: процесс
  * снимается отменой прогона). → { code, results } — results как у parseAcceptOutput.
  */
+/**
+ * Дождаться готовности стенда перед приёмкой: сразу после выката он перезапускается, и вход персон ловил 502 (ночь 27.11:
+ * 5 и 14 красных пунктов «персона не вошла»). Проба — accept.ready.cmd (код 0) или GET accept.ready.url, иначе адреса
+ * стенда (ответ не 5xx); tries попыток с паузой pauseSec. → { ok, tries, why }.
+ */
+export async function waitStandReady({ ready = PROJECT.accept.ready, url = STAND_URL, write = () => { }, run, fetchFn = fetch, sleepMs = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+    const target = ready.url || url, tries = Math.max(1, ready.tries || 1);
+    if (!ready.cmd && !target)
+        return { ok: true, tries: 0, why: "проба не задана" };
+    let why = "";
+    for (let i = 1; i <= tries; i++) {
+        if (ready.cmd) {
+            const code = await run({ text: ready.cmd, show: ready.cmd, cwd: MAIN }, () => { });
+            if (code === 0)
+                return { ok: true, tries: i, why: "проба готовности: код 0" };
+            why = "проба готовности: код " + code;
+        }
+        else {
+            try {
+                const r = await fetchFn(target, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+                if (standReady(r.status))
+                    return { ok: true, tries: i, why: "стенд ответил " + r.status };
+                why = "стенд ответил " + r.status;
+            }
+            catch (e) {
+                why = "стенд не ответил: " + String((e && e.message) || e).slice(0, 120);
+            }
+        }
+        write("стенд не готов (" + why + "), попытка " + i + " из " + tries + "\n");
+        if (i < tries)
+            await sleepMs((ready.pauseSec || 0) * 1000);
+    }
+    return { ok: false, tries, why };
+}
+
 export async function runAcceptCommand({ cmd = PROJECT.accept.run, cwd = MAIN, env, waves, write, run }) {
     let out = "";
     const w = (s) => {
@@ -392,7 +429,7 @@ export async function runAcceptCommand({ cmd = PROJECT.accept.run, cwd = MAIN, e
         write(s);
     };
     const code = await run({ text: cmd, show: cmd, cwd, env }, w);
-    return { code, results: parseAcceptOutput(out, waves) };
+    return { code, out, results: parseAcceptOutput(out, waves) };
 }
 
 /** Итоги прогона → на пункты записей волн. keys — { "<номер волны>": ключ записи }, снятые при постановке прогона. */
@@ -480,13 +517,34 @@ export async function acceptRunJob(keys, headed, item, only) {
                 show: PROJECT.accept.run + (STAND_URL ? "  (стенд " + STAND_URL + ")" : ""),
                 cwd: MAIN,
                 js: async (write, job) => {
-                    const r = await runAcceptCommand({
-                        env,
-                        waves: ws.map((t) => t.wave || t.branch || t.key),
-                        write,
-                        run: (step, w) => spawnStep(job, step, w),
-                    });
+                    const run = (step, w) => spawnStep(job, step, w), waves = ws.map((t) => t.wave || t.branch || t.key);
+                    const rd = await waitStandReady({ write, run });
+                    if (!rd.ok)
+                        throw new Error("стенд не готов после " + rd.tries + " попыток (" + rd.why + ") — приёмку не запускаю, пункты не тронуты");
+                    if (rd.tries > 1)
+                        write("стенд готов: " + rd.why + "\n");
+                    const r = await runAcceptCommand({ env, waves, write, run });
                     const sum = applyAcceptRun(job, r.results, accKeys, only || null);
+                    // пункты, упавшие на пределе запросов стенда (429), — пауза и повтор только их (accept.retry)
+                    const rt = PROJECT.accept.retry, still = new Set(r.results.filter((x) => x.st === "bad").map((x) => x.wave + "|" + x.id));
+                    let limited = rateLimitedItems(r.out, r.results, rt.re, waves);
+                    for (let n = 1; limited.length && n <= rt.tries && !job.cancelled; n++) {
+                        write("\nпункты на пределе запросов стенда (" + limited.map((x) => x.id).join(", ") + "): пауза " + rt.pauseSec + " с, повтор " + n + " из " + rt.tries + "\n");
+                        await new Promise((res) => setTimeout(res, rt.pauseSec * 1000));
+                        const om = {}, mine = (x) => limited.some((y) => y.wave === x.wave && y.id === x.id);
+                        for (const x of limited)
+                            (om[x.wave.slice(3)] = om[x.wave.slice(3)] || []).push(x.id);
+                        const r2 = await runAcceptCommand({ env: { ...env, DISPATCHER_ACCEPT_ITEMS: itemsGrep(limited.map((x) => x.id)) }, waves, write, run });
+                        const got = r2.results.filter(mine);
+                        applyAcceptRun(job, got, accKeys, om);
+                        for (const x of got)
+                            if (x.st !== "bad")
+                                still.delete(x.wave + "|" + x.id);
+                        write("повтор: " + got.filter((x) => x.st !== "bad").length + " из " + limited.length + " пунктов зелёные\n");
+                        limited = rateLimitedItems(r2.out, got, rt.re, waves);
+                    }
+                    if (r.code !== 0 && !still.size && r.results.length)
+                        r.code = 0;
                     write(
                         "\nпункты: ✓ " +
                             sum.ok +

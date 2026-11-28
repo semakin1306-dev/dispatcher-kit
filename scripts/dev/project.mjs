@@ -281,7 +281,27 @@ export function validateProject(raw) {
     }
   }
   const accept = optObj("accept")
-  if (accept) for (const k of ["run", "specGlob", "standUrl"]) optStr(accept, "accept", k)
+  if (accept) {
+    for (const k of ["run", "specGlob", "standUrl"]) optStr(accept, "accept", k)
+    // ready — готовность стенда перед приёмкой: url (ответ 2xx/3xx/4xx, не 5xx) или cmd (код 0), tries, pauseSec
+    if (accept.ready !== undefined) {
+      const r = accept.ready
+      if (!isObj(r)) E("accept.ready", "ожидается объект { url?, cmd?, tries?, pauseSec? }")
+      else {
+        optStr(r, "accept.ready", "url"); optStr(r, "accept.ready", "cmd")
+        for (const k of ["tries", "pauseSec"]) if (r[k] !== undefined && !(Number.isInteger(r[k]) && r[k] >= 0)) E("accept.ready." + k, "целое от 0")
+      }
+    }
+    // retry — повтор пунктов, упавших на пределе запросов стенда (429): re, pauseSec, tries
+    if (accept.retry !== undefined) {
+      const r = accept.retry
+      if (!isObj(r)) E("accept.retry", "ожидается объект { re?, pauseSec?, tries? }")
+      else {
+        if (r.re !== undefined) { let ok = isStr(r.re); if (ok) try { new RegExp(r.re) } catch { ok = false } if (!ok) E("accept.retry.re", "регулярка (строка)") }
+        for (const k of ["tries", "pauseSec"]) if (r[k] !== undefined && !(Number.isInteger(r[k]) && r[k] >= 0)) E("accept.retry." + k, "целое от 0")
+      }
+    }
+  }
   // fullRun — полный прогон по частям (страница /shard): задача проекта на одну часть, команда каталога частей и
   // регулярка id части в её выводе (группа 1); exclude — части мимо прогона; pin — { часть: [машины] }.
   const fullRun = optObj("fullRun")
@@ -515,7 +535,11 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       rerunFiles: isObj(raw.fullRun.rerunFiles) ? { ...raw.fullRun.rerunFiles } : null,
       runDir: raw.fullRun.runDir !== false,
     } : null,
-    accept: { run: (raw.accept && raw.accept.run) || "", specGlob: (raw.accept && raw.accept.specGlob) || "", standUrl: (raw.accept && raw.accept.standUrl) || "" },
+    accept: {
+      run: (raw.accept && raw.accept.run) || "", specGlob: (raw.accept && raw.accept.specGlob) || "", standUrl: (raw.accept && raw.accept.standUrl) || "",
+      ready: (() => { const r = (raw.accept && raw.accept.ready) || {}; return { url: r.url || "", cmd: r.cmd || "", tries: r.tries ?? 10, pauseSec: r.pauseSec ?? 15 } })(),
+      retry: (() => { const r = (raw.accept && raw.accept.retry) || {}; return { re: r.re || "\\b429\\b|RATE_LIMIT|Too Many Requests", pauseSec: r.pauseSec ?? 60, tries: r.tries ?? 2 } })(),
+    },
     ci: { kind: (raw.ci && raw.ci.kind) || "", runners: (raw.ci && raw.ci.runners) || "", files: (raw.ci && raw.ci.files) || [] },
     modules: { ...(raw.modules || {}) },
     // shared — общий предел нескольких проектов дома (места-файлы в папке хаба); без дома null

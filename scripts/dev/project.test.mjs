@@ -397,3 +397,13 @@ test("tasks.<id>.split и machines.<id>.procs: проверка и нормал�
   const p = paths(validateProject(bad).errors)
   for (const k of ["tasks." + noInput + ".split", "tasks." + noInput + ".split.minFiles", "machines.local.procs"]) assert.ok(p.includes(k), k + " в " + p)
 })
+
+test("accept.ready и accept.retry: проверка и умолчания (ждать стенд 10×15 с, повтор 429 2× через 60 с)", () => {
+  const n = normalizeProject(demo()).accept
+  assert.deepEqual(n.ready, { url: "", cmd: "", tries: 10, pauseSec: 15 })
+  assert.equal(n.retry.tries, 2)
+  assert.ok(new RegExp(n.retry.re).test("429 Too Many Requests"))
+  const bad = demo(); bad.accept = { ...(bad.accept || {}), ready: { tries: -1 }, retry: { re: "(" } }
+  const p = paths(validateProject(bad).errors)
+  assert.ok(p.includes("accept.ready.tries") && p.includes("accept.retry.re"), String(p))
+})

@@ -365,3 +365,17 @@ test("stations.specPattern: регулярка имени спеки; невер
   assert.equal(validateProject(own).errors.length, 0)
   assert.equal(normalizeProject(own).stations.specPattern, "\\.e2e\\.ts$")
 })
+
+test("stations.afterMerge: задачи из tasks, пути — список; нормализация с умолчаниями", () => {
+  const id = Object.keys(demo().tasks)[0]
+  const ok = demo(); ok.stations = { afterMerge: [{ task: id }, { task: id, input: "x", paths: ["apps/**"] }] }
+  assert.equal(validateProject(ok).errors.length, 0)
+  assert.deepEqual(normalizeProject(ok).stations.afterMerge, [{ task: id, input: "", paths: [] }, { task: id, input: "x", paths: ["apps/**"] }])
+  assert.deepEqual(normalizeProject(demo()).stations.afterMerge, [])
+  const cases = [["x", "stations.afterMerge"], [[{ task: "nope" }], "stations.afterMerge[0].task"],
+    [[{ task: id, paths: [] }], "stations.afterMerge[0].paths"], [[{}], "stations.afterMerge[0]"]]
+  for (const [v, p] of cases) {
+    const bad = demo(); bad.stations = { afterMerge: v }
+    assert.ok(paths(validateProject(bad).errors).includes(p), p)
+  }
+})

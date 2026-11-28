@@ -222,6 +222,18 @@ export function validateProject(raw) {
   const stations = optObj("stations")
   if (stations) {
     refTasks(stations.tests, "stations.tests"); refTasks(stations.guards, "stations.guards")
+    // afterMerge — соседние наборы после влива: [{ task, input?, paths? }] гоняются на staging после влива ветки/поезда
+    // (paths — только если влив тронул эти пути); красное уходит владельцу влитой волны
+    if (stations.afterMerge !== undefined) {
+      if (!Array.isArray(stations.afterMerge)) E("stations.afterMerge", "ожидается список [{ task, input?, paths? }]")
+      else stations.afterMerge.forEach((x, i) => {
+        const p = "stations.afterMerge[" + i + "]"
+        if (!isObj(x) || !isStr(x.task)) return E(p, "объект с id задачи `task`")
+        if (!taskIds.has(x.task)) E(p + ".task", `задачи \`${x.task}\` нет в \`tasks\``)
+        if (x.input !== undefined && typeof x.input !== "string") E(p + ".input", "ввод задачи — строка")
+        if (x.paths !== undefined && !(isStrList(x.paths) && x.paths.length)) E(p + ".paths", "непустой список шаблонов путей")
+      })
+    }
     // specPattern — какие файлы — спеки (их берёт регресс и тесты волны); фикстуры и помощники в папках тестов — не спеки
     if (stations.specPattern !== undefined) {
       let ok = isStr(stations.specPattern)
@@ -458,6 +470,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       tests: st.tests || Object.keys(tasks).filter((id) => !gateIds.includes(id)),
       guards: st.guards || gateIds,
       specPattern: st.specPattern || DEFAULT_SPEC_PATTERN,
+      afterMerge: (Array.isArray(st.afterMerge) ? st.afterMerge : []).map((x) => ({ task: x.task, input: x.input || "", paths: (x.paths || []).map(fwd) })),
     },
     machines,
     release: {

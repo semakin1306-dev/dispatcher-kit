@@ -35,6 +35,7 @@ import { addJob, jobList, keepLastJobs, nextSeq } from "./jobs.mjs";
 import { acceptAsk, remindersList, saveRem } from "./accept.mjs";
 import { agents, push, recordRelay, slotOf } from "./agents.mjs";
 import { autoChain, autoTrain, runTask } from "./autochain.mjs";
+import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
 import { ANSI, DATA, DRY, FINAL, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
 import { infraFailure, infraRequeueDue } from "./host-health.mjs";
 import { NEED_PKGS, drainState, orchFollow } from "./epics.mjs";
@@ -1013,6 +1014,15 @@ export async function runJob(job) {
                 for (const x of list)
                     runTask(job.tree, x.task, x.input).catch((e) => console.error("перезапуск после сборки:", e.message));
             }, 1500);
+    }
+    try {
+        afterMergeDone(job);
+        // соседние наборы после влива (stations.afterMerge) — независимо от автопоезда: это проверка staging, а не ветки
+        if (job.task === "merge" && job.status === "ok")
+            setTimeout(() => afterMergeRuns(job).catch((e) => console.error("наборы после влива:", e.message)), 5000);
+    }
+    catch (e) {
+        console.error("наборы после влива:", e.message);
     }
     if (job.status === "ok")
         setTimeout(() => autoTrain(job), 3000);

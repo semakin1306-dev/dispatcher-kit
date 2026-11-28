@@ -407,3 +407,14 @@ test("accept.ready и accept.retry: проверка и умолчания (жд
   const p = paths(validateProject(bad).errors)
   assert.ok(p.includes("accept.ready.tries") && p.includes("accept.retry.re"), String(p))
 })
+
+test("release.stand.exec: хост и папка обязательны, deny — регулярки; по умолчанию прод-уровень не выполняется", () => {
+  const ok = demo(); ok.release = { ...(ok.release || {}), stand: { ...((ok.release || {}).stand || {}), exec: { ssh: "stand", dir: "/srv/app" } } }
+  assert.deepEqual(validateProject(ok).errors, [])
+  const ex = normalizeProject(ok).release.stand.exec
+  assert.equal(ex.ssh, "stand")
+  assert.ok(ex.deny.some((d) => new RegExp(d, "i").test("nginx-apply")))
+  assert.equal(normalizeProject(demo()).release.stand.exec, null)
+  const bad = demo(); bad.release = { stand: { exec: { ssh: "a b" } } }
+  assert.ok(paths(validateProject(bad).errors).includes("release.stand.exec"))
+})

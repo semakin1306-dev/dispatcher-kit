@@ -149,7 +149,7 @@ test("напоминания: строки «ПОСЛЕ ВЫКАТА» из от
     assert.equal(A.remAddFromText("wv0001-a", "ПОСЛЕ ВЫКАТА: прогнать линтер на стенде :: lint"), 0);
     assert.ok(A.REM_CMD.test("typecheck"));
     assert.equal(A.REM_CMD.test("api-test"), false, "задача с вводом с кнопки не запускается");
-    await assert.rejects(A.remRun(r2), /только задача проекта без ввода/);
+    await assert.rejects(A.remRun(r2), /запуск на стенде не настроен \(release\.stand\.exec\)/);
     assert.equal((await A.remindersOp({ op: "add", text: "проверить", cmd: "curl x" })).code, 400);
     assert.equal((await A.remindersOp({ op: "done", id: r1.id })).code, 200);
     assert.equal(r1.status, "done");

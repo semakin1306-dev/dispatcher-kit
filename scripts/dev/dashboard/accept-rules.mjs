@@ -434,3 +434,28 @@ export function rateLimitedItems(text, results = [], reSrc = "\\b429\\b|RATE_LIM
 
 /** Ответ стенда при пробе готовности: 5xx и обрыв — не готов (перезапускается после выката); прочее — готов. */
 export const standReady = (status) => Number.isInteger(status) && status > 0 && status < 500;
+
+/**
+ * Как выполнить команду напоминания не вида «задача проекта» (cmdRaw) → { mode: "stand" | "deny" | "", why }. stand — на
+ * машине стенда по release.stand.exec; deny — команда прод-уровня (exec.deny): только показать; "" — запуска не задано.
+ */
+export function remRawMode(cmd, exec) {
+    const c = String(cmd || "").trim();
+    if (!c)
+        return { mode: "", why: "" };
+    if (!exec)
+        return { mode: "", why: "команда не задача проекта, а запуск на стенде не настроен (release.stand.exec)" };
+    const bad = (exec.deny || []).find((d) => new RegExp(d, "i").test(c));
+    if (bad)
+        return { mode: "deny", why: "команда прод-уровня (" + bad + ") — только вручную, кнопка её не выполняет" };
+    if (/[\r\n]/.test(c))
+        return { mode: "deny", why: "многострочная команда — только вручную" };
+    return { mode: "stand", why: "выполнится на стенде (" + exec.ssh + ":" + exec.dir + ")" };
+}
+
+const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+/** Команда ssh для запуска на стенде: [файл, аргументы]. В папке стенда, с префиксом окружения exec.env. */
+export function standExecArgs(cmd, exec) {
+    const body = "cd " + shq(exec.dir) + " && " + (exec.env ? exec.env.trim() + " " : "") + String(cmd).trim();
+    return ["ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", exec.ssh, "bash -lc " + shq(body)]];
+}

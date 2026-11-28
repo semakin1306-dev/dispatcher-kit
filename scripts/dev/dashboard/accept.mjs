@@ -44,6 +44,8 @@ import {
     parseChecklist,
     rateLimitedItems,
     remCmdRe,
+    remRawMode,
+    standExecArgs,
     standReady,
     reminderLines,
     specsForWave,
@@ -815,12 +817,28 @@ export function remindersPublic() {
         const j = r.jobId && jobList().find((x) => x.id === r.jobId), t = slotTree(r.from);
         const onStand = t ? !!(t.merge && (t.stages || []).find((x) => x.id === "stand" && x.done)) : !!(dep && dep.endedAt > r.at);
         const st = r.status === "done" ? "done" : j && !FINAL.includes(j.status) ? "run" : j && j.status === "fail" ? "fail" : onStand ? "ready" : "wait";
-        return { ...r, st, fromTag: (treeByKey(r.from) || {}).tag || r.from, jobId: r.jobId || null };
+        const raw = r.cmd ? { mode: "", why: "" } : remRawMode(r.cmdRaw, PROJECT.release.stand.exec);
+        return { ...r, st, fromTag: (treeByKey(r.from) || {}).tag || r.from, jobId: r.jobId || null, rawMode: raw.mode, rawWhy: raw.why };
     });
 }
 
 /** Выполнить задачу напоминания в основной папке проекта (с адресом стенда в окружении). */
 export async function remRun(r) {
+    if (!r.cmd && r.cmdRaw) {
+        // команда не вида «задача проекта» (например `cd apps/backend && npx medusa exec …`) — на машине стенда по release.stand.exec
+        const ex = PROJECT.release.stand.exec, m = remRawMode(r.cmdRaw, ex);
+        if (m.mode !== "stand")
+            throw new Error(m.why || "команда с кнопки не запускается");
+        const [file, args] = standExecArgs(r.cmdRaw, ex);
+        const job = await enqueue({
+            treeKey: STAGING_TREE, cwd: MAIN, label: "После выката (на стенде): " + r.text.slice(0, 60), taskId: "reminder", lane: "ops", profile: "eco",
+            extra: { pipeline: true, reminder: r.id },
+            steps: [{ cmd: file, args, show: "ssh " + ex.ssh + " — " + r.cmdRaw + " (в " + ex.dir + ")", cwd: MAIN, env: { DISPATCHER_STAND_URL: STAND_URL } }],
+        });
+        r.jobId = job.id;
+        saveRem();
+        return job;
+    }
     if (!r.cmd || !REM_CMD.test(r.cmd) || !TASKS[r.cmd])
         throw new Error("с кнопки запускается только задача проекта без ввода (id из tasks в dispatcher.project.json)");
     const step = { ...stepOfTask(TASKS[r.cmd], MAIN), env: { DISPATCHER_STAND_URL: STAND_URL } };

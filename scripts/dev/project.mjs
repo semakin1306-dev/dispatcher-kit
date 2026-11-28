@@ -257,6 +257,19 @@ export function validateProject(raw) {
     for (const k of ["stand", "prod"]) if (release[k] !== undefined && !isObj(release[k])) E("release." + k, "ожидается объект")
     if (isObj(release.stand)) {
       optStr(release.stand, "release.stand", "run"); optStr(release.stand, "release.stand", "url")
+      // exec — где кнопка выполняет команды «ПОСЛЕ ВЫКАТА» не вида «задача проекта»: { ssh, dir, env?, deny? }
+      const ex = release.stand.exec
+      if (ex !== undefined) {
+        if (!isObj(ex) || !isStr(ex.ssh) || !REMOTE_RE.test(ex.ssh.replace(/@/g, "")) || !isStr(ex.dir))
+          E("release.stand.exec", "ожидается { ssh: хост из ~/.ssh/config, dir: папка на стенде, env?, deny? }")
+        else {
+          optStr(ex, "release.stand.exec", "env")
+          if (ex.deny !== undefined) {
+            if (!isStrList(ex.deny)) E("release.stand.exec.deny", "список регулярок (строки)")
+            else ex.deny.forEach((d, i) => { try { new RegExp(d, "i") } catch (e) { E("release.stand.exec.deny[" + i + "]", "неверная регулярка: " + e.message) } })
+          }
+        }
+      }
       // этапы экрана выката по меткам вывода команды выката: [[id, подпись, регулярка-строка], …]
       const sg = release.stand.stages
       if (sg !== undefined) {
@@ -444,6 +457,9 @@ function validateParser(parser, p, E) {
 
 // ───────────────────────────── нормализация ─────────────────────────────
 
+/** Команды прод-уровня, которые кнопка напоминания не выполняет на стенде, а только показывает (release.stand.exec.deny). */
+export const STAND_EXEC_DENY = ["nginx", "systemctl", "certbot", "\\breboot\\b", "\\bshutdown\\b", "\\bapt(-get)?\\s", "iptables", "\\bufw\\b", "\\bprod\\b", "\\bsudo\\b"]
+
 /** Спека по умолчанию: *.spec / *.test (JS/TS), *_test.go, test_*.py, *_test.py — без фикстур и помощников папок тестов. */
 export const DEFAULT_SPEC_PATTERN = "\\.(spec|test)\\.[cm]?[jt]sx?$|_test\\.go$|(^|/)test_[^/]*\\.py$|_test\\.py$"
 
@@ -526,6 +542,10 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       stand: {
         run: (rel.stand && rel.stand.run) || "", url: (rel.stand && rel.stand.url) || "",
         stages: (rel.stand && Array.isArray(rel.stand.stages) ? rel.stand.stages : []).map((x) => [x[0], x[1], x[2]]),
+        exec: rel.stand && isObj(rel.stand.exec) ? {
+          ssh: rel.stand.exec.ssh, dir: rel.stand.exec.dir, env: rel.stand.exec.env || "",
+          deny: rel.stand.exec.deny || STAND_EXEC_DENY,
+        } : null,
       },
       prod: { run: (rel.prod && rel.prod.run) || "", verify: (rel.prod && rel.prod.verify) || "", pushDeploys: !!(rel.prod && rel.prod.pushDeploys) },
     },

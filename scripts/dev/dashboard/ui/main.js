@@ -1090,7 +1090,7 @@ document.addEventListener("click", async (e) => {
         }
         else if (a === "remrun") {
             const r = (S.reminders || []).find((x) => x.id === el.dataset.id);
-            if (r && confirm("Выполнить задачу проекта?\n\n" + r.cmd))
+            if (r && confirm((r.cmd ? "Выполнить задачу проекта?\n\n" + r.cmd : "Выполнить команду на стенде (" + (r.rawWhy || "") + ")?\n\n" + r.cmdRaw)))
                 press("remrun|" + r.id, () => call("/api/reminders", { op: "run", id: r.id }), (x) => x.message);
         }
         else if (a === "remdone")

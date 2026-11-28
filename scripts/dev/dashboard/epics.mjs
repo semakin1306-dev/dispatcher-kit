@@ -24,6 +24,7 @@ import { git } from "./git.mjs";
 import { syncMemo, syncTargets } from "./idle.mjs";
 import { late } from "./late.mjs";
 import { kick, markSyncing, rebuildOne, snapNow, unmarkSyncing } from "./snapshot.mjs";
+import { SAFE_GIT } from "./regress.mjs";
 import { applyEpics, epicById, epicSlots, openEpics, orchKey, setViewEpic, treeByKey, viewEpic } from "./trees.mjs";
 import { dirtyBlockers, parseSync, syncConflictText, syncDirtyText } from "./sync-rules.mjs";
 import { provisionArgs, provisionDue } from "./slot-rules.mjs";
@@ -256,36 +257,55 @@ export async function orchFollow(why) {
 }
 
 /**
- * Папка оркестратора держится на коде staging только перемоткой вперёд: в ней незакоммиченные планы оркестратора,
- * а merge с правками могла бы их задеть. Перемотка не прошла (оркестратор правил отслеживаемый файл) — строка в его чат.
+ * Подтянуть папку эпика (оркестратора) до staging → { ok, how: "ff"|"merge"|"", behind, text }. Сначала перемотка вперёд;
+ * ветка эпика разошлась со staging (свои коммиты оркестратора) — слияние, но только если пробное слияние (merge-tree) без
+ * конфликтов: в папке незакоммиченные планы оркестратора, и посреди конфликта их не вернуть. Свои правки в файлах, которые
+ * трогает слияние, git отказывает до начала — папка не меняется. Хуки и rerere выключены (SAFE_GIT).
+ */
+export async function followStaging(cwd) {
+    const st = await git(cwd, ["rev-list", "--left-right", "--count", "staging...HEAD"]);
+    const [behind, ahead] = String(st.out || "0 0").trim().split(/\s+/).map(Number);
+    if (!behind)
+        return { ok: true, how: "", behind: 0, text: "уже на staging" };
+    const ff = await git(cwd, ["merge", "--ff-only", "staging"], 120000);
+    if (ff.ok)
+        return { ok: true, how: "ff", behind, text: "перемотка: +" + behind };
+    const why = (r) => (r.err || r.out || "").split("\n").filter(Boolean).slice(-2).join(" ");
+    if (!ahead)
+        return { ok: false, how: "", behind, text: why(ff) || "перемотка невозможна" };
+    const probe = await git(cwd, ["merge-tree", "--write-tree", "--name-only", "HEAD", "staging"], 120000, true);
+    if (!probe.ok) {
+        const files = String(probe.out || "").split(/\r?\n/).slice(1).map((x) => x.trim()).filter(Boolean).slice(0, 8);
+        return { ok: false, how: "", behind, text: "ветка эпика разошлась со staging (" + ahead + " своих коммитов), слияние даст конфликт" + (files.length ? ": " + files.join(", ") : "") };
+    }
+    const m = await git(cwd, [...SAFE_GIT, "merge", "--no-ff", "--no-edit", "-m", "merge: staging в папку эпика (диспетчерская)", "staging"], 180000);
+    if (!m.ok) {
+        await git(cwd, [...SAFE_GIT, "merge", "--abort"], 60000, true);
+        return { ok: false, how: "", behind, text: "слияние staging не прошло: " + (why(m) || "см. git status") };
+    }
+    return { ok: true, how: "merge", behind, text: "слияние staging: +" + behind + " (своих коммитов эпика " + ahead + ")" };
+}
+
+/**
+ * Папка оркестратора держится на коде staging (followStaging: перемотка, при разошедшейся ветке — слияние без конфликта).
+ * Не вышло — строка в его чат с причиной.
  */
 export async function orchFollowOne(okey, why) {
     const cwd = agentCwd(okey);
     if (!cwd)
         return;
-    const st = await git(cwd, ["rev-list", "--left-right", "--count", "staging...HEAD"]);
-    const [behind, ahead] = String(st.out || "0 0").trim().split(/\s+/).map(Number);
-    if (!behind)
+    const r = await followStaging(cwd);
+    if (!r.behind)
         return;
-    const r = await git(cwd, ["merge", "--ff-only", "staging"], 120000);
     const a = agents.get(okey);
     if (!r.ok) {
         if (a)
-            push(a, {
-                id: "of-" + a.rev,
-                t: "status",
-                text:
-                    "Папка эпика не подтянута до staging (" +
-                    why +
-                    "): " +
-                    ((r.err || r.out || "").split("\n").filter(Boolean).slice(-2).join(" ") || "перемотка невозможна") +
-                    (ahead ? "; в ветке эпика " + ahead + " своих коммитов" : ""),
-                bad: true,
-            });
+            push(a, { id: "of-" + a.rev, t: "status", text: "Папка эпика не подтянута до staging (" + why + "): " + r.text, bad: true });
+        logEvent("orch.follow.fail", { key: okey, why: r.text.slice(0, 200) });
         return;
     }
     if (a)
-        push(a, { id: "of-" + a.rev, t: "status", text: "Папка эпика подтянута до staging (" + why + "): +" + behind + " коммит(ов). Твои незакоммиченные планы на месте." });
+        push(a, { id: "of-" + a.rev, t: "status", text: "Папка эпика подтянута до staging (" + why + "): " + r.text + ". Твои незакоммиченные планы на месте." });
     kick();
 }
 

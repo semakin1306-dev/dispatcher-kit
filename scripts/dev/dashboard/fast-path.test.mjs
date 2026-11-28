@@ -1,7 +1,7 @@
 // Быстрый путь «только спеки» и зоны задач по областям демо-проекта.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ACC_SPEC_RE, DIST_TASKS, SPEC_RE, TASK_AREA, buildInput, isProduct, productFiles, specOnlyOf, FP_SKIP } from "./fingerprint.mjs";
+import { ACC_SPEC_RE, DIST_TASKS, SPEC_RE, TASK_AREA, buildInput, isProduct, jobFresh, productFiles, specOnlyOf, FP_SKIP } from "./fingerprint.mjs";
 
 test("только спеки и документы — быстрый путь; есть продуктовый файл — нет", () => {
     assert.equal(specOnlyOf(["apps/web/tests/e2e/cart.spec.ts"], true), true);
@@ -30,4 +30,13 @@ test("сборка и зоны задач: область api со сборко�
     assert.ok(TASK_AREA["api-test"].test("apps/api/x.ts") && !TASK_AREA["api-test"].test("apps/web/x.vue"));
     assert.ok(TASK_AREA["web-test"].test("apps/web/x.vue"));
     assert.ok(TASK_AREA.lint.test("apps/web/x.vue") && !TASK_AREA.lint.test("apps/web/x.spec.ts"), "гард — весь продуктовый код");
+});
+
+test("свежесть прогона: начат на нынешнем коде, а к концу код мигнул — ответ о нынешнем коде (П3: j994 и просьба tr4wdel)", () => {
+    const t = { fp: "A", path: "/нет" };
+    assert.equal(jobFresh({ task: "lint", status: "ok", fpStart: "A", fpEnd: "B" }, t), "ok", "начат на A, сейчас A");
+    assert.equal(jobFresh({ task: "lint", status: "ok", fpStart: "A", fpEnd: "A" }, t), "ok");
+    assert.equal(jobFresh({ task: "lint", status: "ok", fpStart: "B", fpEnd: "A" }, t), "stale", "начат на другом коде");
+    assert.equal(jobFresh({ task: "lint", status: "ok", fpStart: "B", fpEnd: "B" }, t), "stale");
+    assert.equal(jobFresh({ task: "lint", status: "fail", fpStart: "A", fpEnd: "A" }, t), "no");
 });

@@ -180,7 +180,11 @@ export function jobFresh(j, t) {
         return "no";
     if (!j.fpStart || !j.fpEnd)
         return "unknown";
-    if (j.fpStart !== j.fpEnd || j.fpEnd !== t.fp)
+    // Код менялся посреди прогона, но сейчас он тот же, на котором прогон начался (правку откатили, во время прогона
+    // появился и пропал временный файл): прогон — ответ о нынешнем коде. Иначе просьба «прогнать» на этом коде висела
+    // «не запущено», а ворота не давали повтор («уже проверено на этом коде») — замкнутый круг (П3, j994).
+    const startedHere = j.fpStart === t.fp && j.fpEnd !== j.fpStart;
+    if (!startedHere && (j.fpStart !== j.fpEnd || j.fpEnd !== t.fp))
         return areaFresh(j, t) && j.fpStart === j.fpEnd ? "ok" : "stale";
     if (DIST_TASKS.has(j.task) && t.buildNeeded && !j.runOn && j.buildFp !== j.fpStart)
         return "nobuild";

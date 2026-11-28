@@ -220,7 +220,15 @@ export function validateProject(raw) {
 
   // stations
   const stations = optObj("stations")
-  if (stations) { refTasks(stations.tests, "stations.tests"); refTasks(stations.guards, "stations.guards") }
+  if (stations) {
+    refTasks(stations.tests, "stations.tests"); refTasks(stations.guards, "stations.guards")
+    // specPattern — какие файлы — спеки (их берёт регресс и тесты волны); фикстуры и помощники в папках тестов — не спеки
+    if (stations.specPattern !== undefined) {
+      let ok = isStr(stations.specPattern)
+      if (ok) try { new RegExp(stations.specPattern) } catch { ok = false }
+      if (!ok) E("stations.specPattern", "регулярка имени файла спеки (строка), например `\\.(spec|test)\\.ts$`")
+    }
+  }
 
   // machines
   const machines = optObj("machines")
@@ -381,6 +389,9 @@ function validateParser(parser, p, E) {
 
 // ───────────────────────────── нормализация ─────────────────────────────
 
+/** Спека по умолчанию: *.spec / *.test (JS/TS), *_test.go, test_*.py, *_test.py — без фикстур и помощников папок тестов. */
+export const DEFAULT_SPEC_PATTERN = "\\.(spec|test)\\.[cm]?[jt]sx?$|_test\\.go$|(^|/)test_[^/]*\\.py$|_test\\.py$"
+
 const DEFAULT_MODELS = {
   claude: { orch: "claude-opus-5-5", slot: "claude-sonnet-5-5", review: "claude-sonnet-5-5" },
   codex: { orch: "", slot: "", review: "" }, // пусто — рантайм берёт свою модель по умолчанию
@@ -446,6 +457,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     stations: {
       tests: st.tests || Object.keys(tasks).filter((id) => !gateIds.includes(id)),
       guards: st.guards || gateIds,
+      specPattern: st.specPattern || DEFAULT_SPEC_PATTERN,
     },
     machines,
     release: {

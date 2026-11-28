@@ -134,6 +134,8 @@ export function loadBuildStamps() {
 
 /** Спеки и тесты: файлы *.spec/*.test, *_test.go, test_*.py, *_test.py и папки __tests__, tests/e2e. */
 export const SPEC_RE = /(^|\/)__tests__\/|(^|\/)tests\/e2e\/|\.(spec|test)\.[cm]?[jt]sx?$|_test\.go$|(^|\/)test_[^/]*\.py$|_test\.py$/;
+/** Сама спека — файл, который запускает раннер (stations.specPattern): фикстуры и помощники в папках тестов — не спеки. */
+export const SPEC_FILE_RE = new RegExp(PROJECT.stations.specPattern);
 export const DOC_RE = /\.md$|^\.claude\/|^\.codex\/|^docs\//;
 /** Спеки приёмки — по шаблону accept.specGlob; нет шаблона — таких спек нет. */
 export const ACC_SPEC_RE = PROJECT.accept.specGlob ? globRe(PROJECT.accept.specGlob) : /(?!)/;

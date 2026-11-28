@@ -70,7 +70,7 @@ import { workChanges } from "./changes.mjs";
 import { ANSI, DATA, DRY, FINAL, logEvent, logPath, readLog, settings, short } from "./config.mjs";
 import { naAdvice } from "./na-rules.mjs";
 import { PRESETS, TREES, epicOfKey, epicSlots, isOrch, orchKey, orchOfKey, trainWaveOf, treeByKey, viewEpic } from "./trees.mjs";
-import { DIST_TASKS, codeFp, jobFresh } from "./fingerprint.mjs";
+import { DIST_TASKS, SPEC_FILE_RE, codeFp, jobFresh } from "./fingerprint.mjs";
 import { exists, git } from "./git.mjs";
 import { addCard, ibId, inboxCards, keepCards, saveInbox } from "./inbox.mjs";
 import { late } from "./late.mjs";
@@ -2601,8 +2601,8 @@ export function deadPreset(tree, p, files) {
 
 export const specFilesCache = new Map();
 
-/** Файлы спек: имена тестов в принятых соглашениях (JS/TS, Go, Python). */
-export const SPEC_NAME_RE = /(\.(spec|test)\.[cm]?[jt]sx?|_test\.go|(^|\/)test_[^/]+\.py|_test\.py)$/;
+/** Файлы спек: по шаблону stations.specPattern (по умолчанию — имена тестов JS/TS, Go, Python). */
+export const SPEC_NAME_RE = SPEC_FILE_RE;
 
 export async function specFiles(t) {
     const k = t.path + "|" + t.fp;

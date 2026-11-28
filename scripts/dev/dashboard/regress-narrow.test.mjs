@@ -15,6 +15,7 @@ put("apps/api/__tests__/orders.spec.ts", "import { orderTotal } from '../src/ord
 put("apps/api/__tests__/users.spec.ts", "import { userName } from '../src/userName'\n");
 put("apps/api/node_modules/x/orderTotal.spec.ts", "orderTotal");
 put("apps/web/tests/cart.spec.ts", "cartTotal");
+put("apps/api/__tests__/fixtures/sheets/sample-runner.ts", "export const row = orderTotal\n");
 
 test("семьи спек — задачи, чей разбор знает имена спек", () => {
     assert.deepEqual(R.SUITE_FAM, { "api-test": "api-test", "web-test": "web-test" });
@@ -29,6 +30,12 @@ test("тронут исходник области api — задетые спе
     assert.match(plan[0].why, /ключи: orderTotal/);
     assert.deepEqual(R.regressPlan(["README.md"], REPO), []);
     assert.deepEqual(R.regressPlan(["apps/api/__tests__/users.spec.ts"], REPO).map((x) => x.input), ["users\\.spec\\.ts"], "правленная спека задета сама");
+});
+
+test("соседи регресса — только спеки: файл тестовых данных в __tests__/fixtures не берётся (случай Т5: sample-runner.ts)", () => {
+    const plan = R.regressPlan(["apps/api/src/orderTotal.ts", "apps/api/__tests__/fixtures/sheets/sample-runner.ts"], REPO);
+    assert.deepEqual(plan.map((x) => x.input), ["orders\\.spec\\.ts"]);
+    assert.ok(!R.areaSpecs(REPO, { paths: ["apps/api/**"] }).some((f) => /sample-runner/.test(f)));
 });
 
 test("покрытие ввода: тот же набор другой записью, шире по составу, регулярка шире", () => {

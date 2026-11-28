@@ -354,3 +354,14 @@ test("fullRun: задача из tasks, команда каталога, рег�
   const v = demo(); v.machines = { local: { view: true } }
   assert.ok(paths(validateProject(v).errors).includes("machines.local.view"))
 })
+
+test("stations.specPattern: регулярка имени спеки; неверная — ошибка; по умолчанию — *.spec/*.test без фикстур", () => {
+  const bad = demo(); bad.stations = { specPattern: "(" }
+  assert.ok(paths(validateProject(bad).errors).includes("stations.specPattern"))
+  const n = normalizeProject(demo()).stations.specPattern, re = new RegExp(n)
+  assert.ok(re.test("apps/backend/__tests__/a.spec.ts") && re.test("pkg/x_test.go"))
+  assert.ok(!re.test("apps/backend/__tests__/fixtures/spreadsheets/sample-runner.ts"), "фикстура в __tests__ — не спека")
+  const own = demo(); own.stations = { specPattern: "\\.e2e\\.ts$" }
+  assert.equal(validateProject(own).errors.length, 0)
+  assert.equal(normalizeProject(own).stations.specPattern, "\\.e2e\\.ts$")
+})

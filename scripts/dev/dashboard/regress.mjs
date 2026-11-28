@@ -14,7 +14,7 @@ import path from "node:path";
 import { S } from "./state.mjs";
 import { jobList } from "./jobs.mjs";
 import { DATA, FINAL, logPath, readLog } from "./config.mjs";
-import { FP_SKIP, SPEC_RE, TASK_AREA, isProduct, snapCache } from "./fingerprint.mjs";
+import { FP_SKIP, SPEC_FILE_RE, SPEC_RE, TASK_AREA, isProduct, snapCache } from "./fingerprint.mjs";
 import { git, stagingTreeSha, untrackedShim } from "./git.mjs";
 import { addCard, ibId, saveInbox } from "./inbox.mjs";
 import { late, lateObject } from "./late.mjs";
@@ -110,7 +110,7 @@ export function areaSpecs(dir, area, depthMax = 14) {
                 if (depth < depthMax)
                     walk(path.join(abs, e.name), r, depth + 1);
             }
-            else if (SPEC_RE.test(r) && matchAny(r, area.paths))
+            else if (SPEC_FILE_RE.test(r) && matchAny(r, area.paths))
                 out.push(r);
         }
     };
@@ -146,7 +146,8 @@ const specText = (abs) => {
 /** Спеки области, задетые правкой: { specs, keys, dropped }. */
 export function relatedSpecs(dir, area, files, cap = 40) {
     const all = areaSpecs(dir, area);
-    const touchedSpecs = files.filter((f) => SPEC_RE.test(f) && all.includes(f));
+    // Только сами спеки: файл тестовых данных из __tests__/fixtures в списке соседей — прогон, который не стартует никогда.
+    const touchedSpecs = files.filter((f) => SPEC_FILE_RE.test(f) && all.includes(f));
     const keys = new Set();
     for (const f of files) {
         if (!isProduct(f))
@@ -268,7 +269,7 @@ export async function stagingSpecSets() {
     for (const id of Object.keys(SUITE_FAM))
         sets[id] = new Set();
     for (const f of r.out.split("\n")) {
-        if (!SPEC_RE.test(f))
+        if (!SPEC_FILE_RE.test(f))
             continue;
         for (const a of AREAS)
             if (matchAny(f, a.paths))

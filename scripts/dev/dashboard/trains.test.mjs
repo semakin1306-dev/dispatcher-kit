@@ -90,6 +90,15 @@ test("очередь по git: влитый, голова с коммитами 
     assert.deepEqual(trainNext(t), { act: "", why: "вагон WV-0902 у агента" });
 });
 
+test("тесты вагона дерева — из реестра вагонов, а не из вида очереди (вагон WV-1196: «нет своих тестов» при спеках в ветке)", async () => {
+    const { PRESETS } = await import("./trees.mjs");
+    PRESETS[KEY] = [];
+    const t = await applyTrain(tree());
+    assert.equal(t.wagon, "WV-0902");
+    assert.deepEqual(PRESETS[KEY], [{ task: "api-test", input: "wv-0902" }], "тесты головного вагона — из реестра");
+    delete PRESETS[KEY];
+});
+
 test("«ГОТОВО» по вагону на этом коде — отметка вагона (время доклада и коммит), один раз", async () => {
     const at = Date.now() - 5000;
     S.slotDone = { since: 0, slots: { [KEY]: { fp: "f1", at } } };

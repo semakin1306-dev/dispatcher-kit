@@ -130,7 +130,9 @@ export async function applyTrain(t) {
         const sd = slotDoneOf(t.key);
         patchTimes(t.key, wave, { doneAt: (sd && sd.fp === t.fp && sd.at) || Date.now(), doneSha: (t.last && t.last.sha) || "" });
     }
-    const r = rec(t.key), reg = (w) => (t.wagons || []).find((z) => z.wave === w) || {};
+    // Реестр вагонов (тесты, зависимости) снимается до замены t.wagons видом очереди: в виде очереди полей реестра нет, и
+    // тесты вагона, взятые после замены, всегда выходили пустыми — станция «Тесты» решала, что у вагона своих тестов нет.
+    const regList = t.wagons || [], r = rec(t.key), reg = (w) => regList.find((z) => z.wave === w) || {};
     Object.assign(t, { wagons: qs.list.map((x) => ({ ...x, after: reg(x.wave).after || [], times: timesOf(r, x.wave, x, markOf(x.wave)) })),
         wagon: wave, wave: wave ? wave.toLowerCase() : "", head: qs.head, current: qs.current, issued: r.issued || "" });
     {

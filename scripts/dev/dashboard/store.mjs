@@ -161,6 +161,33 @@ export function rewriteJsonl(file, rows) {
     writeAtomicSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
 }
 
+/** Хвост журнала JSONL (последние bytes байт) разобранными строками; первая, обрезанная, и битые строки пропускаются. */
+export function readJsonlTail(file, bytes = 8e6) {
+    let fd;
+    try {
+        fd = fs.openSync(file, "r");
+        const size = fs.fstatSync(fd).size, n = Math.min(size, bytes), b = Buffer.alloc(n);
+        fs.readSync(fd, b, 0, n, size - n);
+        const out = [];
+        for (const l of b.toString("utf8").split("\n")) {
+            if (!l || l[0] !== "{")
+                continue;
+            try {
+                out.push(JSON.parse(l));
+            }
+            catch { }
+        }
+        return out;
+    }
+    catch {
+        return [];
+    }
+    finally {
+        if (fd !== undefined)
+            try { fs.closeSync(fd); } catch { }
+    }
+}
+
 const corrupt = [];
 let onCorrupt = null;
 

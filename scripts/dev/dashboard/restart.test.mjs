@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
-import { bootSeen, drainRetry, fullRunLive, markBootInterrupted, pageToken, restartSpawnArgs, sentryVerdict, startReason } from "./restart-rules.mjs";
+import { adoptLive, bootSeen, drainRetry, fullRunLive, liveAtStop, markBootInterrupted, pageToken, restartSpawnArgs, sentryVerdict, startReason } from "./restart-rules.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RESTART = resolve(HERE, "../../../tools/restart-dashboard.mjs");
@@ -232,5 +232,43 @@ describe("безопасный перезапуск с кнопки", () => {
         const [cmd, args] = restartSpawnArgs({ node: "/n", script: "/s.mjs", prefix: " systemd-run --user --collect ", reason: "r", waitMin: 30 });
         assert.equal(cmd, "systemd-run");
         assert.deepEqual(args, ["--user", "--collect", "/n", "/s.mjs", "--reason=r", "--wait-min=30"]);
+    });
+});
+
+describe("живые к остановке — по журналу событий (28.11, 19:51: переход со старого кода без отметок live)", () => {
+    const ev = [
+        { at: 1, type: "server.start" },
+        { at: 2, type: "agent.start", key: "old-run" }, // жил в позапрошлом запуске — не в счёт
+        { at: 10, type: "server.start" },
+        { at: 11, type: "agent.start", key: "orchestrator@e" },
+        { at: 12, type: "agent.turn", key: "orchestrator@e" },
+        { at: 13, type: "agent.start", key: "wv1" },
+        { at: 14, type: "agent.message", key: "wv1" },
+        { at: 15, type: "agent.turn", key: "wv1" },
+        { at: 16, type: "agent.start", key: "wv2" },
+        { at: 17, type: "agent.yield", key: "wv2", for: "wv3" },
+        { at: 18, type: "agent.end", key: "wv2", stopping: true },
+        { at: 19, type: "agent.start", key: "wv3" },
+        { at: 20, type: "agent.yield", key: "wv3", for: "wv4" }, // уступка ещё не закончилась выходом — считается живым
+        { at: 30, type: "server.exit" },
+        { at: 40, type: "server.start" }, // текущий запуск
+        { at: 41, type: "agent.start", key: "wv5" },
+    ];
+    test("прошлый запуск: последнее событие агента не agent.end — жил; позапрошлый и текущий не в счёт", () => {
+        assert.deepEqual(liveAtStop(ev, 40), [{ key: "orchestrator@e", at: 12 }, { key: "wv1", at: 15 }, { key: "wv3", at: 19 }]);
+    });
+    test("server.start текущего запуска ещё не дописан в журнал — граница по времени запуска", () => {
+        assert.deepEqual(liveAtStop(ev.slice(0, 15), 40).map((x) => x.key), ["orchestrator@e", "wv1", "wv3"]);
+    });
+    test("журнал без server.start (обрезан уборкой) — весь хвост", () => {
+        assert.deepEqual(liveAtStop([{ at: 5, type: "agent.turn", key: "a" }, { at: 6, type: "agent.turn", key: "b" }, { at: 7, type: "agent.end", key: "b" }], 9).map((x) => x.key), ["a"]);
+    });
+    test("отметка live — только сессиям, которые есть и ещё не отмечены (live или mid)", () => {
+        const s = { "orchestrator@e": { id: "o" }, wv1: { id: "a", mid: 3 }, wv3: { id: "c", live: 5 } };
+        assert.deepEqual(adoptLive(s, liveAtStop(ev, 40)), ["orchestrator@e"]);
+        assert.equal(s["orchestrator@e"].live, 12);
+        assert.equal(s.wv1.live, undefined, "посреди хода — своим текстом, live не нужна");
+        assert.equal(s.wv3.live, 5);
+        assert.equal(s.wv5, undefined, "без записи сессии продолжать нечего");
     });
 });

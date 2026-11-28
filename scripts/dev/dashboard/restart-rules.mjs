@@ -87,3 +87,41 @@ export function restartSpawnArgs({ node = "node", script, prefix = "", reason = 
     const pre = String(prefix || "").trim().split(/\s+/).filter(Boolean);
     return pre.length ? [pre[0], [...pre.slice(1), node, ...args]] : [node, args];
 }
+
+/**
+ * Кто из агентов жил к остановке прошлого запуска сервера — по журналу событий, без отметок в agents.json: отметку live
+ * ставит только код с возобновлением, и после перехода со старого кода её не было ни у кого (28.11, 19:51: десять живых
+ * агентов не поднялись). Прошлый запуск — события после последнего server.start раньше bootAt; агент жил, если его
+ * последнее событие agent.* в этом запуске — не agent.end (agent.yield и выход по простою пишут agent.end).
+ * events — разобранные строки журнала по порядку. → [{ key, at }] (at — время последнего события агента).
+ */
+export function liveAtStop(events, bootAt) {
+    const list = (events || []).filter((e) => e && e.at < bootAt);
+    let from = 0;
+    for (let i = list.length - 1; i >= 0; i--)
+        if (list[i].type === "server.start") {
+            from = i + 1;
+            break;
+        }
+    const last = new Map();
+    for (const e of list.slice(from))
+        if (/^agent\./.test(e.type || "") && e.key && e.type !== "agent.yield")
+            last.set(e.key, e);
+    return [...last.values()].filter((e) => e.type !== "agent.end").map((e) => ({ key: e.key, at: e.at }));
+}
+
+/**
+ * Дописать отметку live сессиям агентов, живших к остановке (liveAtStop). Сессию без записи не заводим (продолжать нечего),
+ * уже отмеченных (live или mid — посреди хода) не трогаем. sessions меняется на месте. → ключи, которым отметка добавлена.
+ */
+export function adoptLive(sessions, found) {
+    const out = [];
+    for (const { key, at } of found || []) {
+        const s = sessions && sessions[key];
+        if (!s || s.live || s.mid)
+            continue;
+        s.live = at || 1;
+        out.push(key);
+    }
+    return out;
+}

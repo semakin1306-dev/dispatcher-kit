@@ -43,6 +43,7 @@ import { enabled } from "./modules.mjs"
 import { proxyEnv, runtime } from "../runtimes/index.mjs"
 import { installSlotHooks, writeSlotWave } from "../hooks/commit-msg.mjs"
 import { evictable, holdersText, releasePlace, takePlace } from "./agent-places.mjs"
+import { adoptLive } from "./restart-rules.mjs"
 
 // Агенты — нижний слой: их импортируют почти все модули. Что агент зовёт наверх (перехват ответа, разбор хода, заметки ревью,
 // память машины, снимок) — поздней привязкой: те модули сами импортируют этот.
@@ -156,6 +157,17 @@ export function markLive(key, on) {
   const s = S.agentSessions && S.agentSessions[key]; if (!s || DRY) return
   if (on) { if (s.live) return; s.live = Date.now() } else { if (!s.live) return; delete s.live }
   saveSessions()
+}
+
+/**
+ * Отметки live по журналу событий: агенты, жившие к остановке прошлого запуска (restart-rules.mjs liveAtStop), получают
+ * live, если её нет, — возобновление не зависит от того, оставил ли отметку остановленный код. → ключи с новой отметкой.
+ */
+export function adoptJournalLive(found) {
+  if (DRY) return []
+  const ks = adoptLive(sessions(), found)
+  if (ks.length) { saveSessions(); logEvent("agent.live.journal", { keys: ks }) }
+  return ks
 }
 
 const orchFirst = (x, y) => (isOrch(y) ? 1 : 0) - (isOrch(x) ? 1 : 0)

@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
 import path from "node:path"
-import { flushSync, readJson, saveJson, setCorruptHook, sweepTmp, writeJsonSync } from "./store.mjs"
+import { flushSync, readJson, readJsonlTail, saveJson, setCorruptHook, sweepTmp, writeJsonSync } from "./store.mjs"
 import { S } from "./state.mjs"
 import { jobList, keepLastJobs, loadJobs } from "./jobs.mjs"
 import { infraFailure } from "./host-health.mjs"
@@ -31,6 +31,7 @@ import {
     IDLE_NUDGE_EVERY_MIN,
     IDLE_NUDGE_MIN,
     IDLE_NUDGE_TEXT,
+    adoptJournalLive,
     agentPublic,
     agentSession,
     agents,
@@ -85,7 +86,7 @@ import { kick, rebuildFresh, snapNow, startSnapshotLoop } from "./snapshot.mjs"
 import { loadStationMarks, loadSummaries, planExists } from "./stations.mjs"
 import { TREES, applyEpics, epicOfKey, epicSlots, openEpics, orchKey, viewEpic } from "./trees.mjs"
 import { UI_SHARED } from "./ui-shared.mjs"
-import { PULSE_MS, bootSeen, markBootInterrupted, startReason } from "./restart-rules.mjs"
+import { PULSE_MS, bootSeen, liveAtStop, markBootInterrupted, startReason } from "./restart-rules.mjs"
 import { hangsSince } from "./deadline.mjs"
 import { classifyPrevStop, exitRecord, pcGap } from "./lifecycle-rules.mjs"
 import { setSshGateHook } from "./spawner.mjs"
@@ -267,6 +268,13 @@ if (!DRY) {
 // остановить процесс агента: у рантайма без постоянного процесса он есть только во время хода — снимает адаптер
 const killAgent = (a) => { try { if (a.rt && a.rt.kill) a.rt.kill(); else killTree(a.proc) } catch { /* уже остановлен */ } }
 loadSessions()
+// отметки «жил к остановке» — ещё и по журналу событий: прошлый запуск мог быть кодом без отметки live
+if (!DRY) {
+  try {
+    const ks = adoptJournalLive(liveAtStop(readJsonlTail(EVENTS_JSONL, 8e6), BOOT_STARTED))
+    if (ks.length) console.log("жили к остановке (по журналу):", ks.join(", "))
+  } catch (e) { console.error("журнал при запуске:", e.message) }
+}
 // простой агентов: остановить давно молчащего (сессия сохраняется) и самого давнего при нехватке памяти
 setInterval(() => {
   const now = Date.now(), live = [...agents.values()].filter((a) => !a.dead)

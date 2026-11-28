@@ -75,3 +75,19 @@ test("родитель деления: ставит части, собирает
     const st2 = SP.coordinatorStep(bad, { treeKey: "s1", cwd: "/x", label: "Т", taskId: "api-test", lane: "main", stepFor: () => ({}) });
     await assert.rejects(st2.js(() => { }, { id: "p2" }), /красные или оборванные части: k2 fail/);
 });
+
+test("файлы задачи по вводу-шаблону — только в каталоге split.dir (одноимённые спеки витрины не берутся)", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "dash-split-repo-"));
+    const all = ["apps/backend/__tests__/wv-1188-a.spec.ts", "apps/backend/__tests__/wv-1188-b.spec.ts", "apps/backend/__tests__/fixtures/wv-1188-data.ts",
+        "apps/storefront/tests/wv-1188-c.spec.ts"];
+    for (const f of all) {
+        fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
+        fs.writeFileSync(path.join(repo, f), "x");
+    }
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    const PROJ = (await import("../slots.mjs")).PROJECT, id = Object.keys(PROJ.tasks).find((k) => PROJ.tasks[k].parser === "jest" && PROJ.tasks[k].input);
+    const got = await SP.filesFor(repo, id, "wv-1188", { from: "input", dir: "apps/backend" });
+    assert.deepEqual(got.sort(), ["apps/backend/__tests__/wv-1188-a.spec.ts", "apps/backend/__tests__/wv-1188-b.spec.ts"]);
+    fs.rmSync(repo, { recursive: true, force: true });
+});

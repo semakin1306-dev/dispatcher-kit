@@ -69,11 +69,12 @@ export async function filesFor(cwd, taskId, input, cfg) {
     const r = await git(cwd, ["ls-files", "--cached", "--others", "--exclude-standard"], 60000, true);
     if (!r.ok)
         return [];
-    const sub = task.cwd ? task.cwd + "/" : "";
+    // каталог спек задачи (split.dir) — иначе ввод-шаблон зацепил бы одноимённые спеки других приложений
+    const sub = cfg.dir ? cfg.dir + "/" : task.cwd ? task.cwd + "/" : "";
     let all = String(r.out || "").split(/\r?\n/).map((x) => x.trim()).filter((x) => x && SPEC_FILE_RE.test(x) && !/node_modules\//.test(x) && (!sub || x.startsWith(sub)));
     const inp = String(input || "").trim();
     if (!inp)
-        return cfg.from === "dir" ? all.filter((x) => x.startsWith(cfg.dir + "/")) : [];
+        return cfg.from === "dir" ? all : [];
     if (task.parser === "jest") {
         let re;
         try {

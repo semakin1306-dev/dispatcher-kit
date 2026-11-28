@@ -651,7 +651,9 @@ export async function runJob(job) {
     save();
     kick();
     logEvent("job.start", { id: job.id, tree: job.tree, task: job.task, input: job.input || "", runOn: job.runOn || "local", by: job.by || "" });
-    const trJob = treeByKey(job.tree), trPath = trJob && exists(trJob.path) ? trJob.path : job.tree === "orchestrator-staging" ? MAIN : null;
+    // у части полного прогона своя папка прогона на sha (full-run.mjs RUN_DIR): с неё и отпечаток, и снимок для удалённой машины
+    const stgPath = job.runDir && exists(job.runDir) ? job.runDir : MAIN;
+    const trJob = treeByKey(job.tree), trPath = trJob && exists(trJob.path) ? trJob.path : job.tree === "orchestrator-staging" ? stgPath : null;
     if (trPath) {
         job.fpStart = await codeFp(trPath, true);
         if (DIST_TASKS.has(job.task)) {

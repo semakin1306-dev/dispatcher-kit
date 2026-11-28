@@ -295,6 +295,8 @@ export function validateProject(raw) {
       catch (e) { E("fullRun.listRe", "неверная регулярка: " + e.message) }
     }
     if (fullRun.exclude !== undefined && !isStrList(fullRun.exclude)) E("fullRun.exclude", "список id частей")
+    // runDir — части на этой машине идут в своей папке прогона на sha прогона (как на удалённых), а не в основной папке
+    if (fullRun.runDir !== undefined && typeof fullRun.runDir !== "boolean") E("fullRun.runDir", "true/false")
     if (fullRun.pin !== undefined && !(isObj(fullRun.pin) && Object.values(fullRun.pin).every((v) => isStrList(v) && v.length)))
       E("fullRun.pin", "pin — объект { <часть>: [<машина>, …] }")
     // rerunFiles — перепрогон красного по упавшим файлам части: failRe (строка журнала, группа 1 — файл), doneRe (раннер
@@ -511,6 +513,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       task: raw.fullRun.task, listCmd: raw.fullRun.listCmd, listRe: raw.fullRun.listRe,
       exclude: raw.fullRun.exclude || [], pin: isObj(raw.fullRun.pin) ? { ...raw.fullRun.pin } : {},
       rerunFiles: isObj(raw.fullRun.rerunFiles) ? { ...raw.fullRun.rerunFiles } : null,
+      runDir: raw.fullRun.runDir !== false,
     } : null,
     accept: { run: (raw.accept && raw.accept.run) || "", specGlob: (raw.accept && raw.accept.specGlob) || "", standUrl: (raw.accept && raw.accept.standUrl) || "" },
     ci: { kind: (raw.ci && raw.ci.kind) || "", runners: (raw.ci && raw.ci.runners) || "", files: (raw.ci && raw.ci.files) || [] },

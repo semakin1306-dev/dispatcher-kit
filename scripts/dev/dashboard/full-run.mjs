@@ -6,15 +6,15 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { MAIN, PROJECT } from "../slots.mjs";
+import { MAIN, PROJECT, WT } from "../slots.mjs";
 import { DATA, logEvent, logPath } from "./config.mjs";
 import { git } from "./git.mjs";
 import { jobList } from "./jobs.mjs";
 import { envFailInLog } from "./regress.mjs";
 import { enqueue, killTree, procs, queues, save } from "./runner.mjs";
 import { kick } from "./snapshot.mjs";
-import { readJson, saveJson } from "./store.mjs";
-import { TASKS, stepOfTask } from "./tasks.mjs";
+import { readJson, saveJson, writeJsonSync } from "./store.mjs";
+import { PROJECT_HOOKS, TASKS, stepOfTask } from "./tasks.mjs";
 import { failedFilesOf, lastDurations, orderParts, parseCatalog, redParts, retryPlan, runView, summarize } from "./full-run-rules.mjs";
 
 export const FULL_RUN_FILE = path.join(DATA, "full-run.json");
@@ -22,6 +22,79 @@ const KEEP = 10, TREE = "orchestrator-staging", JOB_ID_RE = /^j\d{1,7}$/;
 const NO_CFG = "полный прогон не настроен: в dispatcher.project.json нет `fullRun` (task, listCmd, listRe)";
 
 const byId = () => new Map((jobList() || []).map((j) => [j.id, j]));
+
+// ───────────────────────────── папка прогона на этой машине ─────────────────────────────
+// Части на этой машине шли в основной папке на её HEAD — а HEAD уходит вперёд с каждым вливом, и часть проверяла не тот
+// коммит, что прогон (ночь 27.11: прогон 9da0fcfc03, папка уже 211400b947). Теперь — своя папка прогона (fullRun.runDir,
+// по умолчанию да) на sha прогона, как папки прогонов удалённых машин: зависимости и сборка (неотслеживаемое из .gitignore)
+// остаются между прогонами, подготовка — один раз на sha. С неё же снимок для удалённых машин.
+export const RUN_DIR = path.join(WT, "_fullrun");
+// отметка «папка подготовлена на sha» — в папке данных, не в папке прогона: там она была бы неотслеживаемым файлом в снимке
+const PREP_STAMP = path.join(DATA, "fullrun-prepared.json");
+
+/** Папка прогона на sha: нет — git worktree add, есть — checkout -f и clean (следы прошлого прогона). → { ok, why }. */
+export async function ensureRunDir(sha, { dir = RUN_DIR, main = MAIN } = {}) {
+    if (!fs.existsSync(path.join(dir, ".git"))) {
+        await git(main, ["worktree", "prune"], 60000, true);
+        const r = await git(main, ["worktree", "add", "-q", "--detach", dir, sha], 600000, true);
+        return r.ok ? { ok: true } : { ok: false, why: "папка прогона не создана: " + String(r.err || r.out).slice(0, 200) };
+    }
+    const c = await git(dir, ["checkout", "-q", "--detach", "-f", sha], 600000, true);
+    if (!c.ok)
+        return { ok: false, why: "папка прогона не перешла на " + String(sha).slice(0, 10) + ": " + String(c.err || c.out).slice(0, 200) };
+    await git(dir, ["clean", "-fdq"], 600000, true);
+    return { ok: true };
+}
+
+/** Команды подготовки папки прогона: machines.local.prepare, иначе подготовка слота (slotPrepare). */
+export const runDirPrepare = () => ((PROJECT.machines.local || {}).prepare || []).length ? PROJECT.machines.local.prepare : (PROJECT.slotPrepare || []).map((x) => x.run);
+
+/** Надстройка проекта slotPrepare (файлы окружения и т. п.) — для папки прогона как для свежего слота; её команды — после. */
+function hookPrepare(dir, write) {
+    if (!PROJECT_HOOKS.slotPrepare)
+        return [];
+    try {
+        const r = PROJECT_HOOKS.slotPrepare({ dir, main: MAIN, fresh: true });
+        return Array.isArray(r) ? r.filter((x) => typeof x === "string" && x.trim()) : [];
+    }
+    catch (e) {
+        write("✗ надстройка slotPrepare: " + e.message + "\n");
+        return [];
+    }
+}
+
+let prepFlight = null;
+/** Подготовить папку прогона один раз на sha (отметка переживает перезапуск); части ждут одну и ту же подготовку. */
+export function prepOnce(sha, write, { dir = RUN_DIR, cmds = runDirPrepare(), sh = shRun, hook = true } = {}) {
+    if ((readJson(PREP_STAMP, {}) || {})[dir] === sha)
+        return Promise.resolve();
+    if (prepFlight && prepFlight.sha === sha)
+        return prepFlight.p;
+    const p = (async () => {
+        for (const c of [...cmds, ...(hook ? hookPrepare(dir, write) : [])]) {
+            write("$ " + c + "   (подготовка папки прогона)\n");
+            const code = await sh(c, dir, write);
+            if (code)
+                throw new Error("подготовка папки прогона не прошла (код " + code + "): " + c);
+        }
+        writeJsonSync(PREP_STAMP, { ...(readJson(PREP_STAMP, {}) || {}), [dir]: sha });
+    })().finally(() => {
+        if (prepFlight && prepFlight.p === p)
+            prepFlight = null;
+    });
+    prepFlight = { sha, p };
+    return p;
+}
+
+function shRun(cmd, cwd, write) {
+    return new Promise((res) => {
+        const c = spawn("bash", ["-lc", cmd], { cwd, env: { ...process.env, FORCE_COLOR: "0" }, stdio: ["ignore", "pipe", "pipe"] });
+        c.stdout.on("data", (d) => write(String(d)));
+        c.stderr.on("data", (d) => write(String(d)));
+        c.on("error", (e) => { write("✗ " + e.message + "\n"); res(127); });
+        c.on("close", (code) => res(code === null ? 130 : code));
+    });
+}
 
 /** Команда каталога частей в основной папке (staging): stdout, без прокси, с таймаутом. */
 function runList(cmd, timeoutMs = 120000) {
@@ -90,9 +163,13 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
             p.input = input;
         const arg = p.input || id;
         const pin = only || (cfg.pin && cfg.pin[id]) || null;
+        // своя папка прогона на sha: подготовка (один раз на sha) — шагом только этой машины, сама часть — в папке прогона
+        const dir = run.runDir || MAIN, steps = [stepOfTask(task, dir, arg)];
+        if (run.runDir)
+            steps.unshift({ on: "here", show: "папка прогона на " + run.sha.slice(0, 10) + ": подготовка", cwd: dir, js: (write) => prepOnce(run.sha, write, { dir }) });
         const job = await enqueue({
-            treeKey: TREE, cwd: MAIN, label: task.label + " · полный прогон", taskId: cfg.task, input: arg, lane: task.lane,
-            steps: [stepOfTask(task, MAIN, arg)], extra: { by: "полный прогон", fullRun: run.id, only: pin },
+            treeKey: TREE, cwd: dir, label: task.label + " · полный прогон", taskId: cfg.task, input: arg, lane: task.lane,
+            steps, extra: { by: "полный прогон", fullRun: run.id, only: pin, ...(run.runDir ? { runDir: dir } : {}) },
         });
         if (job && job.id && !p.jobs.includes(job.id))
             p.jobs.push(job.id);
@@ -132,7 +209,15 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
                 return { ok: false, error: "каталог частей пуст: проверьте fullRun.listCmd и fullRun.listRe" };
         }
         const order = orderParts(ids, prev ? lastDurations(prev, jobs) : {});
-        const run = { id: "fr" + Date.now().toString(36), sha: head.out, subject: subj.out || "", status: "running", startedAt: Date.now(), by, parts: {}, order, rerunOf: rerunRed ? prev.id : null };
+        let runDir = null;
+        if (cfg.runDir !== false) {
+            const d = await ensureRunDir(head.out);
+            if (!d.ok)
+                return { ok: false, error: d.why };
+            runDir = RUN_DIR;
+        }
+        const run = { id: "fr" + Date.now().toString(36), sha: head.out, subject: subj.out || "", status: "running", startedAt: Date.now(), by, parts: {}, order,
+            rerunOf: rerunRed ? prev.id : null, runDir };
         st.runs.push(run);
         persist();
         logEvent("fullrun.start", { id: run.id, sha: run.sha, parts: order.length, rerun: !!rerunRed, by });

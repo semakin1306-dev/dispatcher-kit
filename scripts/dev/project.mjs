@@ -276,6 +276,16 @@ export function validateProject(raw) {
     if (fullRun.exclude !== undefined && !isStrList(fullRun.exclude)) E("fullRun.exclude", "список id частей")
     if (fullRun.pin !== undefined && !(isObj(fullRun.pin) && Object.values(fullRun.pin).every((v) => isStrList(v) && v.length)))
       E("fullRun.pin", "pin — объект { <часть>: [<машина>, …] }")
+    // rerunFiles — перепрогон красного по упавшим файлам части: failRe (строка журнала, группа 1 — файл), doneRe (раннер
+    // дошёл до итога), max, input (шаблон ввода задачи: {part}, {files} через запятую).
+    if (fullRun.rerunFiles !== undefined) {
+      const rf = fullRun.rerunFiles
+      if (!isObj(rf)) E("fullRun.rerunFiles", "объект { failRe, doneRe, max?, input? }")
+      else for (const k of ["failRe", "doneRe"]) {
+        if (!isStr(rf[k])) E("fullRun.rerunFiles." + k, "регулярка (строка)")
+        else try { new RegExp(rf[k], "m") } catch (e) { E("fullRun.rerunFiles." + k, "неверная регулярка: " + e.message) }
+      }
+    }
   }
   const ci = optObj("ci")
   if (ci) { optStr(ci, "ci", "kind"); optStr(ci, "ci", "runners"); optList(ci, "ci", "files") }
@@ -448,6 +458,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     fullRun: raw.fullRun && isObj(raw.fullRun) ? {
       task: raw.fullRun.task, listCmd: raw.fullRun.listCmd, listRe: raw.fullRun.listRe,
       exclude: raw.fullRun.exclude || [], pin: isObj(raw.fullRun.pin) ? { ...raw.fullRun.pin } : {},
+      rerunFiles: isObj(raw.fullRun.rerunFiles) ? { ...raw.fullRun.rerunFiles } : null,
     } : null,
     accept: { run: (raw.accept && raw.accept.run) || "", specGlob: (raw.accept && raw.accept.specGlob) || "", standUrl: (raw.accept && raw.accept.standUrl) || "" },
     ci: { kind: (raw.ci && raw.ci.kind) || "", runners: (raw.ci && raw.ci.runners) || "", files: (raw.ci && raw.ci.files) || [] },

@@ -337,7 +337,7 @@ test("fullRun: задача из tasks, команда каталога, рег�
   const ok = demo(); ok.fullRun = { task: id, listCmd: "node parts.mjs --list", listRe: "^  ([a-z-]+)\\s", exclude: ["x"], pin: { "go-a": ["local"] } }
   assert.deepEqual(paths(validateProject(ok).errors), [])
   const n = normalizeProject(ok, { baseDir: os.tmpdir(), cpus: 8 }).fullRun
-  assert.deepEqual(n, { task: id, listCmd: "node parts.mjs --list", listRe: "^  ([a-z-]+)\\s", exclude: ["x"], pin: { "go-a": ["local"] } })
+  assert.deepEqual(n, { task: id, listCmd: "node parts.mjs --list", listRe: "^  ([a-z-]+)\\s", exclude: ["x"], pin: { "go-a": ["local"] }, rerunFiles: null })
   assert.equal(normalizeProject(demo(), { baseDir: os.tmpdir(), cpus: 8 }).fullRun, null)
   for (const [fr, p] of [
     [{ task: "нет-такой", listCmd: "x", listRe: "(a)" }, "fullRun.task"],
@@ -345,6 +345,8 @@ test("fullRun: задача из tasks, команда каталога, рег�
     [{ task: id, listCmd: "x", listRe: "[a-z]+" }, "fullRun.listRe"],
     [{ task: id, listCmd: "x", listRe: "(" }, "fullRun.listRe"],
     [{ task: id, listCmd: "x", listRe: "(a)", pin: { a: [] } }, "fullRun.pin"],
+    [{ task: id, listCmd: "x", listRe: "(a)", rerunFiles: { failRe: "(", doneRe: "x" } }, "fullRun.rerunFiles.failRe"],
+    [{ task: id, listCmd: "x", listRe: "(a)", rerunFiles: "x" }, "fullRun.rerunFiles"],
   ]) {
     const bad = demo(); bad.fullRun = fr
     assert.ok(paths(validateProject(bad).errors).includes(p), JSON.stringify(fr))

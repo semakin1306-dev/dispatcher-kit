@@ -15,7 +15,7 @@ import { enqueue, killTree, procs, queues, save } from "./runner.mjs";
 import { kick } from "./snapshot.mjs";
 import { readJson, saveJson } from "./store.mjs";
 import { TASKS, stepOfTask } from "./tasks.mjs";
-import { lastDurations, orderParts, parseCatalog, redParts, retryPlan, runView, summarize } from "./full-run-rules.mjs";
+import { failedFilesOf, lastDurations, orderParts, parseCatalog, redParts, retryPlan, runView, summarize } from "./full-run-rules.mjs";
 
 export const FULL_RUN_FILE = path.join(DATA, "full-run.json");
 const KEEP = 10, TREE = "orchestrator-staging", JOB_ID_RE = /^j\d{1,7}$/;
@@ -83,12 +83,16 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
     const label = (mk) => (base.machineLabel ? base.machineLabel(mk) : mk);
     const task = cfg && cfg.task ? TASKS[cfg.task] : null;
 
-    async function enqueuePart(run, id, only = null, note = "") {
+    // input — что уходит задаче: имя части или «часть + только эти файлы» (перепрогон красного, fullRun.rerunFiles.input).
+    async function enqueuePart(run, id, only = null, note = "", input = null) {
         const p = run.parts[id] || (run.parts[id] = { id, jobs: [], only: null, note: "" });
+        if (input)
+            p.input = input;
+        const arg = p.input || id;
         const pin = only || (cfg.pin && cfg.pin[id]) || null;
         const job = await enqueue({
-            treeKey: TREE, cwd: MAIN, label: task.label + " · полный прогон", taskId: cfg.task, input: id, lane: task.lane,
-            steps: [stepOfTask(task, MAIN, id)], extra: { by: "полный прогон", fullRun: run.id, only: pin },
+            treeKey: TREE, cwd: MAIN, label: task.label + " · полный прогон", taskId: cfg.task, input: arg, lane: task.lane,
+            steps: [stepOfTask(task, MAIN, arg)], extra: { by: "полный прогон", fullRun: run.id, only: pin },
         });
         if (job && job.id && !p.jobs.includes(job.id))
             p.jobs.push(job.id);
@@ -132,8 +136,23 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
         st.runs.push(run);
         persist();
         logEvent("fullrun.start", { id: run.id, sha: run.sha, parts: order.length, rerun: !!rerunRed, by });
+        // Перепрогон: часть, чей раннер дошёл до итога, гоняется только по упавшим файлам; оборванная — целиком.
+        const narrow = {};
+        if (rerunRed && cfg.rerunFiles)
+            for (const id of order) {
+                const last = prev.parts[id] && prev.parts[id].jobs.slice(-1)[0];
+                let text = "";
+                try {
+                    text = last && JOB_ID_RE.test(last) ? fs.readFileSync(logPath(last), "utf8") : "";
+                }
+                catch { }
+                const files = failedFilesOf(text, cfg.rerunFiles);
+                if (files)
+                    narrow[id] = files;
+            }
         for (const id of order)
-            await enqueuePart(run, id).catch((e) => { logEvent("fullrun.enqueue.fail", { id: run.id, part: id, error: String(e.message || e).slice(0, 200) }); });
+            await enqueuePart(run, id, null, narrow[id] ? "только упавшие файлы: " + narrow[id].length : "",
+                narrow[id] ? String(cfg.rerunFiles.input || "{part}::{files}").replace("{part}", id).replace("{files}", narrow[id].join(",")) : null).catch((e) => { logEvent("fullrun.enqueue.fail", { id: run.id, part: id, error: String(e.message || e).slice(0, 200) }); });
         persist();
         kick(50);
         return { ok: true, id: run.id, parts: order.length, sha: run.sha.slice(0, 10) };

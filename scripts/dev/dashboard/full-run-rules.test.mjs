@@ -2,7 +2,7 @@
 //   node --test scripts/dev/dashboard/full-run-rules.test.mjs
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { lastDurations, orderParts, parseCatalog, partState, redParts, retryPlan, runView, summarize } from "./full-run-rules.mjs";
+import { failedFilesOf, lastDurations, orderParts, parseCatalog, partState, redParts, retryPlan, runView, summarize } from "./full-run-rules.mjs";
 
 const RE = "^  ([a-z][a-z0-9]*(?:-[a-z0-9]+)+)(?:\\s|$)";
 const CATALOG = [
@@ -91,5 +91,35 @@ describe("runView", () => {
         assert.equal(v.parts[2].note, "повтор");
         assert.deepEqual(v.machines.srv, { label: "Сервер", done: 1, fail: 0, running: 1, current: "b" });
         assert.deepEqual(v.machines.local, { label: "ПК", done: 1, fail: 1, running: 0, current: "" });
+    });
+});
+
+describe("failedFilesOf: перепрогон только упавших файлов части", () => {
+    const CFG = { failRe: "^FAIL (__tests__/\\S+\\.(?:spec|test)\\.[cm]?[jt]s)", doneRe: "^Test Suites: .*failed", max: 3 };
+    const LOG = [
+        "PASS __tests__/integration/a.spec.ts (5.1 s)",
+        "FAIL __tests__/integration/b.spec.ts (9.2 s)",
+        "  ● Test suite failed to run",
+        "FAIL __tests__/integration/c/d.test.ts",
+        "FAIL __tests__/integration/b.spec.ts",
+        "Test Suites: 2 failed, 1 passed, 3 total",
+    ].join("\n");
+
+    test("раннер дошёл до итога — упавшие файлы без повторов, по порядку", () => {
+        assert.deepEqual(failedFilesOf(LOG, CFG), ["__tests__/integration/b.spec.ts", "__tests__/integration/c/d.test.ts"]);
+    });
+    test("журнал оборван (клетка памяти, обрыв) — часть целиком", () => {
+        assert.equal(failedFilesOf(LOG.split("\nTest Suites")[0], CFG), null);
+    });
+    test("итог есть, а строк FAIL нет — часть целиком", () => {
+        assert.equal(failedFilesOf("Test Suites: 1 failed, 1 total", CFG), null);
+    });
+    test("файлов больше max — часть целиком", () => {
+        const many = ["FAIL __tests__/a.spec.ts", "FAIL __tests__/b.spec.ts", "FAIL __tests__/c.spec.ts", "FAIL __tests__/d.spec.ts", "Test Suites: 4 failed"].join("\n");
+        assert.equal(failedFilesOf(many, CFG), null);
+    });
+    test("нет настройки или кривое выражение — часть целиком", () => {
+        assert.equal(failedFilesOf(LOG, null), null);
+        assert.equal(failedFilesOf(LOG, { ...CFG, failRe: "(" }), null);
     });
 });

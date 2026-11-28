@@ -76,6 +76,33 @@ export function retryPlan(p, jobsById, envFail, { maxTries = 2 } = {}) {
     return null;
 }
 
+/**
+ * Перепрогон «только красное» внутри части: из журнала её последнего прогона — файлы, которые упали.
+ * `cfg` — `fullRun.rerunFiles` проекта: `failRe` (строка журнала упавшего файла, файл — первая группа), `doneRe` (раннер
+ * дошёл до своего итога: без него журнал оборван — обрыв, клетка памяти — и упавшие файлы известны не все), `max`.
+ * → массив файлов или null (гнать часть целиком): нет настройки, нет итога раннера, нет ни одного файла, их слишком много.
+ */
+export function failedFilesOf(text, cfg) {
+    if (!cfg || !cfg.failRe || !cfg.doneRe || !text)
+        return null;
+    let fail, done;
+    try {
+        fail = new RegExp(cfg.failRe, "gm");
+        done = new RegExp(cfg.doneRe, "m");
+    }
+    catch {
+        return null;
+    }
+    if (!done.test(text))
+        return null;
+    const files = new Set();
+    for (const m of text.matchAll(fail))
+        if (m[1])
+            files.add(m[1]);
+    const max = Number(cfg.max) > 0 ? Number(cfg.max) : 60;
+    return files.size && files.size <= max ? [...files].sort() : null;
+}
+
 /** Сводка прогона для линии staging и страницы: { id, sha, status, ok, fail, skipped, notrun, running, total, ... }. */
 export function summarize(run, jobsById) {
     if (!run)

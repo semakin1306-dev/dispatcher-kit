@@ -330,6 +330,22 @@ export function validateProject(raw) {
     if (fullRun.exclude !== undefined && !isStrList(fullRun.exclude)) E("fullRun.exclude", "список id частей")
     // runDir — части на этой машине идут в своей папке прогона на sha прогона (как на удалённых), а не в основной папке
     if (fullRun.runDir !== undefined && typeof fullRun.runDir !== "boolean") E("fullRun.runDir", "true/false")
+    // balance — части по шаблонам id делятся заново на корзины равной длительности по прошлым замерам сьютов:
+    // { parts: [шаблоны id], filesCmd: команда со {part} (печатает файлы части), buckets?, timeRe?, input? }
+    if (fullRun.balance !== undefined) {
+      const b = fullRun.balance
+      if (!isObj(b) || !isStrList(b.parts) || !b.parts.length || !isStr(b.filesCmd) || !b.filesCmd.includes("{part}"))
+        E("fullRun.balance", "ожидается { parts: [шаблоны id частей], filesCmd: команда со {part}, buckets?, timeRe?, input? }")
+      else {
+        if (b.buckets !== undefined && !(Number.isInteger(b.buckets) && b.buckets >= 1)) E("fullRun.balance.buckets", "целое от 1")
+        if (b.timeRe !== undefined) {
+          let ok = isStr(b.timeRe)
+          if (ok) try { ok = captureGroups(new RegExp(b.timeRe)) >= 2 } catch { ok = false }
+          if (!ok) E("fullRun.balance.timeRe", "регулярка: группа 1 — файл, 2 — секунды")
+        }
+        optStr(b, "fullRun.balance", "input")
+      }
+    }
     if (fullRun.pin !== undefined && !(isObj(fullRun.pin) && Object.values(fullRun.pin).every((v) => isStrList(v) && v.length)))
       E("fullRun.pin", "pin — объект { <часть>: [<машина>, …] }")
     // rerunFiles — перепрогон красного по упавшим файлам части: failRe (строка журнала, группа 1 — файл), doneRe (раннер
@@ -554,6 +570,10 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       exclude: raw.fullRun.exclude || [], pin: isObj(raw.fullRun.pin) ? { ...raw.fullRun.pin } : {},
       rerunFiles: isObj(raw.fullRun.rerunFiles) ? { ...raw.fullRun.rerunFiles } : null,
       runDir: raw.fullRun.runDir !== false,
+      balance: isObj(raw.fullRun.balance) ? {
+        parts: raw.fullRun.balance.parts, filesCmd: raw.fullRun.balance.filesCmd, buckets: raw.fullRun.balance.buckets || 0,
+        timeRe: raw.fullRun.balance.timeRe || "", input: raw.fullRun.balance.input || "{part}::{files}",
+      } : null,
     } : null,
     accept: {
       run: (raw.accept && raw.accept.run) || "", specGlob: (raw.accept && raw.accept.specGlob) || "", standUrl: (raw.accept && raw.accept.standUrl) || "",

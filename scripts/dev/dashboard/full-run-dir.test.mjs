@@ -43,3 +43,16 @@ test("подготовка папки прогона — один раз на sh
     assert.deepEqual(ran, ["install"], "отметка в папке: тот же sha — без подготовки");
     await assert.rejects(prepOnce("s2", () => { }, { dir: runDir, cmds: ["bad"], sh: async () => 3 }), /подготовка папки прогона не прошла \(код 3\): bad/);
 });
+
+test("полный прогон: большие части по шаблону — корзины равной длительности по замерам; прочие части как были", async () => {
+    const { balancePlan } = await import("./full-run.mjs");
+    const files = { "be-int-legacy-1": ["__tests__/a.spec.ts", "__tests__/b.spec.ts"], "be-int-legacy-2": ["__tests__/c.spec.ts", "__tests__/d.spec.ts", "__tests__/e.spec.ts"] };
+    const times = { "__tests__/a.spec.ts": 600, "__tests__/b.spec.ts": 500, "__tests__/c.spec.ts": 100, "__tests__/d.spec.ts": 100, "__tests__/e.spec.ts": 100 };
+    const bal = { parts: ["be-int-legacy-*"], buckets: 2, input: "{part}::{files}" };
+    const p = await balancePlan(["go-sdk", "be-int-legacy-1", "be-int-legacy-2"], bal, async (id) => files[id], times);
+    assert.deepEqual(p.ids, ["go-sdk", "balanced-1", "balanced-2"]);
+    assert.deepEqual(p.secs, [700, 700], "поровну по времени");
+    assert.ok(!Object.values(p.inputs).some((x) => x.includes("a.spec.ts") && x.includes("b.spec.ts")), "долгие a и b — в разных корзинах");
+    assert.match(p.inputs["balanced-1"], /^balanced-1::__tests__\/a\.spec\.ts(,|$)/);
+    assert.equal(await balancePlan(["go-sdk", "be-int-legacy-1"], bal, async (id) => files[id], times), null, "одна часть по шаблону — делить нечего");
+});

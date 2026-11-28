@@ -15,6 +15,9 @@ import { enqueue, killTree, procs, queues, save } from "./runner.mjs";
 import { kick } from "./snapshot.mjs";
 import { readJson, saveJson, writeJsonSync } from "./store.mjs";
 import { PROJECT_HOOKS, TASKS, stepOfTask } from "./tasks.mjs";
+import { bucketize } from "./split-rules.mjs";
+import { timesOf } from "./split.mjs";
+import { matchAny } from "./tasks.mjs";
 import { failedFilesOf, lastDurations, orderParts, parseCatalog, redParts, retryPlan, runView, summarize } from "./full-run-rules.mjs";
 
 export const FULL_RUN_FILE = path.join(DATA, "full-run.json");
@@ -121,6 +124,27 @@ function runList(cmd, timeoutMs = 120000) {
     });
 }
 
+/**
+ * Части по шаблонам fullRun.balance.parts → корзины равной длительности по прошлым замерам сьютов (большие части на
+ * сервере шли 15–25 мин). filesOf(id) → файлы части. → { ids, inputs: { id корзины: ввод } } или null (делить нечего).
+ */
+export async function balancePlan(ids, bal, filesOf, times = {}) {
+    const pick = ids.filter((id) => matchAny(id, bal.parts));
+    if (pick.length < 2)
+        return null;
+    const files = [];
+    for (const id of pick)
+        files.push(...(await filesOf(id)));
+    if (!files.length)
+        return null;
+    const bins = bucketize(files, times, bal.buckets || pick.length), inputs = {};
+    bins.forEach((b, i) => {
+        const id = "balanced-" + (i + 1);
+        inputs[id] = String(bal.input || "{part}::{files}").replace("{part}", id).replace("{files}", b.files.join(","));
+    });
+    return { ids: [...ids.filter((id) => !pick.includes(id)), ...Object.keys(inputs)], inputs, from: pick, secs: bins.map((b) => b.sec) };
+}
+
 /** Снять прогон диспетчерской (как кнопка ✕ на странице): из очереди — сразу, идущий — отметкой и сигналом. */
 async function cancelJob(j, slotCancel) {
     if (j.status === "queued") {
@@ -208,6 +232,21 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
             if (!ids.length)
                 return { ok: false, error: "каталог частей пуст: проверьте fullRun.listCmd и fullRun.listRe" };
         }
+        // корзины равной длительности вместо больших фиксированных частей (fullRun.balance)
+        let balanced = null;
+        if (!rerunRed && cfg.balance) {
+            try {
+                balanced = await balancePlan(ids, cfg.balance, async (id) => (await runList(cfg.balance.filesCmd.split("{part}").join(id)))
+                    .split(/\r?\n/).map((x) => x.trim()).filter(Boolean), timesOf(cfg.task));
+            }
+            catch (e) {
+                logEvent("fullrun.balance.fail", { error: String(e.message || e).slice(0, 200) });
+            }
+            if (balanced) {
+                ids = balanced.ids;
+                logEvent("fullrun.balance", { from: balanced.from.join(","), buckets: Object.keys(balanced.inputs).length, secs: balanced.secs.join(",") });
+            }
+        }
         const order = orderParts(ids, prev ? lastDurations(prev, jobs) : {});
         let runDir = null;
         if (cfg.runDir !== false) {
@@ -236,8 +275,9 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
                     narrow[id] = files;
             }
         for (const id of order)
-            await enqueuePart(run, id, null, narrow[id] ? "только упавшие файлы: " + narrow[id].length : "",
-                narrow[id] ? String(cfg.rerunFiles.input || "{part}::{files}").replace("{part}", id).replace("{files}", narrow[id].join(",")) : null)
+            await enqueuePart(run, id, null, narrow[id] ? "только упавшие файлы: " + narrow[id].length : balanced && balanced.inputs[id] ? "корзина равной длительности" : "",
+                narrow[id] ? String(cfg.rerunFiles.input || "{part}::{files}").replace("{part}", id).replace("{files}", narrow[id].join(","))
+                    : (balanced && balanced.inputs[id]) || (prev && rerunRed && prev.parts[id] && prev.parts[id].input) || null)
                 .catch((e) => logEvent("fullrun.enqueue.fail", { id: run.id, part: id, error: String(e.message || e).slice(0, 200) }));
         persist();
         kick(50);

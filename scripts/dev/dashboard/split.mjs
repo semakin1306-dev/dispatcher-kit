@@ -32,7 +32,8 @@ export const timesOf = (taskId) => timesAll()[taskId] || {};
 
 /** Итог прогона задачи с `split` → замеры сьютов из его журнала (у родителя — нет: замеры пишут части). */
 export function recordTimes(job) {
-    const cfg = splitCfg(job && job.task);
+    const fr = PROJECT.fullRun, bal = fr && fr.balance && job && job.task === fr.task ? { timeRe: fr.balance.timeRe } : null;
+    const cfg = splitCfg(job && job.task) || bal;
     if (!cfg || job.splitParent || !["ok", "fail"].includes(job.status))
         return;
     let text = "";

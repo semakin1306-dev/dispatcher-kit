@@ -337,7 +337,7 @@ test("fullRun: задача из tasks, команда каталога, рег�
   const ok = demo(); ok.fullRun = { task: id, listCmd: "node parts.mjs --list", listRe: "^  ([a-z-]+)\\s", exclude: ["x"], pin: { "go-a": ["local"] } }
   assert.deepEqual(paths(validateProject(ok).errors), [])
   const n = normalizeProject(ok, { baseDir: os.tmpdir(), cpus: 8 }).fullRun
-  assert.deepEqual(n, { task: id, listCmd: "node parts.mjs --list", listRe: "^  ([a-z-]+)\\s", exclude: ["x"], pin: { "go-a": ["local"] }, rerunFiles: null, runDir: true })
+  assert.deepEqual(n, { task: id, listCmd: "node parts.mjs --list", listRe: "^  ([a-z-]+)\\s", exclude: ["x"], pin: { "go-a": ["local"] }, rerunFiles: null, runDir: true, balance: null })
   assert.equal(normalizeProject(demo(), { baseDir: os.tmpdir(), cpus: 8 }).fullRun, null)
   for (const [fr, p] of [
     [{ task: "нет-такой", listCmd: "x", listRe: "(a)" }, "fullRun.task"],

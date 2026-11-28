@@ -54,6 +54,12 @@ describe("возобновление после перезапуска", () => {
         const sessions = { wv1: { id: "a", mid: 5 }, "orchestrator@e": { id: "b", mid: 7 }, wv2: { id: "c" }, wv3: { id: "d", mid: 9 } };
         assert.deepEqual(A.interruptedKeys(["wv1", "wv2", "wv3", "orchestrator@e", "wv4"], sessions), ["orchestrator@e", "wv1", "wv3"]);
     });
+    test("агенты, чей процесс жил между ходами (live без mid), поднимаются тоже — оркестратор первым (ночь 27.11: пять поездов стояли)", () => {
+        const sessions = { wv1: { id: "a", live: 5 }, "orchestrator@e": { id: "b", live: 7 }, wv2: { id: "c" }, wv3: { id: "d", mid: 9, live: 9 } };
+        assert.deepEqual(A.liveIdleKeys(["wv1", "wv2", "wv3", "orchestrator@e"], sessions), ["orchestrator@e", "wv1"], "прерванный посреди хода — своим текстом");
+        assert.match(A.RESUME_IDLE_TEXT, /перезапускалась/);
+        assert.match(A.RESUME_IDLE_TEXT, /Продолжай/);
+    });
     test("текст возобновления велит смотреть git status и не начинать с нуля", () => {
         assert.match(A.RESUME_TEXT, /git status/);
         assert.match(A.RESUME_TEXT, /С нуля не начинай/);

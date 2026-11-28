@@ -839,6 +839,10 @@ document.addEventListener("click", async (e) => {
             press("nightmode", () => call("/api/settings", on ? { autoOwner: false } : { autoOwner: true, autoTrain: true, autoResults: true }),
                 (r) => "Ночной режим: " + (((r.settings || {}).autoOwnerUntil || 0) > Date.now() ? "включён до " + new Date(r.settings.autoOwnerUntil).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "выключен"));
         }
+        else if (a === "saferestart") {
+            if (confirm("Безопасный перезапуск: дождаться конца полного прогона и идущих задач, затем перезапустить диспетчерскую. Начать?"))
+                press("saferestart", () => call("/api/restart", { by: "страница" }), (r) => r.message || "Перезапуск начат");
+        }
         else if (a === "fullperm")
             press("fullperm", () => call("/api/settings", { fullPermissions: !(S.settings && S.settings.fullPermissions) }), (r) => "Полные разрешения агентам: " + (r.settings.fullPermissions ? "включены" : "выключены"));
         else if (a === "provision")

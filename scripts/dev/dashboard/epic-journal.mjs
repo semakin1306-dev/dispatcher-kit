@@ -15,6 +15,7 @@ export const GLOBAL_EVENTS = new Map([
     ["server.start", "запуск диспетчерской"],
     ["restart.interrupted", "оборвано перезапуском"],
     ["drain", "подготовка к перезапуску"],
+    ["restart.safe", "безопасный перезапуск сервера с кнопки — всей установки"],
     ["pc.gap", "ПК спал"],
     ["logs.rotated", "уборка логов"],
     ["events.rotated", "уборка журнала"],
@@ -48,7 +49,7 @@ export const GLOBAL_EVENTS = new Map([
     ["tg.error", "бот в Telegram: отказ запроса"],
 ]);
 
-export const GLOBAL_IN_JOURNAL = new Set(["server.start", "restart.interrupted", "drain", "host.state", "host.reason", "pc.gap", "auto.owner.mode"]);
+export const GLOBAL_IN_JOURNAL = new Set(["server.start", "restart.interrupted", "drain", "restart.safe", "host.state", "host.reason", "pc.gap", "auto.owner.mode"]);
 
 export function eventEpic(data, epicOf) {
     if (!data || typeof data !== "object")

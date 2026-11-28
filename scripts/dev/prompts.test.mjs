@@ -82,6 +82,7 @@ function cases() {
   put("agents.slotStart.plan", A.genSlotPrompt("wv-g1"))
   put("agents.slotStart.noPlan", A.genSlotPrompt("wv-g2"))
   put("agents.resume", A.RESUME_TEXT)
+  put("agents.resume-idle", A.RESUME_IDLE_TEXT)
   put("agents.idleNudge", A.IDLE_NUDGE_TEXT)
   put("prompt.tools", P.toolsSection())
   put("prompt.tools.slot", P.toolsSection({ slot: true, logsDir: "/logs", cli: "/dash-log.mjs", port: 1234 }))

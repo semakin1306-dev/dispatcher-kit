@@ -51,7 +51,9 @@ import { autoChain, autoRan, frozenAfterCommit, jobsForState, narrowBySuites } f
 import { issueWagon, markLanded } from "./trains.mjs";
 import { isTrain, normWave } from "./train-rules.mjs";
 import { SENSITIVE, branchChanges, fileDiff, graphCaches, graphData, safeRel, withTrailer, workChanges } from "./changes.mjs";
-import { ANSI, DRY, FINAL, HERE, PORT, SETTINGS_FILE, TOKEN, logEvent, logPath, settings } from "./config.mjs";
+import { ANSI, DATA, DRY, FINAL, HERE, PORT, SETTINGS_FILE, TOKEN, logEvent, logPath, settings } from "./config.mjs";
+import { spawn as spawnChild } from "node:child_process";
+import { restartSpawnArgs } from "./restart-rules.mjs";
 import { brief } from "./epic-journal.mjs";
 import { AUTO_OWNER_HOURS, autoOwnerToggle } from "./auto-owner.mjs";
 import { epicJournalOp, epicProgressOp } from "./epic-progress.mjs";
@@ -154,6 +156,17 @@ export const readBody = (req) => new Promise((r) => {
  */
 export const okHost = (req) => [`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(req.headers.host || "");
 
+// Идущий безопасный перезапуск (кнопка «Перезапуск»): второй поверх первого не запускается.
+const safeRestart = { pid: 0, at: 0 };
+const pidAlive = (pid) => {
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch {
+        return false;
+    }
+};
 /** Кто нажал: метка в журнале событий. Страница — одна; бот и команды ставят свою. */
 const BY_PAGE = "страница";
 /** Состояние для страницы: что за проект, рантайм и модули — то, чего нет в снимке git. */
@@ -1190,6 +1203,25 @@ export async function api(req, res, url) {
         if (fr)
             busyJobs.push({ id: "полный прогон " + fr.id, task: "shard", tree: "staging", status: fr.status });
         return send(res, 200, { drain: drainState(), idle: !busyJobs.length && !busyAgents.length, busyJobs, busyAgents, queued: jobList().filter((j) => j.status === "queued").length });
+    }
+    // Безопасный перезапуск с кнопки: tools/restart-dashboard.mjs отдельным процессом — дождаться конца полного прогона,
+    // подготовка (drain), дождаться конца задач, перезапуск; новый сервер стартует без подготовки и поднимает агентов сам.
+    // Под службой systemd процессу нужен запуск вне группы службы: DASH_RESTART_SPAWN="systemd-run --user --collect --quiet".
+    if (url.pathname === "/api/restart") {
+        if (DRY)
+            return send(res, 200, { ok: false, message: "сухой режим: перезапуск не запускается" });
+        if (safeRestart.pid && Date.now() - safeRestart.at < 120 * 60e3 && pidAlive(safeRestart.pid))
+            return send(res, 200, { ok: false, message: "безопасный перезапуск уже идёт (pid " + safeRestart.pid + ", журнал restart.log в папке данных)" });
+        const by = String(b.by || "страница").slice(0, 60), waitMin = Number(b.waitMin) || 0;
+        const [cmd, args] = restartSpawnArgs({ node: process.execPath, script: path.join(HERE, "..", "..", "..", "tools", "restart-dashboard.mjs"),
+            prefix: process.env.DASH_RESTART_SPAWN || "", reason: "безопасный перезапуск (" + by + ")", waitMin });
+        const log = fs.openSync(path.join(DATA, "restart.log"), "a");
+        const c = spawnChild(cmd, args, { cwd: path.join(HERE, "..", "..", ".."), detached: true, stdio: ["ignore", log, log], env: process.env, windowsHide: true });
+        c.on("error", (e) => console.error("безопасный перезапуск:", e.message));
+        c.unref();
+        Object.assign(safeRestart, { pid: c.pid || 0, at: Date.now() });
+        logEvent("restart.safe", { by, pid: c.pid || 0, cmd: [cmd, ...args].join(" ").slice(0, 300) });
+        return send(res, 200, { ok: true, pid: c.pid || 0, message: "Безопасный перезапуск начат: жду конца полного прогона и задач, потом перезапуск. Журнал — restart.log в папке данных." });
     }
     if (url.pathname === "/api/relay") {
         logEvent("relay.button", { from: String(b.from || ""), to: String(b.to || ""), force: b.force === true });

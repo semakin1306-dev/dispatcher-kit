@@ -6,6 +6,11 @@
 //   node tools/restart-dashboard.mjs --force        — оборвать идущее и перезапустить сразу (только когда сервер завис)
 //   node tools/restart-dashboard.mjs --skip-checks  — без проверок перед перезапуском (только если сломана сама проверка)
 //   node tools/restart-dashboard.mjs --reason="…"   — причина: попадёт в событие server.start нового сервера
+//   node tools/restart-dashboard.mjs --no-wait-run  — не ждать конца полного прогона перед подготовкой к перезапуску
+//
+// Порядок (безопасный перезапуск): дождаться конца полного прогона (его части стартуют из очереди — подготовка к
+// перезапуску их не пустила бы) → подготовка (drain) → дождаться конца идущих задач → перезапуск. Подготовка живёт только
+// в памяти сервера: новый сервер стартует без неё, а агенты, работавшие до перезапуска, поднимаются сами.
 //
 // Перед перезапуском — тесты (node --test) и сухая проверка журналов: сломанный код не должен подняться вместо живого
 // сервера (код 3, сервер не трогается). Неответ /api/drain несколько раз подряд — не «тихо»: код 2, идущее не обрывается.
@@ -14,7 +19,7 @@ import { execFileSync, spawn } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { DRAIN_PAUSE_MS, drainRetry, pageToken } from "../scripts/dev/dashboard/restart-rules.mjs"
+import { DRAIN_PAUSE_MS, drainRetry, fullRunLive, pageToken } from "../scripts/dev/dashboard/restart-rules.mjs"
 import { DATA, PORT } from "../scripts/dev/dashboard/config.mjs"
 import { portOpen, portPid } from "./port-pid.mjs"
 import { killPosixTree } from "../scripts/dev/dashboard/proc-tree.mjs"
@@ -175,10 +180,29 @@ function checks() {
   }
 }
 
+/** Дождаться конца полного прогона (до waitMin) — до подготовки к перезапуску. Не дождались — код 2, сервер не тронут. */
+async function waitFullRun() {
+  const until = Date.now() + waitMin * 60000
+  let said = false
+  for (;;) {
+    let pub = null
+    try { pub = await (await fetch(B + "/api/shard", { headers: { "x-dash-token": await token() }, signal: AbortSignal.timeout(8000) })).json() } catch { return }
+    if (!fullRunLive(pub)) return
+    const r = pub.run || pub
+    if (!said) { console.log("Идёт полный прогон " + (r.id || "") + ": жду его конца перед подготовкой к перезапуску (до " + waitMin + " мин)."); said = true }
+    if (Date.now() > until) {
+      console.log("Полный прогон не кончился за " + waitMin + " мин: перезапуск не делаю. Повторите позже, --no-wait-run или --force.")
+      throw new Quit(2)
+    }
+    await sleep(30000)
+  }
+}
+
 async function main() {
   const pid = await listener()
   if (pid) {
     if (!force) {
+      if (!process.argv.includes("--no-wait-run")) await waitFullRun()
       let st = await drainOrQuit()
       if (!st.idle) {
         console.log("Подготовка к перезапуску: новые прогоны и автоходы ждут, жду конца идущего (до " + waitMin + " мин).")

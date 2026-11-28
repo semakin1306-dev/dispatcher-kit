@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
-import { bootSeen, drainRetry, markBootInterrupted, pageToken, sentryVerdict, startReason } from "./restart-rules.mjs";
+import { bootSeen, drainRetry, fullRunLive, markBootInterrupted, pageToken, restartSpawnArgs, sentryVerdict, startReason } from "./restart-rules.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RESTART = resolve(HERE, "../../../tools/restart-dashboard.mjs");
@@ -218,4 +218,19 @@ test("restart-dashboard.mjs: сервер не ответил на /api/drain 3 
         fake.kill();
         rmSync(dir, { recursive: true, force: true });
     }
+});
+
+describe("безопасный перезапуск с кнопки", () => {
+    test("полный прогон идёт — подготовку к перезапуску не начинать (части стартуют из очереди)", () => {
+        assert.equal(fullRunLive({ run: { status: "running" } }), true);
+        assert.equal(fullRunLive({ status: "prep" }), true);
+        assert.equal(fullRunLive({ run: { status: "done" } }), false);
+        assert.equal(fullRunLive(null), false);
+    });
+    test("команда: без префикса — node скрипт; с префиксом службы — запуск вне группы процессов службы", () => {
+        assert.deepEqual(restartSpawnArgs({ node: "/n", script: "/k/tools/restart-dashboard.mjs", reason: "кнопка" }), ["/n", ["/k/tools/restart-dashboard.mjs", "--reason=кнопка"]]);
+        const [cmd, args] = restartSpawnArgs({ node: "/n", script: "/s.mjs", prefix: " systemd-run --user --collect ", reason: "r", waitMin: 30 });
+        assert.equal(cmd, "systemd-run");
+        assert.deepEqual(args, ["--user", "--collect", "/n", "/s.mjs", "--reason=r", "--wait-min=30"]);
+    });
 });

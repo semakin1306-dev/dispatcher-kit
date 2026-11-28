@@ -148,24 +148,43 @@ export function markMid(key, at) {
   saveSessions()
 }
 export const RESUME_TEXT = prompt("resume")
+/** Агенту, чей процесс жил между ходами и снят перезапуском: процесс поднят в той же сессии — продолжай. */
+export const RESUME_IDLE_TEXT = prompt("resume-idle")
 
+/** live — процесс агента запущен (ставится по событию сессии, снимается любым выходом процесса при живом сервере). */
+export function markLive(key, on) {
+  const s = S.agentSessions && S.agentSessions[key]; if (!s || DRY) return
+  if (on) { if (s.live) return; s.live = Date.now() } else { if (!s.live) return; delete s.live }
+  saveSessions()
+}
+
+const orchFirst = (x, y) => (isOrch(y) ? 1 : 0) - (isOrch(x) ? 1 : 0)
 /** Прерванные перезапуском агенты эпика: оркестратор первым, потом слоты. keys — ключи деревьев, которые можно будить. */
 export function interruptedKeys(keys, list = sessions()) {
-  return keys.filter((k) => list[k] && list[k].mid).sort((x, y) => (isOrch(y) ? 1 : 0) - (isOrch(x) ? 1 : 0))
+  return keys.filter((k) => list[k] && list[k].mid).sort(orchFirst)
+}
+/** Агенты, чей процесс жил до перезапуска между ходами (без отметки mid): их сессии поднимаются снова, оркестратор первым. */
+export function liveIdleKeys(keys, list = sessions()) {
+  return keys.filter((k) => list[k] && list[k].live && !list[k].mid).sort(orchFirst)
 }
 /**
- * Разбудить прерванных перезапуском агентов текстом RESUME_TEXT. Занятых пропускаем (уже продолжают сами);
- * между агентами — пауза gapMs: одновременный запуск нескольких процессов агента упирается в память машины.
+ * Разбудить агентов после перезапуска: прерванных посреди хода — текстом RESUME_TEXT, живших между ходами — текстом
+ * RESUME_IDLE_TEXT (их процессы перезапуск тоже снял, и поезда стояли, пока их не будили руками — ночь 27.11). Занятых
+ * пропускаем (уже продолжают сами); живых между ходами — не больше свободных мест предела агентов слотов: иначе каждый
+ * следующий вытеснял бы предыдущего. Между агентами — пауза gapMs: одновременный запуск упирается в память машины.
  * → ключи, которым ушло сообщение.
  */
-export async function resumeInterrupted(keys, { gapMs = 4000 } = {}) {
-  const done = []
-  for (const k of interruptedKeys(keys)) {
+export async function resumeInterrupted(keys, { gapMs = 4000, idle = true } = {}) {
+  const done = [], mid = interruptedKeys(keys), rest = idle ? liveIdleKeys(keys) : []
+  const liveSlots = () => [...agents.values()].filter((x) => !x.dead && !x.stopping && slotAgentKey(x.key) && (x.rt || x.ready)).length
+  for (const k of [...mid, ...rest]) {
+    const isMid = mid.includes(k)
     try {
+      if (!isMid && slotAgentKey(k) && liveSlots() >= PROJECT.limits.slots) { markLive(k, false); continue }
       const a = await ensureAgent(k)
       if (a.busy) continue
-      deliver(a, RESUME_TEXT, "resume")
-      logEvent("agent.resume", { key: k })
+      deliver(a, isMid ? RESUME_TEXT : RESUME_IDLE_TEXT, "resume")
+      logEvent("agent.resume", { key: k, idle: !isMid })
       done.push(k)
     } catch (e) {
       console.error("возобновление " + k + ":", e.message)
@@ -343,7 +362,7 @@ export function onAgentMsg(a, ev) {
       // Ответ — в ту сессию, что спросила: prev — прежние id той же беседы, если процесс её продолжил под новым id.
       const o = sessions()[a.key], prev = o && o.id !== ev.id && a.sessionId === o.id ? [o.id, ...(o.prev || [])].slice(0, 6) : o && o.id === ev.id ? o.prev || [] : []
       a.sessionId = ev.id; if (ev.model) a.model = ev.model
-      sessions()[a.key] = { id: ev.id, at: Date.now(), ...(prev.length ? { prev } : {}), ...(a.busy && a.turnAt ? { mid: a.turnAt } : {}) }
+      sessions()[a.key] = { id: ev.id, at: Date.now(), ...(prev.length ? { prev } : {}), ...(a.busy && a.turnAt ? { mid: a.turnAt } : {}), ...(DRY ? {} : { live: Date.now() }) }
       saveSessions()
       push(a, { id: "init-" + a.rev, t: "status", text: `Сессия ${String(ev.id).slice(0, 8)}${a.model ? " · модель " + a.model : ""}` })
       return
@@ -393,6 +412,7 @@ export function onAgentMsg(a, ev) {
     case "exit": {
       a.dead = true; a.busy = false; a.pending.clear(); releaseShared(a.key)
       if (a.stopping) markMid(a.key, 0) // остановил человек или простой — не возобновлять; при перезапуске диспетчерской событие не доходит, отметка остаётся
+      markLive(a.key, false) // процесс вышел при живом сервере — после перезапуска сам не поднимается (при перезапуске отметка остаётся)
       logEvent("agent.end", { key: a.key, code: ev.code ?? null, stopping: !!a.stopping })
       const ok = ev.code === 0 || a.stopping
       push(a, {

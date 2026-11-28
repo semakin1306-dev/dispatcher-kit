@@ -44,7 +44,14 @@ journalctl --user -u dispatcher-dashboard -f
 DASH_PORT=4777 DASH_SERVICE_RESTART="systemctl --user restart dispatcher-dashboard" node tools/restart-dashboard.mjs
 ```
 
-Он, как обычно, дождётся тишины (прогоны закончатся) и прогонит проверки, а перезапуск сделает командой службы.
+Он, как обычно, дождётся конца полного прогона и тишины (прогоны закончатся) и прогонит проверки, а перезапуск сделает командой службы. После перезапуска агенты, работавшие до него (посреди хода или между ходами), поднимаются сами в своих сессиях и получают «перезапуск, продолжай».
+
+Кнопка «⟳ перезапуск» на странице (и `POST /api/restart`) запускает тот же скрипт отдельным процессом. Под службой ему нужен запуск вне группы процессов службы — иначе служба снимет его вместе со старым сервером. Задайте в `Environment=` службы:
+
+```
+Environment=DASH_SERVICE_RESTART=systemctl --user restart dispatcher-dashboard
+Environment=DASH_RESTART_SPAWN=systemd-run --user --collect --quiet
+```
 
 ## Подводные камни
 

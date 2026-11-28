@@ -289,12 +289,13 @@ setInterval(() => {
   }
 }, 60000).unref()
 const epicAgentKeys = () => { const e = viewEpic(); return e ? TREES.filter((t) => t.epic === e.id && (t.kind === "orch" || t.kind === "slot") && !t.archived).map((t) => t.key) : [] }
-// после перезапуска агенты, которых он застал посреди хода, продолжают сами — оркестратор первым; через 45 с, когда
+// после перезапуска агенты, которых он застал посреди хода или между ходами, продолжают сами — оркестратор первым; через 45 с, когда
 // снимок и реестр уже прочитаны; при подготовке к следующему перезапуску (drain) — не будить
 if (!DRY)
     setTimeout(() => {
         if (settings.autoResume === false || drainState()) return
-        resumeInterrupted(epicAgentKeys())
+        // все открытые эпики, а не только открытый на странице: ночью агенты второго эпика оставались остановленными
+        resumeInterrupted(TREES.filter((t) => (t.kind === "orch" || t.kind === "slot") && !t.archived).map((t) => t.key))
             .then((ks) => {
                 if (ks.length) console.log("возобновлены после перезапуска:", ks.join(", "))
             })

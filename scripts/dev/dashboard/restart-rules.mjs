@@ -68,3 +68,22 @@ export function pageToken(html) {
     const m = /<meta\s+name="dash-token"\s+content="([0-9a-f]+)"/.exec(String(html || "")) || /const TOKEN = "([0-9a-f]+)"/.exec(String(html || ""));
     return m ? m[1] : null;
 }
+
+/** Полный прогон идёт (страница /shard): его части стартуют из очереди, и подготовка к перезапуску их бы не пустила. */
+export function fullRunLive(pub) {
+    const r = pub && (pub.run || pub);
+    return !!(r && ["prep", "running"].includes(r.status));
+}
+
+/**
+ * Команда безопасного перезапуска с кнопки страницы → [команда, аргументы]. prefix — запуск вне группы процессов службы
+ * (например `systemd-run --user --collect --quiet`): под systemd с KillMode=control-group отсоединённый ребёнок умер бы
+ * вместе с сервером, не дойдя до запуска нового. Без префикса — сам node, отсоединённым процессом.
+ */
+export function restartSpawnArgs({ node = "node", script, prefix = "", reason = "", waitMin = 0 } = {}) {
+    const args = [script, "--reason=" + String(reason || "кнопка «Перезапуск» страницы").slice(0, 200)];
+    if (waitMin > 0)
+        args.push("--wait-min=" + Math.round(waitMin));
+    const pre = String(prefix || "").trim().split(/\s+/).filter(Boolean);
+    return pre.length ? [pre[0], [...pre.slice(1), node, ...args]] : [node, args];
+}

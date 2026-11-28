@@ -128,7 +128,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Шаг родителя: поставить части, дождаться итогов всех, собрать их журналы в свой. Красная или оборванная часть — шаг
- * красный (родитель красный). Родителя сняли — сняты и части.
+ * красный (родитель красный). Родителя сняли — сняты и части. Часть не поставилась своей задачей (отказ очереди или
+ * вернулась чужая задача — например, сам родитель) — уже поставленные части сняты, родитель сразу красный с причиной:
+ * ждать такую часть было бы вечно.
  */
 export function coordinatorStep(plan, { treeKey, cwd, label, taskId, lane, stepFor, extra = {} }) {
     return {
@@ -136,22 +138,42 @@ export function coordinatorStep(plan, { treeKey, cwd, label, taskId, lane, stepF
         cwd,
         js: async (write, job) => {
             const kids = [];
-            const put = (p, i) => enqueue({ treeKey, cwd, label: label + " · часть " + (i + 1) + "/" + plan.parts.length, taskId, input: p.input, lane,
-                steps: [{ ...stepFor(p.input), env: { ...(p.env || {}) } }], extra: { ...extra, by: extra.by || "деление", splitOf: job.id, env: p.env || {}, auto: true } });
+            const n = plan.parts.length;
+            const dropKids = async () => {
+                for (const k of kids)
+                    if (k && k.splitOf === job.id && !FINAL.includes(k.status))
+                        await cancelJobNow(k).catch(() => { });
+            };
+            const put = async (p, i) => {
+                let k = null, why = "";
+                try {
+                    k = await enqueue({ treeKey, cwd, label: label + " · часть " + (i + 1) + "/" + n, taskId, input: p.input, lane,
+                        steps: [{ ...stepFor(p.input), env: { ...(p.env || {}) } }],
+                        extra: { ...extra, by: extra.by || "деление", splitOf: job.id, splitPart: i + 1, env: p.env || {}, auto: true } });
+                }
+                catch (e) {
+                    why = "очередь отказала: " + e.message;
+                }
+                if (k && k.id !== job.id && k.splitOf === job.id && !kids.some((x) => x && x.id === k.id))
+                    return k;
+                why = why || (!k ? "очередь не вернула задачу" : k.id === job.id ? "вместо части вернулся сам родитель " + k.id : "вместо части вернулась чужая задача " + k.id);
+                write("часть " + (i + 1) + "/" + n + " не поставлена: " + why + "\n");
+                logEvent("split.fail", { id: job.id, tree: treeKey, task: taskId, part: i + 1, parts: n, why: why.slice(0, 300) });
+                await dropKids();
+                throw new Error("деление по машинам: часть " + (i + 1) + "/" + n + " не поставлена (" + why + ") — части сняты");
+            };
             for (const [i, p] of plan.parts.entries()) {
                 const k = await put(p, i);
                 kids.push(k);
                 const what = p.files.length ? " — файлов " + p.files.length + ", ожидается ~" + p.sec + " с" : " — " + (p.env.DISPATCHER_SHARD_ARG || "");
-                write("часть " + (i + 1) + "/" + plan.parts.length + ": " + k.id + what + "\n");
+                write("часть " + (i + 1) + "/" + n + ": " + k.id + what + "\n");
             }
             job.splitKids = kids.map((k) => k.id);
             logEvent("split.start", { id: job.id, tree: treeKey, task: taskId, parts: kids.length, kids: job.splitKids.join(",") });
             const shown = new Set();
             for (;;) {
                 if (job.cancelled) {
-                    for (const k of kids)
-                        if (!FINAL.includes(k.status))
-                            await cancelJobNow(k).catch(() => { });
+                    await dropKids();
                     throw new Error("снят — части сняты тоже");
                 }
                 // часть оборвана недоступностью машины или перезапуском — один повтор той же корзины

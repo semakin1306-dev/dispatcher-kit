@@ -52,7 +52,7 @@ test("родитель деления: ставит части, собирает
     const made = [];
     provide({ "runner.mjs": {
         enqueue: async (a) => {
-            const k = { id: "k" + (made.length + 1), status: "queued", ...a };
+            const k = { id: "k" + (made.length + 1), status: "queued", ...a, ...a.extra };
             made.push(k);
             fs.writeFileSync(logPath(k.id), "PASS __tests__/" + k.id + ".spec.ts (1 s)\n");
             setTimeout(() => { k.status = made.length === 2 && k.id === "k2" && a.input === "bad" ? "fail" : "ok"; }, 30);
@@ -66,7 +66,9 @@ test("родитель деления: ставит части, собирает
     const job = { id: "p1" };
     await st.js((x) => { log += x; }, job);
     assert.deepEqual(job.splitKids, ["k1", "k2"]);
-    assert.deepEqual(made.map((k) => [k.label, k.input, k.extra.splitOf]), [["Тесты · часть 1/2", "a", "p1"], ["Тесты · часть 2/2", "b", "p1"]]);
+    assert.deepEqual(made.map((k) => [k.label, k.input, k.splitOf, k.splitPart]), [["Тесты · часть 1/2", "a", "p1", 1], ["Тесты · часть 2/2", "b", "p1", 2]]);
+    assert.match(log, /часть 1\/2: k1 /);
+    assert.match(log, /часть 2\/2: k2 /);
     assert.match(log, /PASS __tests__\/k1\.spec\.ts/);
     assert.match(log, /PASS __tests__\/k2\.spec\.ts/);
     assert.match(log, /2 из 2 частей зелёные/);
@@ -90,4 +92,39 @@ test("файлы задачи по вводу-шаблону — только в
     const got = await SP.filesFor(repo, id, "wv-1188", { from: "input", dir: "apps/backend" });
     assert.deepEqual(got.sort(), ["apps/backend/__tests__/wv-1188-a.spec.ts", "apps/backend/__tests__/wv-1188-b.spec.ts"]);
     fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test("часть не поставилась своей задачей (очередь вернула родителя или отказала) — родитель сразу красный, поставленные части сняты", async () => {
+    const plan = { mode: "files", why: "тест", parts: ["a", "b", "c"].map((x) => ({ input: x, files: [x], sec: 5, env: {} })) };
+    const step = () => SP.coordinatorStep(plan, { treeKey: "s1", cwd: "/x", label: "Т", taskId: "api-test", lane: "main", stepFor: () => ({}) });
+    const made = [];
+    const parent = { id: "p3", status: "running" };
+    provide({ "runner.mjs": {
+        // вторая часть «сведена» к родителю — как защита от дублей на живом дашборде 28.11
+        enqueue: async (a) => {
+            if (a.extra.splitPart === 2)
+                return parent;
+            const k = { id: "k" + (made.length + 1), status: "queued", ...a, ...a.extra };
+            made.push(k);
+            return k;
+        },
+        cancelJobNow: async (k) => { k.status = "cancelled"; },
+    } });
+    let log = "";
+    await assert.rejects(step().js((x) => { log += x; }, parent), /часть 2\/3 не поставлена \(вместо части вернулся сам родитель p3\)/);
+    assert.deepEqual(made.map((k) => [k.id, k.status]), [["k1", "cancelled"]], "первая часть снята, третья не ставилась");
+    assert.match(log, /часть 2\/3 не поставлена/);
+    made.length = 0;
+    provide({ "runner.mjs": {
+        enqueue: async (a) => {
+            if (a.extra.splitPart === 3)
+                throw new Error("область закрыта");
+            const k = { id: "k" + (made.length + 1), status: "queued", ...a, ...a.extra };
+            made.push(k);
+            return k;
+        },
+        cancelJobNow: async (k) => { k.status = "cancelled"; },
+    } });
+    await assert.rejects(step().js(() => { }, { id: "p4" }), /часть 3\/3 не поставлена \(очередь отказала: область закрыта\)/);
+    assert.deepEqual(made.map((k) => k.status), ["cancelled", "cancelled"]);
 });

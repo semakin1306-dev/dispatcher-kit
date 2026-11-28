@@ -1062,12 +1062,14 @@ export const jestCovers = regexCovers;
 /**
  * Защита от дублей на входе в очередь: живой (ждёт или идёт) прогон того же слота и задачи с тем же вводом в любой
  * записи (порядок, «,» или «|») или шире по составу — возвращается он, новый не ставится. Конвейер (влив, коммит) — мимо.
+ * Части деления по машинам (splitOf) — тоже мимо: ввод части всегда покрыт вводом родителя, и без этого часть «сводилась»
+ * к родителю, а родитель ждал сам себя. Близнецами части не служат: дубль целого прогона ловит их родитель.
  */
 export function liveTwin(treeKey, taskId, input, extra = {}) {
-    if (extra.pipeline || taskId === "commit")
+    if (extra.pipeline || extra.splitOf || taskId === "commit")
         return null;
     const ci = canonInput(taskId, input || "");
-    const live = jobList().filter((j) => j.tree === treeKey && j.task === taskId && ["queued", "waiting", "running"].includes(j.status) && !j.cancelled);
+    const live = jobList().filter((j) => j.tree === treeKey && j.task === taskId && ["queued", "waiting", "running"].includes(j.status) && !j.cancelled && !j.splitOf);
     return live.find((j) => canonInput(taskId, j.input || "") === ci || (ci && jobCovers(j, { task: taskId, input: input || "" }))) || null;
 }
 
@@ -1095,7 +1097,9 @@ export function enqueue(args) {
     const { treeKey, taskId, input, extra = {} } = args;
     if (extra.pipeline || taskId === "commit")
         return enqueueRun(args);
-    const k = treeKey + "|" + taskId + "|" + canonInput(taskId, input || ""), cur = enqInflight.get(k);
+    // у части деления своя бронь (родитель и номер части): у встроенного шарда ввод частей одинаковый
+    const part = extra.splitOf ? "|part:" + extra.splitOf + "/" + (extra.splitPart || "") : "";
+    const k = treeKey + "|" + taskId + "|" + canonInput(taskId, input || "") + part, cur = enqInflight.get(k);
     if (cur)
         return cur;
     const p = enqueueRun(args).finally(() => {
@@ -1115,9 +1119,9 @@ async function enqueueRun({ treeKey, cwd, label, taskId, input, steps, lane, pro
             return tw;
         }
     }
-    if (input && !extra.pipeline && specInput(taskId)) {
-        // покрытое прогоном в очереди не ставим; покрытое новым — снимаем из очереди
-        const same = (j) => j.tree === treeKey && j.task === taskId && ["queued", "waiting"].includes(j.status) && !j.picked;
+    if (input && !extra.pipeline && !extra.splitOf && specInput(taskId)) {
+        // покрытое прогоном в очереди не ставим; покрытое новым — снимаем из очереди (части деления не трогаем: их ждёт родитель)
+        const same = (j) => j.tree === treeKey && j.task === taskId && ["queued", "waiting"].includes(j.status) && !j.picked && !j.splitOf;
         const cover = jobList().find((j) => same(j) && jobCovers(j, { task: taskId, input }));
         if (cover) {
             console.log("очередь:", taskId, input, "покрыт", cover.id, "— не ставлю");

@@ -152,7 +152,8 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
             }
         for (const id of order)
             await enqueuePart(run, id, null, narrow[id] ? "только упавшие файлы: " + narrow[id].length : "",
-                narrow[id] ? String(cfg.rerunFiles.input || "{part}::{files}").replace("{part}", id).replace("{files}", narrow[id].join(",")) : null).catch((e) => { logEvent("fullrun.enqueue.fail", { id: run.id, part: id, error: String(e.message || e).slice(0, 200) }); });
+                narrow[id] ? String(cfg.rerunFiles.input || "{part}::{files}").replace("{part}", id).replace("{files}", narrow[id].join(",")) : null)
+                .catch((e) => logEvent("fullrun.enqueue.fail", { id: run.id, part: id, error: String(e.message || e).slice(0, 200) }));
         persist();
         kick(50);
         return { ok: true, id: run.id, parts: order.length, sha: run.sha.slice(0, 10) };

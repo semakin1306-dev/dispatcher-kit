@@ -66,41 +66,9 @@ export const SLOT_UP = process.env.DASH_SLOTUP_SCRIPT || path.join(HERE, "..", "
 const SLOT_WS = path.join(HERE, "..", "slot-workspaces.mjs");
 // Папки слота нет, пока нет её .git (файла worktree): пустая или недоделанная папка — тоже «нет», подготовку надо повторить.
 export const slotMissing = (x) => !fs.existsSync(path.join(WT, x.slot, ".git"));
-const SPEC_RE = /\.(spec|test)\.[cm]?[jt]sx?$|_test\.go$|(^|[\\/])test_[^\\/]*\.py$|_test\.py$/;
-const SPEC_SKIP = new Set(["node_modules", "dist", "build", "vendor", "target", "__pycache__", ".venv", ".git"]);
-export const specCache = new Map();
-
-/** Файлы спек задачи в папке слота: обход папки запуска задачи (`tasks.<id>.cwd`, иначе корень), пути через «/». */
-// Кеш на 30 с: обход дерева слота дорогой, а спрашивают его при каждой проверке «найдёт ли фильтр хоть одну спеку».
-export function taskSpecs(dir, taskId, project = PROJECT) {
-    const t = project.tasks[taskId], root = path.join(dir, (t && t.cwd) || ""), k = root;
-    const hit = specCache.get(k);
-    if (hit && Date.now() - hit.at < 30e3)
-        return hit.v;
-    const out = [], walk = (d, depth) => {
-        let es = [];
-        try {
-            es = fs.readdirSync(d, { withFileTypes: true });
-        }
-        catch {
-            return;
-        }
-        for (const e of es) {
-            if (SPEC_SKIP.has(e.name) || e.name.startsWith("."))
-                continue;
-            const p = path.join(d, e.name);
-            if (e.isDirectory()) {
-                if (depth < 12)
-                    walk(p, depth + 1);
-            }
-            else if (SPEC_RE.test(e.name))
-                out.push(p.replace(/\\/g, "/"));
-        }
-    };
-    walk(root, 0);
-    specCache.set(k, { at: Date.now(), v: out });
-    return out;
-}
+// Обход спек задачи и разбор фильтра — в spec-list.mjs: тот же слой нужен regress.mjs, а импорт оттуда дал бы цикл.
+import { specsMatching } from "./spec-list.mjs";
+export { specCache, taskSpecs } from "./spec-list.mjs";
 
 /**
  * Сколько спек задачи подходит под фильтр (-1 — фильтр не разобрать). У задачи без ввода фильтра нет — null.
@@ -116,17 +84,14 @@ export function taskSpecMatches(dir, taskId, input, project = PROJECT) {
     const raw = String(input || "").trim();
     if (!raw)
         return null;
-    let re = null;
     try {
-        re = new RegExp(raw);
+        new RegExp(raw);
     }
     catch {
-        re = null;
+        // фильтр не разобрать и как регулярку: остаётся список подстрок — по нему и считаем
     }
-    if (!re)
-        return -1;
-    const names = [...new Set(raw.split(/[,|]/).map((s) => s.trim()).filter(Boolean))];
-    return taskSpecs(dir, taskId, project).filter((p) => re.test(p) || re.test(p.replace(/\//g, "\\")) || names.some((n) => p.includes(n))).length;
+    const hit = specsMatching(dir, taskId, raw, project);
+    return hit ? hit.length : -1;
 }
 
 /** Задачи, которым нужна сборка: задачи областей со сборкой (`areas.<id>.build`). */

@@ -645,6 +645,51 @@ export function suiteFresh(t, e, cur) {
     return ch.some((f) => zone.test(f)) ? "stale" : "fresh";
 }
 
+/**
+ * Спеки, которые покрывает ввод задачи: список файлов — как есть, фильтр — по последнему прогону с этим вводом
+ * (реестр спек знает, что раннер реально прогнал под фильтром; по дереву фильтр резолвить нельзя — у задач без cwd
+ * он нашёл бы спеки чужих приложений). null — ввод не про спеки.
+ */
+export function inputSpecs(t, task, input) {
+    const names = namesOfInput(task, input);
+    if (names)
+        return names;
+    const j = [...jobList()].reverse().find((k) => k.tree === t.key && k.task === task && SUITE_FAM[k.task] && ["ok", "fail"].includes(k.status) && jobCovers(k, { task, input: input || "" }));
+    if (!j)
+        return null;
+    return [...new Set([...passingCached(j.id), ...failingSpecs(j.id)].map(sbase))];
+}
+
+/** Спеки, зелёные на нынешнем коде, и спеки живых прогонов — по спекам, а не по строкам ввода. */
+export function suiteSpecState(t, cur = null) {
+    const green = new Set(), live = new Set();
+    for (const [b, e] of suiteLedger(t))
+        if (e.ok && suiteFresh(t, e, cur) === "fresh")
+            green.add(b);
+    for (const j of jobList()) {
+        if (j.tree !== t.key || !SUITE_FAM[j.task] || !["running", "queued", "waiting"].includes(j.status))
+            continue;
+        for (const b of inputSpecs(t, j.task, j.input) || [])
+            live.add(b);
+    }
+    return { green, live };
+}
+
+/**
+ * План прогона ввода: all — спеки ввода, todo — те, что ещё надо прогнать ([] — всё зелёное или уже в работе).
+ * Нужен, чтобы один и тот же набор не ехал дважды под разными строками ввода (список спек против фильтра):
+ * ворота и сужение сравнивали строки, а не спеки (02.12.2026: 18 спек ехали дважды за 23 с).
+ */
+export function specsPlan(t, task, input, { cur = null } = {}) {
+    if (!t || !SUITE_FAM[task])
+        return null;
+    const all = inputSpecs(t, task, input);
+    if (!all || !all.length)
+        return null;
+    const { green, live } = suiteSpecState(t, cur);
+    return { all, todo: all.filter((b) => !green.has(b) && !live.has(b)) };
+}
+
 /** Имена спек, если ввод задачи — список файлов спек; иначе null. */
 export function namesOfInput(task, input) {
     const si = specInput(task);

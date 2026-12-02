@@ -81,7 +81,7 @@ import {
     trainStart,
     trainValid,
 } from "./pipeline.mjs";
-import { flakyList, jobCovers, onlyStagingRed, realFail, stgRedMap, suiteRunArgs } from "./regress.mjs";
+import { SUITE_FAM, curSnapOf, flakyList, jobCovers, onlyStagingRed, realFail, specsPlan, stgRedMap, suiteRunArgs } from "./regress.mjs";
 import { ganttView, treeView } from "./view.mjs";
 import {
     FORCE_SOFT,
@@ -721,6 +721,31 @@ export async function api(req, res, url) {
             const frozen = !NO_GATE.has(b.task) && frozenAfterCommit(tree.key, fpNow, b.task, inp);
             if (frozen)
                 return send(res, 200, { gated: true, label: task.label, message: who + "не запускаю: " + frozen });
+            // Один и тот же набор приходит и списком спек, и фильтром: сравниваем по спекам. Что уже зелёное на
+            // нынешнем коде или уже в работе — второй раз не ставим, а из набора оставляем только недостающее
+            // (02.12.2026: 18 спек ехали дважды за 23 с под разными строками ввода).
+            {
+                const plan = specsPlan(tree, b.task, inp, { cur: await curSnapOf(tree).catch(() => null) });
+                if (plan && !plan.todo.length)
+                    return send(res, 200, { gated: true, label: task.label, message: who + "не запускаю: все спеки этого ввода уже зелёные на нынешнем коде или уже в работе" });
+                if (plan && plan.todo.length < plan.all.length) {
+                    const run = suiteRunArgs(SUITE_FAM[b.task], plan.todo), tk = run && TASKS[run.task];
+                    if (tk) {
+                        const job = await enqueue({
+                            treeKey: tree.key,
+                            cwd: tree.path,
+                            label: tk.label,
+                            taskId: run.task,
+                            input: tk.input ? run.input : "",
+                            lane: tk.lane,
+                            profile: b.profile,
+                            steps: [stepOfTask(tk, tree.path, run.input)],
+                            extra: { by: BY_PAGE + " (только незелёные спеки)" },
+                        });
+                        return send(res, 200, { ...publicJob(job), narrowed: true, message: who + "только незелёные спеки: " + plan.todo.length + " из " + plan.all.length });
+                    }
+                }
+            }
             const g = runGate({
                 jobs: jobList(),
                 tree: tree.key,

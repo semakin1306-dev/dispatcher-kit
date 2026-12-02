@@ -27,7 +27,7 @@ import { PRESETS, TREES, epicSlots, openEpics, orchOfKey, treeByKey } from "./tr
 import { DIST_TASKS, codeFp, jobFresh } from "./fingerprint.mjs";
 import { exists } from "./git.mjs";
 import { late } from "./late.mjs";
-import { REGRESS_CHUNK, SUITE_FAM, jobCovers, narrowRedRun, onlyStagingRed, realFail, redCarryOf, regexCovers, suiteRunArgs } from "./regress.mjs";
+import { REGRESS_CHUNK, SUITE_FAM, curSnapOf, jobCovers, narrowRedRun, onlyStagingRed, realFail, redCarryOf, regexCovers, specsPlan, suiteRunArgs } from "./regress.mjs";
 import { PROJECT } from "../slots.mjs";
 import { specInput } from "./parsers.mjs";
 import { isSyncing, rebuildOne, snapNow } from "./snapshot.mjs";
@@ -388,6 +388,22 @@ export async function autoChain(key, why, tries = 0) {
         }
         return j;
     };
+    /**
+     * Прогон ввода по спекам, а не по строке ввода: что уже зелёное на нынешнем коде или уже в работе — не ставим,
+     * из набора берём только недостающее. Иначе один и тот же набор уезжал дважды: сужённый список от одной станции
+     * и фильтр-пресет от другой (02.12.2026).
+     */
+    const runPlanned = async (task, input) => {
+        const plan = SUITE_FAM[task] ? specsPlan(t, task, input, { cur: await curSnapOf(t).catch(() => null) }) : null;
+        if (plan && !plan.todo.length)
+            return null;
+        if (plan && plan.todo.length < plan.all.length) {
+            const r = suiteRunArgs(SUITE_FAM[task], plan.todo);
+            if (r)
+                return run(r.task, r.input);
+        }
+        return run(task, input);
+    };
     if (t.buildNeeded && v.build !== "ok") {
         if (!once("build"))
             return;
@@ -428,7 +444,7 @@ export async function autoChain(key, why, tries = 0) {
         if (due.length) {
             note("просьбы перепрогнать: " + due.map((r) => r.task + (r.input ? " " + r.input : "")).join(", "), "tests");
             for (const r of due)
-                await run(r.task, r.input);
+                await runPlanned(r.task, r.input);
             return;
         }
     }
@@ -441,14 +457,14 @@ export async function autoChain(key, why, tries = 0) {
         if (part) {
             note("тесты волны, только красные и задетые правкой сьюты: " + part.n + (loose.length ? " + " + loose.map((p) => p.task + (p.input ? "=" + p.input : "")).join(", ") : ""), "tests");
             for (const x of part.runs)
-                await run(x.task, x.input);
+                await runPlanned(x.task, x.input);
             for (const p of loose)
-                await run(p.task, p.input);
+                await runPlanned(p.task, p.input);
             return;
         }
         note("тесты волны", "tests");
         for (const p of presets)
-            await run(p.task, p.input);
+            await runPlanned(p.task, p.input);
         return;
     }
     const rv = (t.stages || []).find((x) => x.id === "review");

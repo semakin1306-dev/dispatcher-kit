@@ -6,6 +6,7 @@
 //
 // Как устроено:
 //   · процесс живёт между ходами (caps.persistentProcess): send пишет `session/prompt`, ответ ждём один на ход;
+//   · продолжение — `session/resume`; DSH отвечает на него без sessionId (только configOptions), id берём из запроса;
 //   · сообщения во время хода копятся и уходят следующим ходом;
 //   · разрешения — настоящие (caps.permissionHook): ACP-запрос ждёт ответа, answerPermission выбирает optionId;
 //   · модель — маршрут ACP (например ["polza","deepseek/deepseek-v4.1-flash"]), ставится session/set_config_option;
@@ -396,9 +397,23 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
         clientInfo: { name: "dispatcher-kit", version: "1" },
       }, 60000)
       let opened = null
-      if (opts.resume) { try { opened = await rpc.call("session/resume", { sessionId: opts.resume, cwd: opts.cwd, mcpServers: [] }, 60000) } catch { opened = null } }
-      if (!opened) opened = await rpc.call("session/new", { cwd: opts.cwd, mcpServers: [] }, 60000)
-      sessionId = (opened && opened.sessionId) || null
+      // Продолжение сессии: DSH отвечает на session/resume без sessionId (только configOptions) — id берём из запроса.
+      // Иначе успешный resume выглядел как «сессия не открылась», процесс оставался жив и держал запись сессии,
+      // а следующая попытка получала «already owned by an active write handle»: после перезапуска диспетчерской
+      // агент терял контекст (шла новая сессия) или не поднимался вовсе.
+      if (opts.resume) {
+        try {
+          opened = await rpc.call("session/resume", { sessionId: opts.resume, cwd: opts.cwd, mcpServers: [] }, 60000)
+          sessionId = String((opened && opened.sessionId) || "") || String(opts.resume)
+        } catch {
+          opened = null
+          sessionId = null
+        }
+      }
+      if (!sessionId) {
+        opened = await rpc.call("session/new", { cwd: opts.cwd, mcpServers: [] }, 60000)
+        sessionId = (opened && opened.sessionId) || null
+      }
       if (!sessionId) throw new Error("ACP: сессия не открылась (нет sessionId)")
       hist.setId(sessionId)
       emit({ type: "session", id: sessionId, model })
@@ -408,7 +423,12 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
       }
       readyValue = true
       const first = queue.shift(); if (first) prompt(first)
-    } catch (e) { emit({ type: "error", message: String((e && e.message) || e) }) }
+    } catch (e) {
+      emit({ type: "error", message: String((e && e.message) || e) })
+      // Процесс после провала рукопожатия снимаем: он мог успеть занять запись сессии, и тогда её уже не продолнить
+      // ни этому агенту, ни следующей попытке («already owned by an active write handle»).
+      try { kill(proc) } catch { /* уже мёртв */ }
+    }
   })()
 
   return {

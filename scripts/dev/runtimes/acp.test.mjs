@@ -60,6 +60,31 @@ const LOG = path.join(TMP, "log.ndjson")
 process.env.FAKE_ACP_LOG = LOG
 const BIN = { cmd: process.execPath, pre: [FAKE] }
 
+// Второй поддельный агент — про продолжение сессии: DSH отвечает на session/resume без sessionId, а на провале
+// оставляет процесс живым держать запись сессии. Режим задаётся FAKE_ACP_MODE: resume (по умолчанию) или fail.
+const FAKE2 = path.join(TMP, "fake-acp2.mjs")
+fs.writeFileSync(FAKE2, `
+const mode = process.env.FAKE_ACP_MODE || "resume"
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n")
+async function handle(m) {
+  if (m.method === "initialize") return out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } })
+  if (m.method === "session/resume") {
+    if (mode === "fail") return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "Internal error", data: { details: "session is already owned by an active write handle" } } })
+    return out({ jsonrpc: "2.0", id: m.id, result: { configOptions: [] } })
+  }
+  if (m.method === "session/new") return out({ jsonrpc: "2.0", id: m.id, result: mode === "fail" ? {} : { sessionId: "s-new" } })
+  if (m.method === "session/set_config_option") return out({ jsonrpc: "2.0", id: m.id, result: {} })
+  if (m.method === "session/close") return out({ jsonrpc: "2.0", id: m.id, result: {} })
+  if (m.method === "session/prompt") {
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "продолжаю" } } } })
+    return out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } })
+  }
+}
+let buf = ""; process.stdin.setEncoding("utf8")
+process.stdin.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\\n")) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) handle(JSON.parse(l)) } })
+`, "utf8")
+const BIN2 = { cmd: process.execPath, pre: [FAKE2] }
+
 function collect() {
   const events = [], waiters = []
   const push = (e) => { events.push(e); for (const w of [...waiters]) if (w.pred(e)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(e) } }
@@ -131,6 +156,30 @@ describe("ACP-рантайм", () => {
     h.answerPermission(p2.id, { allow: true })
     await c.waitFor((e) => e.type === "turn.end" && c.events.filter((x) => x.type === "turn.end").length > 1)
     assert.equal(c.events.filter((e) => e.type === "turn.end").length, 2)
+    h.kill()
+  })
+
+  test("продолжение сессии: DSH отвечает без sessionId — id берём из запроса", async () => {
+    const c = collect()
+    const h = A.start({ cwd: TMP, bin: BIN2, resume: "s-old" }, { spawn: cp.spawn, kill: (p) => p.kill(), onEvent: c.onEvent })
+    const s = await c.waitFor((e) => e.type === "session")
+    assert.equal(s.id, "s-old", "успешный resume без sessionId — не провал")
+    assert.ok(!c.events.some((e) => e.type === "error"), "ошибки запуска нет")
+    h.send("продолжай")
+    const end = await c.waitFor((e) => e.type === "turn.end")
+    assert.equal(end.ok, true, "в продолженной сессии ход идёт")
+    h.kill()
+  })
+
+  test("провал рукопожатия снимает процесс: сессия не остаётся занятой", async () => {
+    const c = collect()
+    process.env.FAKE_ACP_MODE = "fail"
+    const h = A.start({ cwd: TMP, bin: BIN2, resume: "s-old" }, { spawn: cp.spawn, kill: (p) => p.kill(), onEvent: c.onEvent })
+    const err = await c.waitFor((e) => e.type === "error")
+    assert.match(err.message, /сессия не открылась/)
+    const ex = await c.waitFor((e) => e.type === "exit")
+    assert.ok(ex, "процесс снят, а не брошен держать запись сессии")
+    delete process.env.FAKE_ACP_MODE
     h.kill()
   })
 

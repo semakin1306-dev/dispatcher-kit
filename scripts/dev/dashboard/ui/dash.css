@@ -389,6 +389,18 @@
   .ck .d{grid-column:2;color:var(--text-2);font-size:12.5px;margin-bottom:4px}
   .cmd{background:var(--soft);border-radius:var(--r-in);padding:10px 12px;font:12.5px var(--mono);white-space:pre-wrap}
   .warnbox{background:var(--bad-bg);color:var(--bad);border-radius:var(--r-in);padding:10px 14px}
+  /* окно «Настройки»: харнес, провайдер и модели ролей */
+  .mb .wph{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+  .setsec{display:grid;gap:8px;border:1px solid var(--line);border-radius:var(--r-in);padding:12px 14px}
+  .setsec>.set-h{font-size:11.5px;letter-spacing:.5px;text-transform:uppercase;color:var(--text-3);font-weight:600}
+  .setrow{display:grid;grid-template-columns:120px minmax(0,1fr);gap:10px;align-items:center}
+  .setrow>label{color:var(--text-2);font-size:13px} .setrow select,.setrow input[type=text]{width:100%}
+  .setgrid{display:grid;gap:8px}
+  .setwarn{background:var(--warn-bg);color:var(--warn-text);border-radius:var(--r-in);padding:8px 12px;font-size:12.5px}
+  .seterr{background:var(--bad-bg);color:var(--bad);border-radius:var(--r-in);padding:10px 14px;font-size:13px;white-space:pre-wrap}
+  .setok{background:var(--good-bg);color:var(--good);border-radius:var(--r-in);padding:10px 14px;font-weight:600}
+  .setfoot{display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap}
+  @media (max-width:560px){ .setrow{grid-template-columns:minmax(0,1fr)} }
   #toast{position:fixed;right:20px;top:66px;background:var(--card);box-shadow:var(--shadow);border-left:4px solid var(--bad);border-radius:var(--r-in);padding:10px 16px;display:none;z-index:30;max-width:480px}
   #toast.good{border-left-color:var(--good)}
   #toast .tmsg{user-select:text;cursor:text} #toast .tcopy{display:block;margin-top:8px;font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid var(--line);background:var(--chip);color:inherit;cursor:pointer} #toast .tcopy:hover{background:var(--line)}

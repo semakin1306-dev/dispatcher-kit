@@ -26,10 +26,10 @@ test("каталог: три харнеса, у acp три провайдера,
     const c = catalog();
     assert.deepEqual(c.harnesses.map((h) => h.id), ["claude", "codex", "acp"]);
     assert.deepEqual(c.harnesses.map((h) => h.label), ["Claude Code", "Codex CLI", "DeepSeek Harness"]);
-    assert.deepEqual(c.providers.acp.map((p) => p.id), ["deepseek", "deepseek-account", "polza"]);
-    assert.equal(c.providers.acp.find((p) => p.id === "deepseek").requiresEnv, "DEEPSEEK_API_KEY");
-    assert.equal(c.providers.acp.find((p) => p.id === "polza").requiresEnv, "POLZA_AI_API_KEY");
-    assert.equal(c.providers.acp.find((p) => p.id === "deepseek-account").requiresEnv, undefined);
+    assert.deepEqual(c.providers.map((p) => p.id), ["deepseek", "deepseek-account", "polza"]);
+    assert.equal(c.providers.find((p) => p.id === "deepseek").requiresEnv, "DEEPSEEK_API_KEY");
+    assert.equal(c.providers.find((p) => p.id === "polza").requiresEnv, "POLZA_AI_API_KEY");
+    assert.equal(c.providers.find((p) => p.id === "deepseek-account").requiresEnv, undefined);
     assert.deepEqual(c.models.claude.map((m) => m.id), ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"]);
     assert.deepEqual(c.models.codex, []);
     const routes = c.models.acp.map((m) => JSON.parse(m.id));
@@ -103,7 +103,7 @@ test("save: явный bin сильнее умолчания, смена acp →
 test("save: у DeepSeek API провайдер окна `deepseek`, а первый элемент маршрута — `deepseek-official`; пара принимается", () => {
     const f = copy(), route = '["deepseek-official","deepseek-v4-flash"]';
     const r = save({ runtime: "acp", provider: "deepseek", models: { slot: route } }, { file: f });
-    assert.equal(r.current.provider, "deepseek-official", "current показывает провайдера из маршрута, как в DSH");
+    assert.equal(r.current.provider, "deepseek", "маршрут deepseek-official показываем как провайдера deepseek");
     assert.equal(JSON.parse(fs.readFileSync(f, "utf8")).agent.models.slot, route);
 });
 

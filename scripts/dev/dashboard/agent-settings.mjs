@@ -82,19 +82,27 @@ export const providerOf = (routeText) => {
     return r ? r[0] : "";
 };
 
+/** Имя провайдера в окне: у DeepSeek API маршрут DSH начинается с `deepseek-official`, провайдер в каталоге — `deepseek`. */
+const canonicalProvider = (id) => (id === "deepseek-official" ? "deepseek" : id);
+
 /** Текущие настройки агента: рантайм, провайдер (только для acp, из маршрута слота), бинарник, прокси, модели. */
 export function current(project = PROJECT) {
     const a = (project && project.agent) || {}, m = a.models || {};
     const models = { orch: text(m.orch), slot: text(m.slot), review: text(m.review) };
     const runtime = text(a.runtime);
-    return { runtime, provider: runtime === "acp" ? providerOf(models.slot) : "", bin: text(a.bin), proxy: text(a.proxy), models };
+    return { runtime, provider: runtime === "acp" ? canonicalProvider(providerOf(models.slot)) : "", bin: text(a.bin), proxy: text(a.proxy), models };
 }
 
 /** Каталог для окна: харнесы, провайдеры (у acp), модели по рантайму и текущее состояние конфига. */
 export function catalog(project = PROJECT) {
+    // Окну провайдеры нужны списком, и у каждого — свои модели: так форма не склеивает маршруты разных провайдеров.
+    const providers = PROVIDERS.acp.map((p) => ({
+        ...p,
+        models: MODELS.acp.filter((m) => canonicalProvider(m.provider) === p.id).map(({ id, label }) => ({ id, label })),
+    }));
     return {
         harnesses: HARNESSES.map((h) => ({ ...h })),
-        providers: { acp: PROVIDERS.acp.map((p) => ({ ...p })) },
+        providers,
         models: {
             claude: MODELS.claude.map((m) => ({ ...m })),
             codex: MODELS.codex.map((m) => ({ ...m })),

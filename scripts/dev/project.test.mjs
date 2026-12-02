@@ -205,6 +205,16 @@ test("нормализация: у Codex модели по умолчанию п
   assert.equal(p.machines.local.label, "Эта машина")
 })
 
+test("нормализация: профили DSH для ACP доходят до PROJECT — постоянный и разовый", () => {
+  const raw = demo(); raw.agent = { runtime: "acp", acpProfile: "acp2", acpOnceProfile: "headless2" }
+  const p = normalizeProject(raw)
+  assert.equal(p.agent.acpProfile, "acp2")
+  assert.equal(p.agent.acpOnceProfile, "headless2")
+  assert.equal(normalizeProject(demo()).agent.acpOnceProfile, "", "не задан — пусто, умолчание берёт адаптер")
+  const bad = validateProject({ ...demo(), agent: { runtime: "acp", acpOnceProfile: 5 } })
+  assert.ok(paths(bad.errors).includes("agent.acpOnceProfile"), "профиль — строка")
+})
+
 test("loadProject: нет файла, не JSON, ошибки проверки — три разных кода", () => {
   const dir = tmpDir()
   const file = path.join(dir, "dispatcher.project.json")

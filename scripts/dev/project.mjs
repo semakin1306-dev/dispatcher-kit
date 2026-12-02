@@ -402,6 +402,8 @@ function validateAgent(agent, p, E, W) {
   const { optStr, optBool } = checkers(E)
   if (agent.runtime !== undefined && !RUNTIMES.includes(agent.runtime)) E(p + ".runtime", "рантайм агента — один из: " + RUNTIMES.join(", "))
   optStr(agent, p, "bin"); optStr(agent, p, "proxy"); optBool(agent, p, "network")
+  // Профили DSH для ACP: постоянный процесс и разовый запуск (ревью/ретро) — имена профилей в ~/.dsh/profiles.
+  optStr(agent, p, "acpProfile"); optStr(agent, p, "acpOnceProfile")
   if (agent.models !== undefined) {
     if (!isObj(agent.models)) E(p + ".models", "ожидается объект { orch, slot, review }")
     else for (const [k, v] of Object.entries(agent.models)) {
@@ -551,6 +553,8 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     repo: { main, worktrees, data, sparse: !!r.sparse, remote: r.remote || "origin", upstream: { staging: r.upstream.staging, main: r.upstream.main || null } },
     agent: {
       runtime, bin: agentBinPath(raw.agent && raw.agent.bin, baseDir), proxy: (raw.agent && raw.agent.proxy) || "", network: !!(raw.agent && raw.agent.network),
+      // Имена профилей DSH (только у рантайма acp; пусто — умолчание адаптера: `acp` и `headless`).
+      acpProfile: (raw.agent && raw.agent.acpProfile) || "", acpOnceProfile: (raw.agent && raw.agent.acpOnceProfile) || "",
       models: { ...DEFAULT_MODELS[runtime], ...((raw.agent && raw.agent.models) || {}) },
     },
     areas, tasks,

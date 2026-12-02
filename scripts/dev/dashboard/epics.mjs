@@ -102,19 +102,31 @@ export function taskSpecs(dir, taskId, project = PROJECT) {
     return out;
 }
 
-/** Сколько спек задачи подходит под фильтр-регулярку (-1 — фильтр не регулярка). У задачи без ввода фильтра нет — null. */
+/**
+ * Сколько спек задачи подходит под фильтр (-1 — фильтр не разобрать). У задачи без ввода фильтра нет — null.
+ * Фильтры задач двух пород: шаблон-регулярка (jest, `--testPathPattern`; имена через `|`) и список подстрок
+ * (storefront-vitest-filter и родня: «подстрока спеки, через запятую»). Считаем совпадением и то, и другое: иначе
+ * список через запятую («wv-1207,wv-1206») не совпадал ни с одной спекой, прогон отказывался ставиться, станция
+ * «Тесты» стояла красной, а кнопка отвечала «нет ни одной спеки» (02.12.2026, Т1).
+ */
 export function taskSpecMatches(dir, taskId, input, project = PROJECT) {
     const t = project.tasks[taskId];
     if (!t || !t.input)
         return null;
-    let re;
+    const raw = String(input || "").trim();
+    if (!raw)
+        return null;
+    let re = null;
     try {
-        re = new RegExp(String(input || ""));
+        re = new RegExp(raw);
     }
     catch {
-        return -1;
+        re = null;
     }
-    return taskSpecs(dir, taskId, project).filter((p) => re.test(p) || re.test(p.replace(/\//g, "\\"))).length;
+    if (!re)
+        return -1;
+    const names = [...new Set(raw.split(/[,|]/).map((s) => s.trim()).filter(Boolean))];
+    return taskSpecs(dir, taskId, project).filter((p) => re.test(p) || re.test(p.replace(/\//g, "\\")) || names.some((n) => p.includes(n))).length;
 }
 
 /** Задачи, которым нужна сборка: задачи областей со сборкой (`areas.<id>.build`). */

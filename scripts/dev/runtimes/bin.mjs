@@ -12,6 +12,7 @@ import { whichBin } from "../../../setup/detect.mjs"
 export const AGENT_BINS = {
   claude: { name: "claude", script: ["node_modules", "@anthropic-ai", "claude-code", "cli.js"] },
   codex: { name: "codex", script: ["node_modules", "@openai", "codex", "bin", "codex.js"] },
+  acp: { name: "dsh", script: ["node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"] },
 }
 
 /**

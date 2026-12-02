@@ -21,7 +21,7 @@ import { canonPath, insidePath, samePath } from "./paths.mjs"
 /** Дом диспетчерской — её собственный репозиторий. */
 export const HOME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 export const SCHEMA = 1
-export const RUNTIMES = ["claude", "codex"]
+export const RUNTIMES = ["claude", "codex", "acp"]
 /** Заготовки разбора вывода задачи. `exit-code` — только код возврата, без имён спек. */
 export const PARSERS = ["exit-code", "jest", "vitest", "go-test", "pytest"]
 /** Функции, которые проект может дать кодом в dispatcher.project.mjs. Список закрытый. */
@@ -491,6 +491,7 @@ export const DEFAULT_SPEC_PATTERN = "\\.(spec|test)\\.[cm]?[jt]sx?$|_test\\.go$|
 const DEFAULT_MODELS = {
   claude: { orch: "claude-opus-5-5", slot: "claude-sonnet-5-5", review: "claude-sonnet-5-5" },
   codex: { orch: "", slot: "", review: "" }, // пусто — рантайм берёт свою модель по умолчанию
+  acp: { orch: "", slot: "", review: "" }, // маршрут ACP (["polza","…"]) задаётся в agent.models
 }
 
 /**

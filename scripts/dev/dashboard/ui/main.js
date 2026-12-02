@@ -18,6 +18,7 @@ import { closeEpic, openRetro } from "./retro.js";
 import { applyGgOpen } from "./graph.js";
 import { openAnnot } from "./review.js";
 import { installBacklog } from "./backlog.js";
+import { openSettings } from "./agent-settings.js";
 import { CG, CHKSTATE, openWagonPlan, closeChanges, closeStation, copyForAgent, loadDiff, NOTES, notesOf, openChanges, openLog, openPipeline, openStation, pollLog, reloadChanges, renderChanges, renderStandFx, renderStation, saveNotes, standJob, STN, toggleStage } from "./dialogs.js";
 
 setInterval(tickTimers, 1000);
@@ -89,6 +90,11 @@ document.addEventListener("keydown", (e) => {
     if (k === "?") {
         e.preventDefault();
         openKeyHelp();
+        return;
+    }
+    if (k === ",") {
+        e.preventDefault();
+        openSettings();
         return;
     }
     if (k === "Escape") {
@@ -887,6 +893,8 @@ document.addEventListener("click", async (e) => {
             if (el.dataset.acc)
                 accJump(el.dataset.acc);
         }
+        else if (a === "settings")
+            openSettings();
         else if (a === "keyhelp")
             openKeyHelp();
         else if (a === "collapseall")

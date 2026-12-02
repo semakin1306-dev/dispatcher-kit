@@ -186,7 +186,13 @@ export function jobFresh(j, t) {
     const startedHere = j.fpStart === t.fp && j.fpEnd !== j.fpStart;
     if (!startedHere && (j.fpStart !== j.fpEnd || j.fpEnd !== t.fp))
         return areaFresh(j, t) && j.fpStart === j.fpEnd ? "ok" : "stale";
-    if (DIST_TASKS.has(j.task) && t.buildNeeded && !j.runOn && j.buildFp !== j.fpStart)
-        return "nobuild";
+    if (DIST_TASKS.has(j.task) && t.buildNeeded && !j.runOn && j.buildFp !== j.fpStart) {
+        // Отметка сборки перенесена на нынешний код (с тех пор менялись только входы вне сборки — тесты, документы):
+        // сборка, которой пользовался прогон, для нынешнего кода годится, и станция «Сборка» считает так же.
+        // Иначе «nobuild»: зелёные, но без сборки на этом коде.
+        const bs = buildStampOf(j.tree) || {};
+        if (!(bs.carried === true && bs.fp === t.fp))
+            return "nobuild";
+    }
     return "ok";
 }

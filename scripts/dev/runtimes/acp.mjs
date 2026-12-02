@@ -213,7 +213,13 @@ function rpcOver({ proc, onRequest, onNotify }) {
 export function start(opts, { spawn, kill = killTree, onEvent }) {
   const bin = opts.bin || findBin()
   if (!bin) throw new Error(NO_BIN)
-  const emit = (ev) => { try { onEvent(ev) } catch (e) { console.error("событие ACP", ev && ev.type, e && e.stack || e) } }
+  const hist = historyWriter(opts.cwd)
+  // 02.12: пишем в свою историю КАЖДОЕ событие (текст, инструменты, конец хода), иначе после перезапуска чат агента
+  // пуст: readHistory читает именно эту запись. Ошибка записи ход не роняет.
+  const emit = (ev) => {
+    try { hist.write(ev) } catch { /* история не должна ронять ход */ }
+    try { onEvent(ev) } catch (e) { console.error("событие ACP", ev && ev.type, e && e.stack || e) }
+  }
   const profile = opts.profile || PROJECT.agent.acpProfile || DEFAULT_PROFILE
   const args = ["--profile", profile]
   const skills = skillsPatchFile()
@@ -221,10 +227,10 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
   const env = directEnv({ ...process.env, ...(opts.env || {}) })
   if (process.env.DASH_ACP_PROXY) { env.HTTPS_PROXY = process.env.DASH_ACP_PROXY; env.HTTP_PROXY = process.env.DASH_ACP_PROXY }
   const proc = spawn(bin.cmd, [...bin.pre, ...args], { cwd: opts.cwd, windowsHide: true, env })
-  const hist = historyWriter(opts.cwd)
   let sessionId = null, model = opts.model || "", primed = !!opts.resume, busy = false, dead = false, exitSent = false
   let turnAt = 0
   const queue = [], perms = new Map(), seenTools = new Set(), texts = new Map()
+  let ctxUsed = 0 // session/update usage_update: сколько контекста занято (DSH шлёт used/size)
   const usagePrev = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
   const rpc = rpcOver({
@@ -256,6 +262,12 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
       if (!texts.has(msgId)) { texts.set(msgId, ""); emit({ type: "text.delta", msgId, text: "" }) }
       const t = u.content && u.content.type === "text" ? u.content.text || "" : contentText(u.content)
       if (t) { texts.set(msgId, texts.get(msgId) + t); emit({ type: "text.delta", msgId, text: t }) }
+      return
+    }
+    if (u.sessionUpdate === "usage_update") {
+      // 02.12: DSH отдаёт занятый контекст отдельным обновлением; без него в журнале и в ротации ноль.
+      const used = Number(u.used || 0)
+      if (used > 0) ctxUsed = used
       return
     }
     if (u.sessionUpdate === "tool_call") {
@@ -297,8 +309,10 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
     const stop = (res && res.stopReason) || "end_turn"
     const u = err ? null : usageDelta(res && res.usage)
     const ev = { type: "turn.end", ok: !err && stop === "end_turn", why: err ? "ошибка ACP: " + String((err && err.message) || err) : stop === "end_turn" ? "" : stop, ms, cost: null }
-    if (u) { ev.usage = u.usage; ev.ctxTokens = u.ctxTokens }
-    emit(ev); hist.write(ev)
+    if (u) ev.usage = u.usage
+    if (ctxUsed) ev.ctxTokens = ctxUsed
+    else if (u && u.ctxTokens) ev.ctxTokens = u.ctxTokens
+    emit(ev)
     busy = false
     const next = queue.shift(); if (next) prompt(next)
   }

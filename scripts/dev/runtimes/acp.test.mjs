@@ -43,6 +43,7 @@ async function handle(m) {
     const d = await ask(toolCall, [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }])
     const ok = d && d.outcome && d.outcome.optionId === "allow"
     upd({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: ok ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: ok ? "hi" : "нет" } }] })
+    upd({ sessionUpdate: "usage_update", used: 5972, size: 1000000 })
     busy--; out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn", usage: { totalTokens: 42, inputTokens: 10, outputTokens: 5, cachedReadTokens: 7, cachedWriteTokens: 3 } } })
   }
 }
@@ -72,13 +73,30 @@ describe("ACP-рантайм", () => {
     assert.equal(p.kind, "bash"); assert.equal(p.input.command, "echo hi")
     assert.equal(h.answerPermission(p.id, { allow: true }), true)
     const end = await c.waitFor((e) => e.type === "turn.end")
-    assert.equal(end.ok, true); assert.equal(end.usage.out, 5); assert.equal(end.ctxTokens, 42)
+    assert.equal(end.ok, true); assert.equal(end.usage.out, 5); assert.equal(end.ctxTokens, 5972, "контекст берём из usage_update DSH")
     assert.equal(c.events.filter((e) => e.type === "text.delta").map((e) => e.text).join(""), "думаю и отвечаю")
     assert.equal(c.events.find((e) => e.type === "tool.end").ok, true)
     const firstPrompt = fs.readFileSync(LOG, "utf8").split("\n").filter(Boolean).map(JSON.parse).find((x) => x.method === "session/prompt")
     assert.match(firstPrompt.params.prompt[0].text, /^Ты тестовый агент\.\n\nпривет/)
     const cfg = fs.readFileSync(LOG, "utf8").split("\n").filter(Boolean).map(JSON.parse).find((x) => x.method === "session/set_config_option")
     assert.equal(cfg.params.value, '["polza","deepseek/deepseek-v4.1-flash"]')
+    h.kill()
+  })
+
+  test("история сохраняет текст и инструменты — чат переживает перезапуск", async () => {
+    const c = collect()
+    const h = start({}, c)
+    await c.waitFor((e) => e.type === "session")
+    h.send("привет")
+    const p = await c.waitFor((e) => e.type === "permission")
+    h.answerPermission(p.id, { allow: true })
+    await c.waitFor((e) => e.type === "turn.end")
+    const last = A.latestSession(TMP)
+    assert.ok(last && last.id, "сессия найдена в своей истории")
+    const hist = await A.readHistory(TMP, last.id)
+    assert.ok(hist.some((x) => x.t === "user" && x.text === "привет"), "вопрос в истории")
+    assert.ok(hist.some((x) => x.t === "assistant" && /думаю/.test(x.text)), "ответ в истории")
+    assert.ok(hist.some((x) => x.t === "tool" && x.kind === "bash"), "инструмент в истории")
     h.kill()
   })
 

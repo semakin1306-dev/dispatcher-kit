@@ -11,6 +11,8 @@
 //   · модель — маршрут ACP (например ["polza","deepseek/deepseek-v4.1-flash"]), ставится session/set_config_option;
 //   · сеть — ПРЯМАЯ: туннель Anthropic (agent.proxy) в ACP не передаётся, явное исключение — DASH_ACP_PROXY;
 //   · скиллы диспетчерской — патчем профиля (skill-filesystem → customSkillDirs), иначе у слота их не видно;
+//   · разовый запуск (ревью/ретро) — приложение headless, задание в stdin; маршрут роли ставится патчем
+//     `agent-default-model` (у headless нет флага модели), иначе берётся умолчание профиля.
 //   · история чата — своя: нормализованные события ходов пишутся в <данные>/acp-sessions/<папка>/<session>.jsonl.
 import fs from "node:fs"
 import os from "node:os"
@@ -25,9 +27,13 @@ export const name = "acp"
 export const label = "DeepSeek Harness (ACP)"
 export const experimental = true
 export const caps = { permissionHook: true, persistentProcess: true, rateLimits: false }
+/** Сеть у DSH своя: туннель Anthropic в разовый запуск не передаётся (см. runtimes/index.mjs, onceEnv). */
+export const directNetwork = true
 
 const NO_BIN = "не найден DeepSeek Harness: поставьте `dsh` в PATH или укажите путь в `agent.bin` конфига проекта"
 const DEFAULT_PROFILE = "acp"
+/** Профиль разового запуска: приложение headless — у него нет ни ACP-сессии, ни флага модели. */
+const DEFAULT_ONCE_PROFILE = "headless"
 const KINDS = ["bash", "read", "write", "edit", "search", "other"]
 const KIND_OF = { execute: "bash", read: "read", edit: "edit", search: "search", fetch: "other", think: "other", delete: "bash", move: "bash", switch_mode: "other", other: "other" }
 
@@ -87,6 +93,44 @@ export function directEnv(env = {}) {
   const out = { ...env }
   for (const k of PROXY_KEYS) delete out[k]
   return out
+}
+
+/** Маршрут роли из конфига (`["polza","deepseek/…"]`, JSON-строкой) → { provider, model }; не маршрут — null. */
+export function routeOf(text = "") {
+  if (typeof text !== "string" || !text.trim()) return null
+  let v
+  try {
+    v = JSON.parse(text)
+  }
+  catch {
+    return null
+  }
+  return Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "string" && x.trim())
+    ? { provider: v[0].trim(), model: v[1].trim() }
+    : null
+}
+
+/**
+ * Патч с маршрутом роли для разового запуска. У приложения headless нет флага модели, поэтому оно берёт умолчание
+ * профиля — в dsh-base это `deepseek-official`/`deepseek-flash`, ключа которого у службы обычно нет: ревьюер падал
+ * на `MISSING_CREDENTIAL` за 3 с, ещё до чтения кода. Патч ставит ту же модель, что у роли в конфиге проекта
+ * (`agent.models.review`); как дойти до провайдера — по-прежнему дело профиля. Пусто — маршрута нет или не записался.
+ */
+export function onceRoutePatch(model = "", dir = path.join(DATA, "acp")) {
+  const r = routeOf(model)
+  if (!r) return ""
+  const file = path.join(dir, "once.yml")
+  const yaml =
+    "# Разовый запуск диспетчерской (ревью/ретро): маршрут роли вместо умолчания профиля.\n" +
+    "- id: agent-default-model\n  config:\n    provider: " + JSON.stringify(r.provider) + "\n    model: " + JSON.stringify(r.model) + "\n"
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== yaml) fs.writeFileSync(file, yaml, "utf8")
+    return file
+  }
+  catch {
+    return ""
+  }
 }
 
 // ───────────────────────────── нейтральные события ─────────────────────────────
@@ -381,11 +425,21 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
   }
 }
 
-/** Разовый запуск (ревью/ретро): task в stdin, ответ — последнее сообщение. */
-export function onceCommand({ prompt = "" } = {}) {
+/**
+ * Разовый запуск (ревью/ретро): task в stdin, ответ — последнее сообщение.
+ * Профиль — приложение headless (`agent.acpOnceProfile`, иначе `headless`); маршрут роли ставится патчем, скиллы
+ * диспетчерской — тем же способом, что у постоянного процесса; прокси снимает onceEnv (directNetwork).
+ */
+export function onceCommand({ prompt = "", model = "" } = {}) {
   const bin = findBin()
   if (!bin) throw new Error(NO_BIN)
-  return { cmd: bin.cmd, args: [...bin.pre, "--profile", "headless", "-"], env: {}, input: prompt }
+  const args = [...bin.pre, "--profile", PROJECT.agent.acpOnceProfile || DEFAULT_ONCE_PROFILE]
+  const skills = skillsPatchFile()
+  if (skills) args.push("--patch", skills)
+  const route = onceRoutePatch(model)
+  if (route) args.push("--patch", route)
+  args.push("-")
+  return { cmd: bin.cmd, args, env: {}, input: prompt }
 }
 
 /** Запреты слота: у ACP их держит политика разрешений диспетчерской, файл не нужен. */

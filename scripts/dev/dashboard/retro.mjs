@@ -184,14 +184,19 @@ export async function runAgent(id, { prompt, dir, plans }) {
     finally {
         running.delete(id);
     }
-    const text = String((r && r.text) || "");
+    const text = String((r && r.text) || ""), err = String((r && r.err) || "");
+    const why = (err || text).replace(/\s+/g, " ").trim().slice(0, 300);
     try {
-        writeAtomicSync(logf, "── ответ ретро-агента" + (model ? " (" + model + ")" : "") + " ──\n" + text + "\n── код " + (r ? r.code : "?") + " ──\n");
+        // Вывод рантайма — рядом с ответом: без него «код 1» ничего не объясняет (см. review.mjs, 02.12.2026).
+        writeAtomicSync(
+            logf,
+            "── ответ ретро-агента" + (model ? " (" + model + ")" : "") + " ──\n" + text + (err ? "\n── вывод рантайма (stderr) ──\n" + err : "") + "\n── код " + (r ? r.code : "?") + " ──\n",
+        );
     }
     catch { }
     if (r && r.ok && text.trim())
         return { text, model };
-    throw new Error("ретро-агент завершился с кодом " + (r ? r.code : "?") + (text.trim() ? ": " + text.trim().split("\n").slice(-2).join(" ").slice(0, 300) : ""));
+    throw new Error("ретро-агент завершился с кодом " + (r ? r.code : "?") + (why ? ": " + why : ""));
 }
 
 export async function retroFinish(epic, { text, model = "", from, to, dir }, { now = Date.now(), addItem = (b) => backlogOp({ op: "add", ...b }), items = () => listItems(BACKLOG_DIR) } = {}) {

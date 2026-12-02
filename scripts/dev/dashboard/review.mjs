@@ -147,7 +147,8 @@ export async function startReviewNow(key, force) {
     const model = REVIEW_MODEL(), who = "ревьюер" + (model ? " " + model : "");
     logEvent("review.start", { tree: key, force: !!force });
     // Ревьюер — разовый запуск рантайма: дерево только на чтение, из оболочки — только просмотр истории git.
-    // Его ответ пишется в лог прогона, вердикт оттуда достаёт parseReview.
+    // Его ответ пишется в лог прогона, вердикт оттуда достаёт parseReview. Вывод рантайма (stderr) — тоже в лог:
+    // без него падение до первого хода видно как «код 1» без причины (так и было 02.12.2026 — ревьюер не стартовал).
     const step = { cwd: t.path, show: "разовый агент (" + who + ", только чтение)", js: async (write, job) => {
             const r = await runOnce({
                 prompt,
@@ -160,8 +161,10 @@ export async function startReviewNow(key, force) {
                 onProc: (c) => procs.set(job.id, c),
             }).finally(() => procs.delete(job.id));
             write(String(r.text || "") + "\n");
+            if (r.err)
+                write("── вывод рантайма (stderr) ──\n" + r.err + "\n");
             if (!r.ok)
-                throw new Error("ревьюер завершился с кодом " + (r.code ?? "?"));
+                throw new Error("ревьюер завершился с кодом " + (r.code ?? "?") + (r.err ? ": " + short(r.err.replace(/\s+/g, " "), 300) : ""));
         } };
     return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step], extra: { auto: true } });
 }

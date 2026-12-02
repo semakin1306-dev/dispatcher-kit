@@ -11,6 +11,8 @@
 //       persistentProcess — один процесс живёт между ходами (send пишет в него). Нет — каждый ход отдельный процесс,
 //                           продолжение беседы — по id сессии.
 //       rateLimits        — рантайм сообщает о лимитах (событие `limits`); диспетчерская их только показывает.
+//   directNetwork?                       сеть рантайма своя: туннель Anthropic (agent.proxy) в разовый запуск не
+//                                        передаётся. Так у ACP: туннель нужен Claude, DeepSeek/Polza ходят напрямую.
 //   probe() → { ok, bin, why }           есть ли рантайм на этой машине (без запуска модели).
 //   start(opts, { spawn, onEvent }) → handle
 //       opts: { cwd, model, resume (id сессии | null), systemPrompt, acceptEdits, userSettings, addDirs[], disallow[], env }
@@ -92,6 +94,27 @@ export function proxyEnv(proxy = PROJECT.agent.proxy) {
   return { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: "127.0.0.1,localhost" }
 }
 
+/** Ключи прокси, которые снимаем у рантайма с прямой сетью. */
+const PROXY_KEYS = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"]
+
+/**
+ * Окружение процесса разового запуска. Туннель Anthropic подмешивается только рантаймам, которые через него ходят;
+ * у адаптера с прямой сетью (`directNetwork`, как ACP) прокси снимается — иначе ключ провайдера уходит в туннель,
+ * который для этого провайдера не открыт. Явное исключение то же, что у постоянного процесса: `DASH_ACP_PROXY`.
+ */
+export function onceEnv(rt, extra = {}, env = process.env) {
+  const out = { ...env }
+  if (rt && rt.directNetwork) {
+    for (const k of PROXY_KEYS) delete out[k]
+    if (env.DASH_ACP_PROXY) {
+      out.HTTPS_PROXY = env.DASH_ACP_PROXY
+      out.HTTP_PROXY = env.DASH_ACP_PROXY
+    }
+  }
+  else Object.assign(out, proxyEnv())
+  return { ...out, ...extra }
+}
+
 /**
  * Разовый запуск агента: задание в stdin, ответ — текст из stdout.
  * readOnly — без записи файлов; allowBash — false, true или список начал команд (например ["git diff", "git log"]);
@@ -123,7 +146,7 @@ export function runOnce({
     return new Promise((resolve) => {
         let child
         try {
-            child = spawnFn(c.cmd, c.args, { cwd, windowsHide: true, env: { ...process.env, ...proxyEnv(), ...c.env } })
+            child = spawnFn(c.cmd, c.args, { cwd, windowsHide: true, env: onceEnv(rt, c.env) })
         } catch (e) {
             resolve({ ok: false, text: "", code: null, err: e.message })
             return

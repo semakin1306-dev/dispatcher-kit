@@ -8,10 +8,15 @@ import cp from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import * as A from "./acp.mjs"
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dk-acp-"))
 after(() => fs.rmSync(TMP, { recursive: true, force: true }))
+
+// Папка данных — своя: адаптер пишет туда патч скиллов и патч маршрута роли (config.mjs читает DASH_DATA при загрузке).
+const ACPDIR = path.join(TMP, "data", "acp")
+process.env.DASH_DATA = path.join(TMP, "data")
+const A = await import("./acp.mjs")
+const I = await import("./index.mjs")
 
 const FAKE = path.join(TMP, "fake-acp.mjs")
 fs.writeFileSync(FAKE, `
@@ -133,7 +138,39 @@ describe("ACP-рантайм", () => {
     const c = A.onceCommand({ prompt: "проверь" })
     assert.match(c.cmd, /node$|dsh$/)
     assert.ok(c.args.includes("--profile") && c.args.includes("headless"))
+    assert.equal(c.args[c.args.length - 1], "-", "задание читается из stdin")
     assert.equal(c.input, "проверь")
+  })
+
+  test("разовый запуск ставит маршрут роли патчем: у headless нет флага модели", () => {
+    const route = '["polza","deepseek/deepseek-v4.1-flash"]'
+    const file = A.onceRoutePatch(route, ACPDIR)
+    assert.ok(file && fs.existsSync(file), "патч маршрута записан")
+    const text = fs.readFileSync(file, "utf8")
+    assert.match(text, /id: agent-default-model/)
+    assert.match(text, /provider: "polza"/)
+    assert.match(text, /model: "deepseek\/deepseek-v4\.1-flash"/)
+    const c = A.onceCommand({ prompt: "п", model: route })
+    assert.ok(c.args.includes("--patch") && c.args.includes(file), "патч уходит в dsh")
+    assert.equal(c.args[c.args.length - 1], "-")
+  })
+
+  test("не маршрут — патча нет, профиль берёт своё умолчание", () => {
+    assert.equal(A.onceRoutePatch("", ACPDIR), "")
+    assert.equal(A.onceRoutePatch("deepseek-flash", ACPDIR), "", "имя модели без провайдера — не маршрут")
+    assert.equal(A.onceRoutePatch('["polza"]', ACPDIR), "")
+    assert.equal(A.onceCommand({ prompt: "п" }).args.filter((x) => /once\.yml$/.test(x)).length, 0)
+  })
+
+  test("прямая сеть: туннель Anthropic в разовый запуск не протекает, DASH_ACP_PROXY — можно", () => {
+    const env = { HTTPS_PROXY: "http://tunnel", http_proxy: "http://tunnel", PATH: "/bin", DASH_ACP_PROXY: "" }
+    const direct = I.onceEnv(A, {}, env)
+    assert.equal(direct.HTTPS_PROXY, undefined)
+    assert.equal(direct.http_proxy, undefined)
+    assert.equal(direct.PATH, "/bin")
+    const proxied = I.onceEnv(A, {}, { ...env, DASH_ACP_PROXY: "http://acp:3130" })
+    assert.equal(proxied.HTTPS_PROXY, "http://acp:3130", "явное исключение сильнее прямой сети")
+    assert.equal(proxied.HTTP_PROXY, "http://acp:3130")
   })
 
   test("вид инструмента выводится из имени и полей, если ACP прислал other", () => {

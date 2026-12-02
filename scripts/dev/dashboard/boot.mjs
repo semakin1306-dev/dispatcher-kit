@@ -279,7 +279,7 @@ if (!DRY) {
 setInterval(() => {
   const now = Date.now(), live = [...agents.values()].filter((a) => !a.dead)
   const idleOf = (a) => now - (a.lastReal || a.lastActive || now)
-  const stopIdle = (a, why) => { push(a, { id: "idle-" + a.rev, t: "status", text: why }); a.stopping = true; killAgent(a) }
+  const stopIdle = (a, why) => { push(a, { id: "idle-" + a.rev, t: "status", text: why }); a.stopping = true; a.stopWhy = why; killAgent(a) }
   for (const a of live)
       if (!a.busy && a.pending.size === 0 && idleOf(a) > AGENT_IDLE_MIN * 60000)
           stopIdle(

@@ -1856,7 +1856,13 @@ export function resultsText(ids, { to = "", record = true } = {}) {
     for (const j of js)
         if (j.na)
             bad.push(naAdvice(j.label, j.input || "", { line: j.na, list: j.naList || [] }));
-    const msg = resultsMessage({ lines, bad, hint: js.some((j) => j.status === "fail") ? "" : nextHint(snapNow() && js[0] && snapNow().trees.find((x) => x.key === js[0].tree)) });
+    const msg = resultsMessage({
+      lines,
+      bad,
+      // Рамку отчёта выбираем по тому, кто поставил прогоны: «владелец» на прогонах автопоезда — неправда.
+      auto: js.length > 0 && js.every((j) => /автопоезд|автоповтор/.test(j.by || "")) && !js.some((j) => /страница/.test(j.by || "")),
+      hint: js.some((j) => j.status === "fail") ? "" : nextHint(snapNow() && js[0] && snapNow().trees.find((x) => x.key === js[0].tree)),
+    });
     ses.close(msg);
     return msg;
 }

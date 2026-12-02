@@ -84,6 +84,22 @@ export function readyStg(t, st) {
     return !!s && !s.done && !st.some((x) => CHECKS.includes(x.id) && !x.done);
 }
 
+/** Подсказка при «кода нет»: не всегда «агент пишет» — вагон мог быть не выдан, агент остановлен, ход оборваться. */
+export function noCodeText(t, ag) {
+    if (t && t.train && !t.hasCode) {
+        const w = (t.wagonsView || []).find((x) => x.wave === t.wagon);
+        if (w && w.state === "wait" && (w.waitFor || []).length)
+            return "Вагон " + t.wagon + " ещё не выдан: ждёт " + w.waitFor.join(", ") + " в staging";
+        if (!t.issued)
+            return "Вагон " + t.wagon + " ещё не выдан агенту: голова очереди поезда";
+    }
+    if (!ag || !ag.running)
+        return ag && ag.dead ? "Кода ещё нет, агент остановлен: следующее сообщение поднимет его" : "Кода ещё нет, агент не работает: ждёт сообщения";
+    if (ag.last && ag.last.ok === false)
+        return "Кода ещё нет: у агента оборвался ход (" + String(ag.last.why || "ошибка рантайма").slice(0, 90) + ") — диспетчерская повторит";
+    return ag.busy ? "Агент пишет код — ждём его отчёт" : "Кода ещё нет: агент свободен, ждёт сообщения";
+}
+
 export function nextStep(t, st, ag, far) {
     const cur = st[far + 1], presets = PRESETS[t.key] || [];
     const tests = presets.length ? presets.map((p) => lastJobIn(t.key, p.task, p.input || "")) : gateIds().map((id) => lastJobIn(t.key, id, null));
@@ -129,7 +145,7 @@ export function nextStep(t, st, ag, far) {
                         ? " — агент работает"
                         : " — агент ждёт следующего шага (ваше слово или условие из плана)"),
             };
-        return { kind: "info", text: ag && !ag.busy && !ag.running ? "Кода ещё нет, агент не работает: ждёт сообщения" : "Кода ещё нет: агент пишет — ждём его отчёт" };
+        return { kind: "info", text: noCodeText(t, ag) };
     }
     if (failed) {
         const a = adv(failed);
@@ -147,7 +163,7 @@ export function nextStep(t, st, ag, far) {
         case "plan":
             return { kind: "info", text: "Нет плана волны — это работа оркестратора" };
         case "impl":
-            return { kind: "info", text: "Агент пишет код — ждём его отчёт" };
+            return { kind: "info", text: noCodeText(t, ag) };
         case "build":
             return {
                 kind: "go",

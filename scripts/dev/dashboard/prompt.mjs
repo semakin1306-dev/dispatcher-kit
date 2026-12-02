@@ -28,6 +28,8 @@ export function toolsSection({ slot = false, logsDir = fwd(DATA) + "/logs", cli 
 }
 
 export const RESULTS_HEAD = "Автоотчёт дашборда: прогоны, которые запустил владелец, закончились. Итоги — в конце сообщения."
+/** Тот же отчёт, когда прогоны ставил автопоезд: агент не должен думать, что это слово владельца (869 прогонов из 940 за 02.12). */
+export const RESULTS_HEAD_AUTO = "Автоотчёт дашборда: прогоны, которые поставил автопоезд, закончились. Итоги — в конце сообщения."
 export const RESULTS_RULES = prompt("results-rules")
 
 export const DECISION_HELP = prompt("decision-help")
@@ -35,8 +37,8 @@ export const DECISION_HELP = prompt("decision-help")
 export const RESULTS_MARK = "──────── ИТОГИ ────────"
 
 /** lines — строки «- задача: ИТОГ, N с»; bad — блоки причин (выжимки); hint — следующая станция (если всё зелёное). */
-export function resultsMessage({ lines = [], bad = [], hint = "" }) {
-  return [RESULTS_HEAD, RESULTS_RULES, DECISION_HELP, RESULTS_MARK, lines.join("\n"), ...bad, hint].filter(Boolean).join("\n\n")
+export function resultsMessage({ lines = [], bad = [], hint = "", auto = false }) {
+  return [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), RESULTS_RULES, DECISION_HELP, RESULTS_MARK, lines.join("\n"), ...bad, hint].filter(Boolean).join("\n\n")
 }
 
 export const REPORT_RULES = prompt("report-rules")

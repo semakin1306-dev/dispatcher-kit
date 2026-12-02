@@ -970,7 +970,7 @@ export async function api(req, res, url) {
             return send(res, 200, agentPublic(key));
         }
         if (op === "stop") {
-            stopAgent(a);
+            stopAgent(a, "кнопка: остановить агента");
             return send(res, 200, agentPublic(key));
         }
         return send(res, 400, { error: "неизвестная операция" });
@@ -1019,7 +1019,7 @@ export async function api(req, res, url) {
         const done = [];
         const a = agents.get(key);
         if (a && !a.dead) {
-            stopAgent(a);
+            stopAgent(a, "кнопка: остановить агента");
             done.push("агент остановлен (сессия сохранена)");
         }
         if (b.cancelJobs) {

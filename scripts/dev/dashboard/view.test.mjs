@@ -79,9 +79,17 @@ describe("пустая ветка (нет ни коммитов, ни право
     test("«Дальше» — ждём код агента; к влива не готова; группа «ждёт»", () => {
         const t = tree({ ahead: 0, hasCode: false, review: null }), v = view(t, { plan: "найден файл плана волны" });
         assert.equal(v.cur, "impl");
-        assert.deepEqual(v.next, { kind: "info", text: "Кода ещё нет: агент пишет — ждём его отчёт" });
+        assert.deepEqual(v.next, { kind: "info", text: "Кода ещё нет, агент не работает: ждёт сообщения" });
         assert.equal(readyStg(t, v.st), false);
         assert.equal(slotGroup(t, null, v.next, ctx()), "idle");
+    });
+    test("«кода нет» не врёт: агент пишет / агент остановлен / ход оборвался / вагон не выдан", () => {
+        const t = tree({ ahead: 0, hasCode: false, review: null }), auto = { plan: "найден файл плана волны" };
+        assert.match(view(t, auto, {}, { running: true, busy: true }).next.text, /Агент пишет код/);
+        assert.match(view(t, auto, {}, { running: false, dead: true }).next.text, /агент остановлен/);
+        assert.match(view(t, auto, {}, { running: true, busy: false, last: { ok: false, why: "ECONNRESET" } }).next.text, /оборвался ход \(ECONNRESET\)/);
+        const tr = tree({ ahead: 0, hasCode: false, review: null, train: true, wagon: "WV-1222", issued: "", wagonsView: [{ wave: "WV-1222", state: "wait", waitFor: ["WV-1212@Т2"] }] });
+        assert.match(view(tr, auto, {}, { running: true, busy: false }).next.text, /ждёт WV-1212@Т2 в staging/);
     });
     test("папки слота ещё нет — «нужен ты», а пока идёт подготовка — «работает»", () => {
         const t = tree({ exists: false });

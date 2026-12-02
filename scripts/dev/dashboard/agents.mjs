@@ -28,6 +28,7 @@ import { ORCH_TRAINS_RULE, isTrain, normWave, trainCommitWaves } from "./train-r
 import { TREES, epicById, epicOfKey, isOrch, openEpics, orchOfKey, treeByKey, trainWaveOf } from "./trees.mjs"
 import { exists } from "./git.mjs"
 import { late } from "./late.mjs"
+import { addCard, ibId, inboxCards, saveInbox } from "./inbox.mjs"
 import { kick, touchSnap } from "./snapshot.mjs"
 import { agentChanged, bumpVer } from "./events.mjs"
 import { noteFetch } from "./digest-ledger.mjs"
@@ -49,7 +50,7 @@ import { adoptLive } from "./restart-rules.mjs"
 // память машины, снимок) — поздней привязкой: те модули сами импортируют этот.
 const { captureReply } = late("accept.mjs", ["captureReply"])
 const { memInfo } = late("monitor.mjs", ["memInfo"])
-const { forgetRelayFacts, inboxAfterTurn, orchPrimerFacts } = late("relay.mjs", ["forgetRelayFacts", "inboxAfterTurn", "orchPrimerFacts"])
+const { autoRelay, forgetRelayFacts, inboxAfterTurn, orchPrimerFacts } = late("relay.mjs", ["autoRelay", "forgetRelayFacts", "inboxAfterTurn", "orchPrimerFacts"])
 const { recentNotes } = late("review.mjs", ["recentNotes"])
 const { snapNow } = late("snapshot.mjs", ["snapNow"])
 
@@ -420,18 +421,22 @@ export function onAgentMsg(a, ev) {
     }
     case "limits": a.limits = { limit: ev.limit, util: ev.util, status: ev.status, resetsAt: ev.resetsAt, at: Date.now() }; return
     case "stderr": a.lastErr = short(ev.text, 300); return
-    case "error": a.dead = true; a.busy = false; releaseShared(a.key); push(a, { id: "err-" + a.rev, t: "status", text: "Не удалось запустить агента: " + ev.message, bad: true }); return
+    case "error":
+      a.dead = true; a.busy = false; releaseShared(a.key)
+      try { logEvent("agent.start.error", { key: a.key, error: short(ev.message, 200) }) } catch { /* журнал */ }
+      push(a, { id: "err-" + a.rev, t: "status", text: "Не удалось запустить агента: " + ev.message, bad: true })
+      return
     case "exit": {
       a.dead = true; a.busy = false; a.pending.clear(); releaseShared(a.key)
       if (a.stopping) markMid(a.key, 0) // остановил человек или простой — не возобновлять; при перезапуске диспетчерской событие не доходит, отметка остаётся
       markLive(a.key, false) // процесс вышел при живом сервере — после перезапуска сам не поднимается (при перезапуске отметка остаётся)
-      logEvent("agent.end", { key: a.key, code: ev.code ?? null, stopping: !!a.stopping })
+      logEvent("agent.end", { key: a.key, code: ev.code ?? null, stopping: !!a.stopping, why: a.stopWhy || "" })
       const ok = ev.code === 0 || a.stopping
       push(a, {
         id: "end-" + a.rev,
         t: "status",
         text: ok
-          ? "Агент остановлен. Сессия сохранена — следующее сообщение продолжит её."
+          ? "Агент остановлен" + (a.stopWhy ? " (" + a.stopWhy + ")" : "") + ". Сессия сохранена — следующее сообщение продолжит её."
           : `Агент завершился (код ${ev.code})${a.lastErr ? ": " + a.lastErr : ""}`,
         bad: !ok,
       })
@@ -446,12 +451,76 @@ export function onAgentMsg(a, ev) {
  * разбор хода (inboxAfterTurn — передачи, команды) и строка итога в ленте. Каждый шаг в своём try: сбой одного не должен
  * оставить агента «занятым» или лишить ход разбора.
  */
+/** Пауза перед повтором оборванного хода (сеть, таймаут рантайма) и предел попыток: дальше — тревога оркестратору. */
+export const TURN_RETRY_PAUSE_MS = [30e3, 2 * 60e3];
+
+/**
+ * Что делать после оборванного хода: повтор с номером попытки или тревога. Правило чистое — отдельно от агента,
+ * чтобы было чем проверить (02.12.2026: ход Т6 оборвался ECONNRESET и никто этого не заметил — 3,4 ч тишины).
+ */
+export function turnFailPlan(fails) {
+  const n = Math.max(1, Number(fails) || 1);
+  return n <= TURN_RETRY_PAUSE_MS.length ? { try: n, retryIn: TURN_RETRY_PAUSE_MS[n - 1] } : { try: n, escalate: true };
+}
+
+/** Тревога после исчерпания повторов: слоту — оркестратору карточкой, оркестратору — владельцу дедлоком. */
+function turnFailEscalate(a, ev) {
+  const why = short(ev.why || "ошибка рантайма", 220);
+  try {
+    if (isOrch(a.key)) {
+      push(a, { id: "tfx-" + a.rev, t: "status", text: "Ход обрывается " + a.turnFails + "-й раз подряд — зову владельца.", bad: true });
+      if (!inboxCards().some((c) => c.tree === a.key && /ход обрывается/.test(String(c.why || c.text || "")))) {
+        addCard({ id: ibId(), kind: "deadlock", scope: "agent", tree: a.key, to: a.key, what: "ход агента обрывается", why, n: a.turnFails, since: Date.now(), at: Date.now() });
+        saveInbox();
+      }
+      return;
+    }
+    if (inboxCards().some((c) => c.kind === "relay" && c.tree === a.key && /ход обрывается/.test(String(c.text || "")))) {
+      push(a, { id: "tfx-" + a.rev, t: "status", text: "Ход обрывается " + a.turnFails + "-й раз подряд — карточка оркестратору уже отправлена.", bad: true });
+      return;
+    }
+    push(a, { id: "tfx-" + a.rev, t: "status", text: "Ход обрывается " + a.turnFails + "-й раз подряд — передаю оркестратору.", bad: true });
+    const text =
+      "[Диспетчерская] У слота " + a.key + " ход обрывается " + a.turnFails + "-й раз подряд, повторы не помогли: " + why +
+      ". Реши: дать продолжение, перезапустить рантайм или разобраться с провайдером.";
+    const card = { id: ibId(), kind: "relay", tree: a.key, to: "orchestrator", toTag: "ОРК", text, at: Date.now() };
+    addCard(card);
+    saveInbox();
+    if (settings.autoTrain) setTimeout(() => autoRelay(card.id), 1500);
+  } catch (e) { console.error("тревога об оборванном ходе:", (e && e.message) || e); }
+}
+
 function turnEnded(a, ev) {
   touchSnap(a.key); kick() // ход закончен — следующий снимок берёт слот заново
   a.busy = false; a.live = null; a.realEndAt = Date.now(); markMid(a.key, 0)
   if (ev.ctxTokens) a.ctxTok = ev.ctxTokens
   const sec = a.turnAt ? Math.round((Date.now() - a.turnAt) / 1000) : Math.round((ev.ms || 0) / 1000)
   a.lastTurn = { at: Date.now(), sec, ok: !!ev.ok, why: ev.why || "" }
+  // Ход оборвался ошибкой рантайма (сеть, таймаут, внутренняя ошибка ACP): ответа нет, и без повтора об этом никто
+  // не узнает — агент просто замолчит (02.12.2026, Т6: 3,4 ч тишины на ECONNRESET). Повторяем сами с паузой, после
+  // исчерпания попыток — тревога оркестратору.
+  if (!ev.ok) {
+    a.turnFails = (a.turnFails || 0) + 1
+    const plan = turnFailPlan(a.turnFails)
+    try { logEvent("agent.turn.failed", { key: a.key, why: String(ev.why || "").slice(0, 200), attempt: plan.try }) } catch { /* журнал */ }
+    if (plan.retryIn) {
+      push(a, {
+        id: "tf-" + a.rev,
+        t: "status",
+        text: "Ход оборвался: " + short(ev.why || "ошибка рантайма", 160) + ". Повторю через " + Math.round(plan.retryIn / 1000) + " с (попытка " + plan.try + ").",
+        bad: true,
+      })
+      const n = plan.try
+      setTimeout(() => {
+        try {
+          if (a.dead || a.busy || a.stopping || a.turnFails !== n) return
+          deliver(a, prompt("turn-retry", { why: short(ev.why || "ошибка рантайма", 200) }), "turn-retry")
+        } catch (e) { console.error("повтор оборванного хода", a.key, (e && e.message) || e) }
+      }, plan.retryIn)
+    }
+    else turnFailEscalate(a, ev)
+  }
+  else a.turnFails = 0
   try { // итог хода — в журнал эпика: токены и (у оркестратора) было ли в ходе действие
     let text = ""; for (let i = a.items.length - 1; i >= 0; i--) { const x = a.items[i]; if (x.t === "user") break; if (x.t === "assistant" && x.text) { text = x.text; break } }
     const u = ev.usage || {}
@@ -523,6 +592,7 @@ const releaseShared = (key) => { if (SHARED) try { releasePlace(SHARED.dir, { ke
 function makeRoom(key) {
   const live = () => [...agents.values()].filter((x) => !x.dead && !x.stopping && x.key !== key && slotAgentKey(x.key) && (x.rt || x.ready))
   const yieldPlace = (a, why) => {
+    a.stopWhy = "место под агента " + key + " (" + why + ")"
     push(a, { id: "yield-" + a.rev, t: "status", text: "Остановлен: место под агента " + key + " (" + why + "). Сессия сохранена — следующее сообщение продолжит её." })
     logEvent("agent.yield", { key: a.key, for: key, why })
     releaseShared(a.key); stopAgent(a)
@@ -652,8 +722,9 @@ export function agentSend(a, text) {
  * Остановить агента: сначала прервать ход (рантайм успевает сохранить сессию), через 300 мс — снять процесс с деревом
  * потомков. stopping — признак «остановил человек или простой»: по нему выход не считается сбоем и ход не возобновляется.
  */
-export function stopAgent(a) {
+export function stopAgent(a, why = "") {
   a.stopping = true
+  if (why) a.stopWhy = String(why).slice(0, 120)
   try { if (a.rt) a.rt.interrupt() } catch { /* уже мёртв */ }
   setTimeout(() => { try { if (a.rt && a.rt.kill) a.rt.kill(); else killTree(a.proc) } catch { /* уже остановлен */ } }, 300)
 }

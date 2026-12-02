@@ -187,11 +187,10 @@ export async function runAgent(id, { prompt, dir, plans }) {
     const text = String((r && r.text) || ""), err = String((r && r.err) || "");
     const why = (err || text).replace(/\s+/g, " ").trim().slice(0, 300);
     try {
-        // Вывод рантайма — рядом с ответом: без него «код 1» ничего не объясняет (см. review.mjs, 02.12.2026).
-        writeAtomicSync(
-            logf,
-            "── ответ ретро-агента" + (model ? " (" + model + ")" : "") + " ──\n" + text + (err ? "\n── вывод рантайма (stderr) ──\n" + err : "") + "\n── код " + (r ? r.code : "?") + " ──\n",
-        );
+        // Вывод рантайма — только когда он объясняет провал: у DSH в stderr идёт поток рассуждений, в удачном
+        // прогоне он раздувает журнал ретро (правило то же, что у ревьюера в review.mjs).
+        const errBlock = err && (!(r && r.ok) || !text.trim()) ? "\n── вывод рантайма (stderr) ──\n" + err : "";
+        writeAtomicSync(logf, "── ответ ретро-агента" + (model ? " (" + model + ")" : "") + " ──\n" + text + errBlock + "\n── код " + (r ? r.code : "?") + " ──\n");
     }
     catch { }
     if (r && r.ok && text.trim())

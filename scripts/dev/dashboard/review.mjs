@@ -147,8 +147,9 @@ export async function startReviewNow(key, force) {
     const model = REVIEW_MODEL(), who = "ревьюер" + (model ? " " + model : "");
     logEvent("review.start", { tree: key, force: !!force });
     // Ревьюер — разовый запуск рантайма: дерево только на чтение, из оболочки — только просмотр истории git.
-    // Его ответ пишется в лог прогона, вердикт оттуда достаёт parseReview. Вывод рантайма (stderr) — тоже в лог:
-    // без него падение до первого хода видно как «код 1» без причины (так и было 02.12.2026 — ревьюер не стартовал).
+    // Его ответ пишется в лог прогона, вердикт оттуда достаёт parseReview. Вывод рантайма (stderr) — только когда он
+    // объясняет провал: у DSH там поток рассуждений, и в удачном прогоне он забивает лог (тысячи строк) и подсовывает
+    // разбору собственные «ВЕРДИКТ:» из черновика — вердикт и замечания тогда берутся не из ответа.
     const step = { cwd: t.path, show: "разовый агент (" + who + ", только чтение)", js: async (write, job) => {
             const r = await runOnce({
                 prompt,
@@ -161,7 +162,7 @@ export async function startReviewNow(key, force) {
                 onProc: (c) => procs.set(job.id, c),
             }).finally(() => procs.delete(job.id));
             write(String(r.text || "") + "\n");
-            if (r.err)
+            if (r.err && (!r.ok || !String(r.text || "").trim()))
                 write("── вывод рантайма (stderr) ──\n" + r.err + "\n");
             if (!r.ok)
                 throw new Error("ревьюер завершился с кодом " + (r.code ?? "?") + (r.err ? ": " + short(r.err.replace(/\s+/g, " "), 300) : ""));
@@ -265,7 +266,11 @@ export function reviewToChat(job) {
 }
 
 export function parseReview(job) {
-    const log = readLog(job.id).replace(ANSI, ""), ms = [...log.matchAll(/ВЕРДИКТ:\s*\**\s*(ЗА|ВОПРОСЫ|ПРОТИВ)/g)], m = ms.pop();
+    // Разбор идёт только по ответу: блок вывода рантайма отрезаем, иначе «ВЕРДИКТ:» из рассуждений модели (в stderr)
+    // перебивает настоящий, и в замечания слотам уходит черновик из мыслей, а не ревью.
+    const log = readLog(job.id).replace(ANSI, "").split(/^── вывод рантайма \(stderr\) ──$/m)[0],
+        ms = [...log.matchAll(/ВЕРДИКТ:\s*\**\s*(ЗА|ВОПРОСЫ|ПРОТИВ)/g)],
+        m = ms.pop();
     if (!m) {
         job.status = job.cancelled ? "cancelled" : "fail";
         job.summary = "ревьюер не дал вердикта: " + (job.summary || "");

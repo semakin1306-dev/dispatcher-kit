@@ -100,6 +100,7 @@ import {
     testReqsPublic,
 } from "./relay.mjs";
 import { recentNotes, startReview } from "./review.mjs";
+import { catalog as agentSettingsCatalog, save as saveAgentSettings } from "./agent-settings.mjs";
 import { annotGet, annotPost, ownerAnswer } from "./annot.mjs";
 import { backlogHttp, retroTriageBrief } from "./backlog.mjs";
 import { enqueue, enqueueChecked, killTree, procs, publicJob, pumpAll, queues, save } from "./runner.mjs";
@@ -584,6 +585,9 @@ export async function api(req, res, url) {
         const r = await annotGet(url.searchParams.get("tree") || "", url.searchParams.get("doc") || "plan");
         return send(res, r.code, r.body);
     }
+    // Каталог настроек агента: харнесы, провайдеры и модели для окна настроек; чтение — без токена.
+    if (req.method === "GET" && url.pathname === "/api/agent-settings")
+        return send(res, 200, agentSettingsCatalog());
     // бэклог сам различает чтение и запись и сам проверяет токен на записи — поэтому до общей проверки ниже
     if (url.pathname === "/api/backlog")
         return backlogHttp(req, res, { send, readBody, token: TOKEN, gate: () => null });
@@ -1288,6 +1292,15 @@ export async function api(req, res, url) {
             return send(res, 200, { ok: true });
         }
         return send(res, 400, { error: "op: send или dismiss" });
+    }
+    if (url.pathname === "/api/agent-settings") {
+        // Запись в конфиг проекта: рантайм, бинарник и модели; прокси не трогается. Неверный патч — 400 с текстом.
+        try {
+            return send(res, 200, saveAgentSettings(b));
+        }
+        catch (e) {
+            return send(res, 400, { error: e.message });
+        }
     }
     if (url.pathname === "/api/settings") {
         // ночной режим: autoOwner — вкл/выкл, autoOwnerHours — срок в часах от сейчас (без него — 12 ч; 0 — выключить)

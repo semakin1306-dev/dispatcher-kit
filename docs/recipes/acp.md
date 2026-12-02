@@ -7,7 +7,8 @@
 ## Что нужно
 
 - Node 24+ и `dsh` в PATH (`npm i -g @deepseek-ai/dsh`) — или путь в `agent.bin`.
-- Профиль DSH `acp` с маршрутом модели. Для Polza AI это патч профиля (`~/.dsh/profiles/acp/cordis.patch.yml`):
+- Профиль DSH `acp` с маршрутом модели (имя профиля можно сменить: `agent.acpProfile`). Для Polza AI это патч
+  профиля (`~/.dsh/profiles/acp/cordis.patch.yml`):
 
 ```yaml
 - id: llm-pi-ai
@@ -53,7 +54,15 @@
   задайте `DASH_ACP_PROXY`.
 - **Скиллы**: диспетчерская передаёт корни скиллов патчем профиля (`skill-filesystem` → `customSkillDirs`),
   по умолчанию `~/.claude/skills` и `~/.agents/skills`; свой список — `DSH_SKILLS_DIRS`.
-- **Разовый запуск** (ревью, ретро) — `dsh --profile headless -`, задание в stdin; модель разового запуска
-  берётся из профиля DSH (флага модели у headless нет).
+- **Разовый запуск** (ревью, ретро) — `dsh --profile headless -`, задание в stdin; профиль можно сменить
+  (`agent.acpOnceProfile`). Флага модели у headless нет, поэтому диспетчерская ставит маршрут роли
+  (`agent.models.review` и т.п.) патчем `agent-default-model`. **Как дойти до провайдера — дело профиля**: если
+  у профиля умолчание без рабочего ключа (в `dsh-base` это `deepseek-official`, а `DEEPSEEK_API_KEY` у службы
+  обычно нет), ревьюер падает `MISSING_CREDENTIAL` за 3 с и не стартует — лог прогона тогда короткий, но теперь
+  в нём есть и вывод рантайма. Рабочий `cordis.patch.yml` профиля `headless`: провайдер `polza` **и**
+  `- id: credentials` / `disabled: false` — без второго маршрут не видит ключ из `~/.dsh/.credentials.yaml`
+  (в `dsh-base` этот плагин выключен, а у профиля `acp` включён). Проверка профиля:
+  `dsh --profile headless --dump-config | grep -A5 agent-default-model` и
+  `printf 'ok\n' | dsh --profile headless -` в папке слота (ожидается код 0).
 - **Удалённые машины**: рантайм запускается там, где живёт папка слота; на домашнем сервере нужен свой
   `dsh` и профиль. Туннельная песочница Claude для DSH не подходит (в ней нет прямой сети).

@@ -64,6 +64,32 @@
   `tool.start {kind:"bash", command:"ls /tmp | head -2"}`, история `user → tool → assistant`.
 - Сюита: `node --test` — 1178 тестов, 1176 pass, 0 fail, 2 skipped.
 
+## 02.12, позже: почему не стартовал ревьюер
+
+Все три ревью на ACP-рантайме (j1181 и j1211 — `tr-backend2-cpa-scaleo-parity`/WV-1210, j1253 —
+`tr-backend4-cpa-scaleo-parity`) упали за ~3 с с пустым логом: `✗ ревьюер завершился с кодом 1`. Причина —
+разовый запуск идёт `dsh --profile headless -`, а профиль `headless` собран из `dsh-base` + `dsh-headless`:
+
+- в `dsh-base` плагин `credentials` выключен — маршрут не видит ключ из `~/.dsh/.credentials.yaml`;
+- умолчание профиля — `deepseek-official`/`deepseek-flash`, а `DEEPSEEK_API_KEY` у службы нет.
+
+Починено в двух местах:
+
+1. **Хостовый профиль** `~/.dsh/profiles/headless/cordis.patch.yml` (бэкап `.bak-20261202-reviewer`): провайдер
+   `polza` (как у профиля `acp`) **и** `- id: credentials` / `disabled: false` — без второго маршрут падает на
+   `POLZA_AI_API_KEY`, хотя запись в хранилище есть. Действует сразу, перезапуск службы не нужен. Проверка:
+   `printf 'ok\n' | dsh --profile headless -` в папке слота даёт код 0 (в окружении службы).
+2. **Kit**: разовый запуск ставит маршрут роли (`agent.models.review`) патчем `agent-default-model`, передаёт
+   патч скиллов, снимает туннель Anthropic (у ACP сеть прямая — `directNetwork` в адаптере) и **пишет stderr
+   рантайма в лог прогона**: падение больше не будет слепым. Профили настраиваются `agent.acpProfile` /
+   `agent.acpOnceProfile` (раньше `acpProfile` до `PROJECT` не доходил вовсе). Нужен перезапуск службы — тихое окно.
+
+Сюита после правок: `node --test` — 1182 теста, 1180 pass, 0 fail, 2 skipped.
+
+Осталось решить: `readOnly`, `allowBash` и `maxTurns` в разовом запуске ACP не применяются (у headless нет
+allowlist-флага) — «ревьюер только на чтение» держится промптом, а не песочницей. Если граница важна —
+`--permission-mode read-only`.
+
 ## Открытые вопросы (следующая сессия)
 
 1. **Расход токенов и деньги.** DSH через ACP отдаёт только контекст, не in/out — в журнале `agent.turn`

@@ -145,6 +145,10 @@ function checks() {
   console.log("проверка перед перезапуском: слияния и модули сервера — ок")
   const checkEnv = { ...process.env }
   for (const k of ["DASH_DATA", "DASH_DRY", "DASH_PORT", "DASH_EPIC_FILE", "DISPATCHER_PROJECT", "DISPATCHER_MAIN", "DISPATCHER_WT"]) delete checkEnv[k]
+  // Кнопка «перезапуск» поднимает этот скрипт через systemd-run, а у такого юнита окружение голое: в PATH нет nvm.
+  // Тесты подготовки слота зовут `node` (шаг «node -e 0») — без него 12 тестов падают с кодом 127, и перезапуск
+  // отменяется, хотя код в порядке (02.12.2026). Поэтому node, которым запущен скрипт, ставим первым в PATH.
+  checkEnv.PATH = [path.dirname(process.execPath), checkEnv.PATH].filter(Boolean).join(path.delimiter)
   const dataArg = ["--data=" + DATA]
   for (const [name, args, env] of [
     ["тесты диспетчерской", ["--test"], checkEnv],

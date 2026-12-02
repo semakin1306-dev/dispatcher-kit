@@ -134,11 +134,27 @@ export async function runTaskNow(key, taskId, input, by, more) {
         {
             const frozen = !NO_GATE.has(taskId) && frozenAfterCommit(key, fp, taskId, inp);
             if (frozen) {
-                logEvent("gate.blocked", { tree: key, task: taskId, input: inp, by, why: frozen });
-                gateFeedback({ tree: key, task: taskId, input: inp, by, why: frozen, fp });
+                // Повторную постановку того же прогона на том же коде не озвучиваем заново: иначе один отказ идёт
+                // десятками (Т1: 16 отказов по сборке за 40 минут) и топит журнал и ленту.
+                const gk = key + "|" + fp + "|" + taskId + "|" + inp, seen = (gateBlockedSeen.get(gk) || 0) + 1;
+                gateBlockedSeen.set(gk, seen);
+                if (seen === 1) {
+                    logEvent("gate.blocked", { tree: key, task: taskId, input: inp, by, why: frozen });
+                    gateFeedback({ tree: key, task: taskId, input: inp, by, why: frozen, fp });
+                }
+                else if (seen === 3) {
+                    logEvent("gate.repeat", { tree: key, task: taskId, input: inp, by, n: seen, why: String(frozen).slice(0, 200) });
+                    const a3 = agents.get(key);
+                    if (a3)
+                        push(a3, {
+                            id: "frz3-" + a3.rev,
+                            t: "status",
+                            text: "«" + task.label + "» на этом коде ворота отклоняют " + seen + "-й раз: " + frozen + ". Больше не ставлю до смены кода.",
+                        });
+                }
                 gateRefused.set(key, fp);
                 const a = agents.get(key);
-                if (a)
+                if (a && seen === 1)
                     push(a, { id: "frz-" + a.rev, t: "status", text: "Не ставлю «" + task.label + "» (" + by + "): " + frozen + "." });
                 return null;
             }
@@ -161,12 +177,31 @@ export async function runTaskNow(key, taskId, input, by, more) {
             });
         const g = gate(inp);
         if (!g.run) {
+            const gk = key + "|" + fp + "|" + taskId + "|" + inp, seen = (gateBlockedSeen.get(gk) || 0) + 1;
+            gateBlockedSeen.set(gk, seen);
             const a = agents.get(key);
-            if (a)
-                push(a, { id: "gate-" + a.rev + Math.random().toString(36).slice(2, 4), t: "status", text: "Не ставлю «" + task.label + (inp ? " " + inp : "") + "» (" + by + "): " + g.why + "." });
-            console.log("ворота прогона:", key, taskId, inp, "—", g.why);
-            logEvent("gate.blocked", { tree: key, task: taskId, input: inp, by, why: String(g.why || "").slice(0, 200), job: g.job ? g.job.id : null });
-            gateFeedback({ tree: key, task: taskId, input: inp, by, why: String(g.why || ""), fp });
+            if (seen === 1) {
+                if (a)
+                    push(a, {
+                        id: "gate-" + a.rev + Math.random().toString(36).slice(2, 4),
+                        t: "status",
+                        text: "Не ставлю «" + task.label + (inp ? " " + inp : "") + "» (" + by + "): " + g.why + ".",
+                    });
+                console.log("ворота прогона:", key, taskId, inp, "—", g.why);
+                logEvent("gate.blocked", { tree: key, task: taskId, input: inp, by, why: String(g.why || "").slice(0, 200), job: g.job ? g.job.id : null });
+                gateFeedback({ tree: key, task: taskId, input: inp, by, why: String(g.why || ""), fp });
+            }
+            else if (seen === 3) {
+                // Тот же отказ на том же коде третий раз: говорим один раз и в журнал, и в ленту — дальше молчим.
+                console.log("ворота прогона (повтор " + seen + "):", key, taskId, inp, "—", g.why);
+                logEvent("gate.repeat", { tree: key, task: taskId, input: inp, by, n: seen, why: String(g.why || "").slice(0, 200) });
+                if (a)
+                    push(a, {
+                        id: "gate3-" + a.rev,
+                        t: "status",
+                        text: "«" + task.label + (inp ? " " + inp : "") + "» на этом коде ворота отклоняют " + seen + "-й раз: " + g.why + ". Больше не ставлю до смены кода.",
+                    });
+            }
             gateRefused.set(key, fp);
             if (g.job && g.job.status === "ok")
                 gateCovered.set(key + "|" + taskId + "|" + (inp || ""), fp);
@@ -579,7 +614,9 @@ async function trainStep(t, once, note) {
                 autoRan.delete(k);
 }
 
-export const autoRan = new Set();
+export const autoRan = new Set()
+/** «дерево|отпечаток|задача|ввод» → сколько раз ворота отклоняли этот прогон: повторный отказ не шумит событиями. */
+const gateBlockedSeen = new Map();
 const LIVE_ST = ["queued", "waiting", "running"];
 export const chainQuiet = new Set();
 

@@ -170,9 +170,23 @@ export async function startReviewNow(key, force) {
     return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step], extra: { auto: true } });
 }
 
+/** Ревьюер умер за первые секунды (нет профиля/ключа, обрыв) — это не вердикт и не «вопросы к коду». */
+export const reviewFastDeath = (j) => !!(j && j.task === "review" && j.status === "fail" && !j.review && (j.endedAt || 0) - (j.startedAt || 0) < 15e3);
+
+/** Повтор быстрой смерти: не чаще раза в 30 мин на дерево, чтобы не зациклиться на сломанном рантайме. */
+export const reviewFastRetry = new Map();
+export function reviewFastRetryDue(tree, now = Date.now()) {
+    const r = reviewFastRetry.get(tree);
+    if (r && now - r.at < 30 * 60e3)
+        return false;
+    reviewFastRetry.set(tree, { at: now, n: (r ? r.n : 0) + 1 });
+    return true;
+}
+
 export function reviewCapped(key) {
     const day = Date.now() - 24 * 3600e3, lastZa = Math.max(0, ...jobList().filter((j) => j.tree === key && j.task === "review" && j.status === "ok").map((j) => j.endedAt || 0));
-    return jobList().filter((j) => j.tree === key && j.task === "review" && j.status === "fail" && (j.endedAt || 0) > Math.max(day, lastZa)).length >= 2;
+    // Быстрые смерти (рантайм не поднялся) в потолок не идут: «дважды с вопросами» — про вердикты, а не про инфраструктуру.
+    return jobList().filter((j) => j.tree === key && j.task === "review" && j.status === "fail" && !reviewFastDeath(j) && (j.endedAt || 0) > Math.max(day, lastZa)).length >= 2;
 }
 
 export function reviewEscalate(t) {

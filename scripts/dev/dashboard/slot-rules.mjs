@@ -90,6 +90,12 @@ export const PREP_MAX = 3;
 export const PREP_RESERVE_GB = 4;
 export const GB_PER_PREP = 1.5;
 export const prepCap = (freeGB) => (Number.isFinite(freeGB) ? Math.max(1, Math.min(PREP_MAX, Math.floor((freeGB - PREP_RESERVE_GB) / GB_PER_PREP))) : 1);
+
+// Ревьюеры — отдельные процессы агентов, и их можно пускать параллельно больше двух: ревью занимает 8+ ч машинного
+// времени и стояло в очереди (02.12.2026: 2.07 ч ожидания при лимите 2). Но каждый — это процесс и память, поэтому
+// предел растёт по свободной памяти: 2 обычно, 3 при 6+ ГБ, 4 при 10+ ГБ свободного коммита.
+export const REVIEW_MAX = 4;
+export const reviewCap = (freeGB) => (!Number.isFinite(freeGB) ? 2 : freeGB >= 10 ? REVIEW_MAX : freeGB >= 6 ? 3 : 2);
 export const SLOT_IDLE_MS = 10 * 60e3;
 // План из заготовки epic.mjs add-slot (подсказки шаблона ещё на месте) — слот не готов к старту.
 export const PLAN_STUB_MARKS = ["(кто и что запросил, когда;", "(как устроено сейчас, с замером или чтением кода"];

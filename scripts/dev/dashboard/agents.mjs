@@ -49,6 +49,8 @@ import { adoptLive } from "./restart-rules.mjs"
 // Агенты — нижний слой: их импортируют почти все модули. Что агент зовёт наверх (перехват ответа, разбор хода, заметки ревью,
 // память машины, снимок) — поздней привязкой: те модули сами импортируют этот.
 const { captureReply } = late("accept.mjs", ["captureReply"])
+/** «ключ|задача» → когда агенту уже говорили, что он гоняет задачу диспетчерской сам. */
+const selfRunSeen = new Map()
 const { memInfo } = late("monitor.mjs", ["memInfo"])
 const { autoRelay, forgetRelayFacts, inboxAfterTurn, orchPrimerFacts } = late("relay.mjs", ["autoRelay", "forgetRelayFacts", "inboxAfterTurn", "orchPrimerFacts"])
 const { recentNotes } = late("review.mjs", ["recentNotes"])
@@ -393,6 +395,7 @@ export function onAgentMsg(a, ev) {
       if (itemById(a, ev.id)) return
       push(a, { id: ev.id, t: "tool", name: ev.name, ...toolSummary(ev.kind, ev.input), status: "run" })
       try { noteFetch(a.key, ev.kind, ev.input) } catch { /* учёт выжимок не должен ронять агента */ }
+      try { if (ev.kind === "bash") noteSelfRun(a, ev) } catch { /* замечание не должно ронять агента */ }
       return
     case "tool.end": {
       const it = itemById(a, ev.id)
@@ -488,6 +491,43 @@ function turnFailEscalate(a, ev) {
     saveInbox();
     if (settings.autoTrain) setTimeout(() => autoRelay(card.id), 1500);
   } catch (e) { console.error("тревога об оборванном ходе:", (e && e.message) || e); }
+}
+
+/**
+ * Команда агента, которая на самом деле задача диспетчерской: её ставит очередь (job, отпечаток, машина, станция),
+ * а собственный прогон агента нигде не зачтётся и забьёт контекст (02.12.2026: ~450 таких прогонов за день).
+ */
+export const SELF_RUN_RE = [
+  ["security:check", /(^|[^\w-])security:check\b/],
+  ["jest", /(^|[^\w-])jest\b/],
+  ["vitest", /(^|[^\w-])vitest\b/],
+  ["tsc", /(^|[^\w-])tsc\b/],
+  ["сборка пакетов", /pnpm\s+(?:--filter\s+\S+\s+)?(?:run\s+)?build\b/],
+];
+
+/** Имя задачи диспетчерской, которую агент запускает сам, или "" — обычная команда. */
+export function selfRunOf(cmd) {
+  const text = String(cmd || "");
+  for (const [name, re] of SELF_RUN_RE) if (re.test(text)) return name;
+  return "";
+}
+
+/** Замечание агенту: не чаще раза в 30 мин на задачу, и только агентам слотов (у оркестратора свои задачи). */
+function noteSelfRun(a, ev) {
+  if (isOrch(a.key) || isBacklogKey(a.key)) return;
+  const what = selfRunOf(ev.input && (ev.input.command || (ev.input.raw && ev.input.raw.command)));
+  if (!what) return;
+  const k = a.key + "|" + what, now = Date.now();
+  if (now - (selfRunSeen.get(k) || 0) < 30 * 60e3) return;
+  selfRunSeen.set(k, now);
+  try { logEvent("agent.selfrun", { key: a.key, what, cmd: short(String((ev.input && ev.input.command) || ""), 160) }) } catch { /* журнал */ }
+  push(a, {
+    id: "selfrun-" + a.rev,
+    t: "status",
+    text:
+      "Ты запускаешь «" + what + "» сам — это прогон диспетчерской: он не зачтётся (нет отпечатка кода, машины и станции), " +
+      "а станция останется непройденной. Нужен прогон — попроси строкой «ПРОГНАТЬ <задача>=<ввод>».",
+  });
 }
 
 function turnEnded(a, ev) {

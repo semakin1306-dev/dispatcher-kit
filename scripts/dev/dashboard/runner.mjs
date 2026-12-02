@@ -61,7 +61,7 @@ import {
     stagingRedClear,
 } from "./regress.mjs";
 import { afterBuild, queueResult } from "./relay.mjs";
-import { autoSendReview, parseReview, reviewToChat } from "./review.mjs";
+import { autoSendReview, parseReview, reviewFastDeath, reviewFastRetryDue, reviewToChat, startReview } from "./review.mjs";
 import { kick, markMergedNow, rebuildFresh, rebuildMerged, rebuildOne, snapNow } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
 import { PROJECT_HOOKS, TASKS, findBash as findBashW, launchOf, stepOfTask, timeLimitMin } from "./tasks.mjs";
@@ -89,7 +89,7 @@ function naLogText(id) {
         return "";
     }
 }
-import { areaRefusal, prepCap } from "./slot-rules.mjs";
+import { areaRefusal, prepCap, reviewCap } from "./slot-rules.mjs";
 import { availMem } from "./free-mem.mjs";
 import { hangDue, hangLogLines, hangSummary, hungSpecs } from "./hang-rules.mjs";
 import { lineVerdict, parseTaskLog, specAware, specInput } from "./parsers.mjs";
@@ -151,6 +151,8 @@ export const procs = new Map();
 /** Служебные дорожки диспетчерской и их пределы. */
 // split — родители деления задачи по машинам (split.mjs): места не занимают, только ждут свои части.
 export const LANE_MAX = { ops: 1, prep: 1, review: 2, commit: 4, [SPLIT_LANE]: 16 };
+/** Предел дорожки: у подготовки и ревью он зависит от свободной памяти (см. slot-rules.mjs). */
+export const laneCap = (lane, freeGB) => (lane === "prep" ? prepCap(freeGB) : lane === "review" ? reviewCap(freeGB) : null);
 const LOCAL = PROJECT.machines.local;
 /** Дорожки задач проекта. */
 export const PROJECT_LANES = [...new Set(Object.values(TASKS).map((t) => t.lane))];
@@ -169,7 +171,7 @@ const laneQ = (lane) => {
 export const localServes = (lane) => !LOCAL.lanes || LOCAL.lanes.includes(lane);
 /** Занято воркеров этой машины задачами проекта. */
 const localBusy = () => Object.entries(running).filter(([l]) => isProjectLane(l)).reduce((n, [, v]) => n + v, 0);
-export const laneMax = (lane) => (lane === "prep" ? prepCap(availMem() / 2 ** 30) : LANE_MAX[lane] ?? LOCAL.workers);
+export const laneMax = (lane) => laneCap(lane, availMem() / 2 ** 30) ?? LANE_MAX[lane] ?? LOCAL.workers;
 const laneFree = (lane) => (isProjectLane(lane) ? localServes(lane) && localBusy() < LOCAL.workers : running[lane] < laneMax(lane));
 
 /**
@@ -960,6 +962,11 @@ export async function runJob(job) {
     try {
         if (job.task === "review") {
             parseReview(job);
+            // Умер за первые секунды — не вердикт и не повод звать владельца: повторяем сами (не чаще раза в 30 мин).
+            if (reviewFastDeath(job) && reviewFastRetryDue(job.tree)) {
+                logEvent("review.retry", { tree: job.tree, id: job.id, sec: Math.round(((job.endedAt || 0) - (job.startedAt || 0)) / 1000) });
+                setTimeout(() => startReview(job.tree, true).catch((e) => console.error("повтор ревью:", e.message)), 2000);
+            }
             reviewToChat(job);
             if (job.review && job.review.verdict) {
                 const rr = recordRelay("reviewer", job.tree, String(job.review.text || "").length, "review");

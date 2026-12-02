@@ -12,12 +12,16 @@ after(async () => {
     await st.settled(); st.flushSync(); await st.settled();
     fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
-const { prepCap, PREP_MAX, planIsStub, slotIdleNudge, slotIdleText, SLOT_IDLE_MS } = await import("./slot-rules.mjs");
+const { prepCap, PREP_MAX, planIsStub, reviewCap, slotIdleNudge, slotIdleText, SLOT_IDLE_MS } = await import("./slot-rules.mjs");
 
 test("подготовок слотов одновременно — от свободной памяти ПК, не больше трёх и не меньше одной", () => {
     assert.equal(PREP_MAX, 3);
     assert.equal(prepCap(20), 3);
     assert.equal(prepCap(7.1), 2);
+    assert.equal(reviewCap(20), 4, "много памяти — четыре ревьюера разом");
+    assert.equal(reviewCap(7), 3);
+    assert.equal(reviewCap(3), 2, "мало памяти — как раньше, два");
+    assert.equal(reviewCap(NaN), 2);
     assert.equal(prepCap(5.4), 1);
     assert.equal(prepCap(2), 1);
     assert.equal(prepCap(NaN), 1, "замера нет — по одной, как раньше");

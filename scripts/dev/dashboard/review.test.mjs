@@ -64,3 +64,13 @@ test("ЗА — станция зелёная, без вердикта — пад
     assert.equal(bad.review, undefined);
     assert.match(bad.summary, /не дал вердикта/);
 });
+
+test("быстрая смерть ревьюера — не вердикт: повторяем сами, в потолок не считаем", () => {
+    const fast = { id: "j1", tree: "t", task: "review", status: "fail", startedAt: 1000, endedAt: 4000, summary: "ревьюер завершился с кодом 1" };
+    const slow = { id: "j2", tree: "t", task: "review", status: "fail", startedAt: 1000, endedAt: 400000, review: { verdict: "ВОПРОСЫ", text: "x" } };
+    assert.equal(R.reviewFastDeath(fast), true);
+    assert.equal(R.reviewFastDeath(slow), false, "долгий прогон с вердиктом — обычный отказ");
+    assert.equal(R.reviewFastRetryDue("t", 10_000), true, "первый повтор — можно");
+    assert.equal(R.reviewFastRetryDue("t", 20_000), false, "второй сразу — нельзя");
+    assert.equal(R.reviewFastRetryDue("t", 10_000 + 31 * 60e3), true, "через полчаса — снова можно");
+});

@@ -1,0 +1,125 @@
+// acp.test.mjs — контрактный тест адаптера DeepSeek Harness (ACP) на поддельном агенте: node-скрипт говорит JSON-RPC
+// по stdin/stdout так же, как `dsh --profile acp`. Настоящий DSH не запускается.
+// Проверяется: рукопожатие и сессия, поток текста и инструментов, запрос разрешения (allow/deny), итог хода с расходом,
+// модель через set_config_option, очередь сообщений во время хода, персона префиксом, разовый запуск и прямое окружение.
+import { describe, test, after } from "node:test"
+import assert from "node:assert/strict"
+import cp from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import * as A from "./acp.mjs"
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dk-acp-"))
+after(() => fs.rmSync(TMP, { recursive: true, force: true }))
+
+const FAKE = path.join(TMP, "fake-acp.mjs")
+fs.writeFileSync(FAKE, `
+import fs from "node:fs"
+const log = (o) => fs.appendFileSync(process.env.FAKE_ACP_LOG, JSON.stringify(o) + "\\n")
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n")
+const perms = new Map(); let n = 100; let session = "s1"; let busy = 0
+const upd = (u) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: session, update: u } })
+const ask = (toolCall, options) => {
+  const id = n++
+  out({ jsonrpc: "2.0", id, method: "session/request_permission", params: { sessionId: session, toolCall, options } })
+  return new Promise((r) => perms.set(id, r))
+}
+async function handle(m) {
+  log({ method: m.method || "response", params: m.params || null, id: m.id ?? null })
+  if (m.id != null && m.method === undefined) { const r = perms.get(m.id); if (r) { perms.delete(m.id); r(m.result) } return }
+  if (m.method === "initialize") return out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: false } } } })
+  if (m.method === "session/new") { session = "s1"; return out({ jsonrpc: "2.0", id: m.id, result: { sessionId: session, configOptions: [{ id: "model", type: "select", options: [] }] } }) }
+  if (m.method === "session/resume") { session = m.params.sessionId; return out({ jsonrpc: "2.0", id: m.id, result: { sessionId: session } }) }
+  if (m.method === "session/set_config_option") return out({ jsonrpc: "2.0", id: m.id, result: {} })
+  if (m.method === "session/close") return out({ jsonrpc: "2.0", id: m.id, result: {} })
+  if (m.method === "session/prompt") {
+    busy++; const text = (m.params.prompt || []).map((b) => b.text || "").join("")
+    upd({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "думаю " } })
+    if (text.includes("МЕДЛЕННО")) await new Promise((r) => setTimeout(r, 300))
+    upd({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "и отвечаю" } })
+    upd({ sessionUpdate: "tool_call", toolCallId: "t1", title: "echo", name: "bash", kind: "execute", status: "pending", rawInput: { command: "echo hi" } })
+    const toolCall = { toolCallId: "t1", title: "echo", name: "bash", kind: "execute", rawInput: { command: "echo hi" } }
+    const d = await ask(toolCall, [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }])
+    const ok = d && d.outcome && d.outcome.optionId === "allow"
+    upd({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: ok ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: ok ? "hi" : "нет" } }] })
+    busy--; out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn", usage: { totalTokens: 42, inputTokens: 10, outputTokens: 5, cachedReadTokens: 7, cachedWriteTokens: 3 } } })
+  }
+}
+let buf = ""; process.stdin.setEncoding("utf8")
+process.stdin.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\\n")) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) handle(JSON.parse(l)) } })
+`, "utf8")
+
+const LOG = path.join(TMP, "log.ndjson")
+process.env.FAKE_ACP_LOG = LOG
+const BIN = { cmd: process.execPath, pre: [FAKE] }
+
+function collect() {
+  const events = [], waiters = []
+  const push = (e) => { events.push(e); for (const w of [...waiters]) if (w.pred(e)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(e) } }
+  return { events, onEvent: push, waitFor: (pred) => { const f = events.find(pred); return f ? Promise.resolve(f) : new Promise((r) => waiters.push({ pred, resolve: r })) } }
+}
+const start = (opts, c) => A.start({ cwd: TMP, bin: BIN, ...opts }, { spawn: cp.spawn, kill: (p) => p.kill(), onEvent: c.onEvent })
+
+describe("ACP-рантайм", () => {
+  test("сессия, текст, инструмент, разрешение allow, итог с расходом", async () => {
+    const c = collect()
+    const h = start({ model: '["polza","deepseek/deepseek-v4.1-flash"]', systemPrompt: "Ты тестовый агент." }, c)
+    const s = await c.waitFor((e) => e.type === "session")
+    assert.equal(s.id, "s1")
+    h.send("привет")
+    const p = await c.waitFor((e) => e.type === "permission")
+    assert.equal(p.kind, "bash"); assert.equal(p.input.command, "echo hi")
+    assert.equal(h.answerPermission(p.id, { allow: true }), true)
+    const end = await c.waitFor((e) => e.type === "turn.end")
+    assert.equal(end.ok, true); assert.equal(end.usage.out, 5); assert.equal(end.ctxTokens, 42)
+    assert.equal(c.events.filter((e) => e.type === "text.delta").map((e) => e.text).join(""), "думаю и отвечаю")
+    assert.equal(c.events.find((e) => e.type === "tool.end").ok, true)
+    const firstPrompt = fs.readFileSync(LOG, "utf8").split("\n").filter(Boolean).map(JSON.parse).find((x) => x.method === "session/prompt")
+    assert.match(firstPrompt.params.prompt[0].text, /^Ты тестовый агент\.\n\nпривет/)
+    const cfg = fs.readFileSync(LOG, "utf8").split("\n").filter(Boolean).map(JSON.parse).find((x) => x.method === "session/set_config_option")
+    assert.equal(cfg.params.value, '["polza","deepseek/deepseek-v4.1-flash"]')
+    h.kill()
+  })
+
+  test("deny — инструмент с ошибкой, ход всё равно заканчивается", async () => {
+    const c = collect()
+    const h = start({}, c)
+    await c.waitFor((e) => e.type === "session")
+    h.send("привет")
+    const p = await c.waitFor((e) => e.type === "permission")
+    h.answerPermission(p.id, { allow: false })
+    const end = await c.waitFor((e) => e.type === "turn.end")
+    assert.equal(end.ok, true)
+    assert.equal(c.events.find((e) => e.type === "tool.end").ok, false)
+    h.kill()
+  })
+
+  test("сообщение во время хода встаёт в очередь", async () => {
+    const c = collect()
+    const h = start({}, c)
+    await c.waitFor((e) => e.type === "session")
+    h.send("МЕДЛЕННО раз")
+    h.send("два")
+    await c.waitFor((e) => e.type === "permission")
+    let p = c.events.find((e) => e.type === "permission"); h.answerPermission(p.id, { allow: true })
+    await c.waitFor((e) => e.type === "turn.end")
+    const p2 = await c.waitFor((e) => e.type === "permission" && e.id !== p.id)
+    h.answerPermission(p2.id, { allow: true })
+    await c.waitFor((e) => e.type === "turn.end" && c.events.filter((x) => x.type === "turn.end").length > 1)
+    assert.equal(c.events.filter((e) => e.type === "turn.end").length, 2)
+    h.kill()
+  })
+
+  test("разовый запуск — headless с заданием в stdin", () => {
+    const c = A.onceCommand({ prompt: "проверь" })
+    assert.match(c.cmd, /node$|dsh$/)
+    assert.ok(c.args.includes("--profile") && c.args.includes("headless"))
+    assert.equal(c.input, "проверь")
+  })
+
+  test("прямое окружение: прокси Anthropic не протекает", () => {
+    const env = A.directEnv({ HTTPS_PROXY: "http://tunnel", http_proxy: "x", PATH: "/bin" })
+    assert.deepEqual(env, { PATH: "/bin" })
+  })
+})

@@ -59,13 +59,14 @@ import path from "node:path"
 import { PROJECT } from "../slots.mjs"
 import * as claude from "./claude.mjs"
 import * as codex from "./codex.mjs"
+import * as acp from "./acp.mjs"
 import { spawn, killTree } from "../dashboard/spawner.mjs"
 
 /** Виды инструментов, которые понимает диспетчерская. Политика прав и лента работают только с ними. */
 export const KINDS = ["bash", "read", "write", "edit", "search", "other"]
 export const EVENT_TYPES = ["session", "text.delta", "text", "tool.start", "tool.end", "permission", "turn.end", "limits", "stderr", "error", "exit", "turn.start"]
 
-const ADAPTERS = new Map([[claude.name, claude], [codex.name, codex]])
+const ADAPTERS = new Map([[claude.name, claude], [codex.name, codex], [acp.name, acp]])
 
 /** Подключить адаптер (новый рантайм регистрируется здесь, не правкой вызывающих модулей). */
 export function registerRuntime(adapter) {

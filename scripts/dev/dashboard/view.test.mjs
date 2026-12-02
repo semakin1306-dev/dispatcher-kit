@@ -14,6 +14,7 @@ const { S } = await import("./state.mjs");
 (await import("./modules.mjs")).setModuleStates({ review: true, release: true, accept: true });
 const { stagesOf } = await import("./stations.mjs");
 const { farOf, nextStep, readyStg, reviewOwed, slotGroup, stagesView } = await import("./view.mjs");
+const { settings: dashSettings } = await import("./config.mjs");
 const relayMod = await import("./relay.mjs");
 after(async () => {
     const st = await import("./store.mjs");
@@ -105,6 +106,25 @@ describe("закоммичена, проверки зелёные, не влит
         assert.equal(readyStg(tree({ readOnly: true }), st), false);
         assert.equal(readyStg(tree({ ahead: 0 }), st), false);
         assert.equal(readyStg(null, st), false);
+    });
+    test("поезд: станции зелёные, доклада «ГОТОВО» нет — кнопка «Влить» не горит и влив откажет", () => {
+        const prev = dashSettings.selfCommit;
+        dashSettings.selfCommit = "station";
+        try {
+            const t = tree({ train: true, wagon: "WV-1219" }), v = view(t, AUTO.committed);
+            assert.equal(v.cur, "staging");
+            assert.match(v.next.text, /не доложил «ГОТОВО»/);
+            assert.equal(v.next.act, undefined, "кнопки влива нет — обещать нечего");
+            assert.equal(readyStg(t, v.st), false, "«готова к staging» без доклада не горит");
+            // доклад на этом же коде — вагон закончен, вливать можно (как и решает проверка влива)
+            S.slotDone = { since: 0, slots: { [KEY]: { fp: FP, at: Date.now() } } };
+            const v2 = view(tree({ train: true, wagon: "WV-1219" }), AUTO.committed);
+            assert.equal(readyStg(tree({ train: true, wagon: "WV-1219" }), v2.st), true);
+        }
+        finally {
+            dashSettings.selfCommit = prev;
+            S.slotDone = { since: 0, slots: {} };
+        }
     });
     test("зависимость не влита — «Вливать после П3», без кнопки", () => {
         const t = tree({ deps: [{ tag: "П3", merged: false }] }), v = view(t, AUTO.committed);

@@ -75,6 +75,11 @@ export function readyStg(t, st) {
         return false;
     if (conflictNext(t))
         return false;
+    // У поезда ветка общая для всех вагонов: зелёные станции не значат, что агент закончил вагон. Без доклада
+    // «ГОТОВО» на этом коде кнопка «Влить» не горит — иначе она обещает влив, а проверка влива (pipeline, done)
+    // отказывает: «агент не доложил ГОТОВО» (02.12.2026, Т5: кнопка горела, влив не шёл).
+    if (wagonUnfinished(t, waveFinalOf(t)))
+        return false;
     const s = st.find((x) => x.id === "staging");
     return !!s && !s.done && !st.some((x) => CHECKS.includes(x.id) && !x.done);
 }

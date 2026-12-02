@@ -30,6 +30,25 @@ const NO_BIN = "не найден DeepSeek Harness: поставьте `dsh` в 
 const DEFAULT_PROFILE = "acp"
 const KINDS = ["bash", "read", "write", "edit", "search", "other"]
 const KIND_OF = { execute: "bash", read: "read", edit: "edit", search: "search", fetch: "other", think: "other", delete: "bash", move: "bash", switch_mode: "other", other: "other" }
+
+/**
+ * Вид инструмента для диспетчерской. ACP у DeepSeek часто присылает kind "other" и имя "bash", а команда лежит
+ * в rawInput.command — по одному kind тогда не понять, что это bash, и в ленте видно только «bash» без строки.
+ * Поэтому вид выводим из имени и полей ввода; явный известный kind сильнее догадки.
+ */
+export function kindOf(toolCall = {}) {
+  const k = String(toolCall.kind || "")
+  if (KIND_OF[k] && KIND_OF[k] !== "other") return KIND_OF[k]
+  const name = String(toolCall.name || toolCall.title || "").toLowerCase()
+  const raw = toolCall.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {}
+  if (typeof raw.command === "string" && raw.command.trim()) return "bash"
+  if (/\b(bash|shell|exec|terminal|command|run|sh)\b/.test(name)) return "bash"
+  if (raw.old_string != null || raw.new_string != null || raw.oldText != null || raw.newText != null) return "edit"
+  if (raw.file_path != null && raw.content != null) return "write"
+  if (typeof raw.pattern === "string" && raw.pattern.trim()) return "search"
+  if (raw.file_path != null || raw.path != null) return "read"
+  return "other"
+}
 const PROXY_KEYS = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"]
 
 const fwd = (p) => String(p).replace(/\\/g, "/")
@@ -213,7 +232,7 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
     onNotify: (method, params) => { if (method === "session/update") onUpdate(params) },
     onRequest: (method, params, id) => {
       if (method !== "session/request_permission") throw new Error("метод не поддержан: " + method)
-      const toolCall = params.toolCall || {}, kind = KIND_OF[toolCall.kind] || "other"
+      const toolCall = params.toolCall || {}, kind = kindOf(toolCall)
       return new Promise((resolve) => {
         const key = String(id)
         perms.set(key, { options: Array.isArray(params.options) ? params.options : [], resolve })
@@ -242,7 +261,7 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
     if (u.sessionUpdate === "tool_call") {
       if (u.toolCallId && seenTools.has(u.toolCallId)) return
       if (u.toolCallId) seenTools.add(u.toolCallId)
-      const kind = KIND_OF[u.kind] || "other"
+      const kind = kindOf(u)
       emit({ type: "tool.start", id: u.toolCallId || null, name: String(u.title || u.name || kind), kind, input: neutralInput(u.rawInput || {}) })
       return
     }
@@ -253,7 +272,7 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
         emit({ type: "tool.end", id: u.toolCallId || null, ok, result: clip(contentText(u.content), 700) })
       } else if (u.toolCallId && !seenTools.has(u.toolCallId)) {
         seenTools.add(u.toolCallId)
-        emit({ type: "tool.start", id: u.toolCallId, name: String(u.title || "tool"), kind: KIND_OF[u.kind] || "other", input: neutralInput(u.rawInput || {}) })
+        emit({ type: "tool.start", id: u.toolCallId, name: String(u.title || u.name || "tool"), kind: kindOf(u), input: neutralInput(u.rawInput || {}) })
       }
     }
   }

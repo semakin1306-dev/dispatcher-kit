@@ -38,8 +38,8 @@ async function handle(m) {
     upd({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "думаю " } })
     if (text.includes("МЕДЛЕННО")) await new Promise((r) => setTimeout(r, 300))
     upd({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "и отвечаю" } })
-    upd({ sessionUpdate: "tool_call", toolCallId: "t1", title: "echo", name: "bash", kind: "execute", status: "pending", rawInput: { command: "echo hi" } })
-    const toolCall = { toolCallId: "t1", title: "echo", name: "bash", kind: "execute", rawInput: { command: "echo hi" } }
+    upd({ sessionUpdate: "tool_call", toolCallId: "t1", title: "bash", name: "bash", kind: "other", status: "pending", rawInput: { command: "echo hi", description: "echo" } })
+    const toolCall = { toolCallId: "t1", title: "bash", name: "bash", kind: "other", rawInput: { command: "echo hi", description: "echo" } }
     const d = await ask(toolCall, [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }])
     const ok = d && d.outcome && d.outcome.optionId === "allow"
     upd({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: ok ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: ok ? "hi" : "нет" } }] })
@@ -116,6 +116,15 @@ describe("ACP-рантайм", () => {
     assert.match(c.cmd, /node$|dsh$/)
     assert.ok(c.args.includes("--profile") && c.args.includes("headless"))
     assert.equal(c.input, "проверь")
+  })
+
+  test("вид инструмента выводится из имени и полей, если ACP прислал other", () => {
+    assert.equal(A.kindOf({ kind: "other", name: "bash", rawInput: { command: "ls -la" } }), "bash")
+    assert.equal(A.kindOf({ kind: "other", title: "Edit", rawInput: { file_path: "/a", old_string: "x", new_string: "y" } }), "edit")
+    assert.equal(A.kindOf({ kind: "other", rawInput: { file_path: "/a", content: "x" } }), "write")
+    assert.equal(A.kindOf({ kind: "other", rawInput: { file_path: "/a" } }), "read")
+    assert.equal(A.kindOf({ kind: "other", rawInput: { pattern: "foo" } }), "search")
+    assert.equal(A.kindOf({ kind: "execute", rawInput: {} }), "bash", "известный kind сильнее догадки")
   })
 
   test("прямое окружение: прокси Anthropic не протекает", () => {

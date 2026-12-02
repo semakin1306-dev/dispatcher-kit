@@ -483,7 +483,11 @@ export async function withStages(t, merges) {
         // Просьбы перепрогнать (строки ПРОГНАТЬ): пока не выполнены, станция не пройдена. После коммита и доклада ГОТОВО волна
         // заморожена — просьба уходит поезду влива, а отметка остаётся.
         const pend = (testReqsOf(t.key) || []).filter((r) => ["todo", "run", "stale"].includes(reqItemStatus(t.key, r, t).status));
-        applyReqs(t, auto, pend, pend.length ? frozenAfterCommit(t.key, t.fp) : "");
+        const frozen = pend.length ? frozenAfterCommit(t.key, t.fp) : "";
+        applyReqs(t, auto, pend, frozen);
+        // Кнопке «Тесты» — что именно просили прогнать: пресет волны может быть другим фильтром, и тогда просьба не
+        // выполнится никогда — кнопка скажет «уже зелёные на этом коде», а станция «Тесты» останется стоять (02.12.2026, Т3).
+        t.reqs = frozen ? [] : pend.filter((r) => r.task !== "build" && !GUARD_REQ.has(r.task)).map((r) => ({ task: r.task, input: r.input || "" }));
     }
     const touched = t.readOnly ? [] : await touchedFiles(t.path);
     t.touched = touched.filter((f) => !/__tests__\//.test(f));

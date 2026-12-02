@@ -661,8 +661,12 @@ document.addEventListener("click", async (e) => {
             press(`run|${p.tree}|${p.task}`, () => runAsk(p), started);
         }
         else if (a === "runall") {
-            const t = treeOf(el.dataset.tree), list = t.presets.length ? t.presets.map((p) => runPayload(t.key, p.task, p)) : gateTasks().map((task) => ({ tree: t.key, task, input: "" }));
-            press("runall|" + t.key, () => runMany(list), manyMsg("волна " + t.tag));
+            const t = treeOf(el.dataset.tree),
+                // Невыполненные просьбы перепрогнать гоним именно их вводом, а не пресетами волны: просьба с другим
+                // фильтром иначе не выполнится никогда (кнопка говорит «уже зелёные», станция «Тесты» стоит).
+                reqs = (t.reqs || []).map((r) => ({ tree: t.key, task: r.task, input: r.input || "" })),
+                list = reqs.length ? reqs : t.presets.length ? t.presets.map((p) => runPayload(t.key, p.task, p)) : gateTasks().map((task) => ({ tree: t.key, task, input: "" }));
+            press("runall|" + t.key, () => runMany(list), manyMsg(reqs.length ? "просьбы перепрогнать " + t.tag : "волна " + t.tag));
         }
         else if (a === "free") {
             const tree = el.dataset.tree, task = document.querySelector(`[data-sel="${CSS.escape(tree)}"]`).value, def = S.tasks[task], input = IN[tree + "|__free"] || "";

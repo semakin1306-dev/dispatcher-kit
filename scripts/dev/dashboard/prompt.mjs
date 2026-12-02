@@ -56,10 +56,14 @@ export const FACTS_RULES_SHORT = "Сверь слова слота со спра
 
 export const REVIEW_RULES = prompt("review-rules")
 
-export function reviewPrompt({ br, plan = "", prev = "" }) {
+export function reviewPrompt({ br, plan = "", prev = "", diff = null }) {
+  // Дифф даём готовым: ревьюер, ходивший по файлам сам, тратил ~95 шагов и 13 млн токенов на ревью (разбор 02.12.2026).
+  const d = diff && (diff.stat || diff.patch)
+    ? "ДИФФ ВЕТКИ ПРОТИВ STAGING (готовый; по файлам сам не ходи):\n" + [diff.stat, "", diff.patch].filter(Boolean).join("\n")
+    : "Диффа не нашлось: суди по файлам и правилам.";
   return [REVIEW_RULES, "ВЕТКА: " + br,
     plan ? "ПЛАН ВОЛНЫ:\n" + plan : "Плана волны не нашлось: суди по диффу и правилам.",
-    prev ? "ПРОШЛЫЙ КРУГ РЕВЬЮ и ответ автора:\n" + prev : ""].filter(Boolean).join("\n\n")
+    prev ? "ПРОШЛЫЙ КРУГ РЕВЬЮ и ответ автора:\n" + prev : "", d].filter(Boolean).join("\n\n")
 }
 
 /** Слова станций слота (verdict снимка): справка о слоте и вводная новой сессии говорят о станциях одинаково. */

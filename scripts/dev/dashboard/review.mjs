@@ -62,6 +62,23 @@ function authorReply(t) {
     return { said, reply: said.length ? reportBlockOf(said[said.length - 1].text) : "" };
 }
 
+/** Сколько знаков патча кладём в задание ревьюеру: остальное он добирает точечно (git show/sed по конкретному месту). */
+export const REVIEW_DIFF_MAX = 12000;
+
+/**
+ * Дифф ветки против staging для ревьюера: стат целиком (по нему видно состав правки) + патч в пределах REVIEW_DIFF_MAX.
+ * Ревьюер, которому дают готовый дифф, не обходит дерево сам: ~95 шагов и 13 млн токенов на ревью (разбор 02.12.2026).
+ */
+export async function reviewDiff(cwd, max = REVIEW_DIFF_MAX) {
+    const stat = String((await git(cwd, ["diff", "--stat", "staging...HEAD"])).out || "").trim();
+    const un = String((await git(cwd, ["diff", "--stat", "HEAD"])).out || "").trim();
+    let patch = String((await git(cwd, ["diff", "-U2", "staging...HEAD"])).out || "");
+    if (!patch.trim() && un)
+        patch = String((await git(cwd, ["diff", "-U2", "HEAD"])).out || "");
+    const truncated = patch.length > max;
+    return { stat: [stat, un ? "незакоммиченное:\n" + un : ""].filter(Boolean).join("\n"), patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
+}
+
 export function reviewContext(t) {
     let plan = "";
     const pf = planFileOf(t);
@@ -143,7 +160,8 @@ export async function startReviewNow(key, force) {
     }
     const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out;
     const ctx = reviewContext(t);
-    const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev });
+    const diff = await reviewDiff(t.path).catch(() => null);
+    const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
     const model = REVIEW_MODEL(), who = "ревьюер" + (model ? " " + model : "");
     logEvent("review.start", { tree: key, force: !!force });
     // Ревьюер — разовый запуск рантайма: дерево только на чтение, из оболочки — только просмотр истории git.

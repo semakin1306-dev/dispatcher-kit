@@ -66,6 +66,23 @@ function hookPrepare(dir, write) {
     }
 }
 
+// Папку прогона просят сразу двое — кнопка «Подготовить машины» и старт полного прогона: два worktree add в одну папку
+// подрались бы, поэтому обе ждут одну и ту же попытку на sha.
+let dirFlight = null;
+async function ensureRunDirOnce(sha) {
+    if (dirFlight && dirFlight.sha === sha)
+        return dirFlight.p;
+    const p = ensureRunDir(sha);
+    dirFlight = { sha, p };
+    try {
+        return await p;
+    }
+    finally {
+        if (dirFlight && dirFlight.p === p)
+            dirFlight = null;
+    }
+}
+
 let prepFlight = null;
 /** Подготовить папку прогона один раз на sha (отметка переживает перезапуск); части ждут одну и ту же подготовку. */
 export function prepOnce(sha, write, { dir = RUN_DIR, cmds = runDirPrepare(), sh = shRun, hook = true } = {}) {
@@ -203,13 +220,76 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
         return job;
     }
 
+    // Подготовка с кнопки: папка прогона на нынешнем staging и её зависимости/сборка — один раз на sha. Части на этой
+    // машине потом пропускают подготовку (отметка PREP_STAMP); удалённые машины готовят свои папки сами перед частью.
+    let prep = null;
+    const prepView = () => prep && {
+        sha: prep.sha, status: prep.status, startedAt: prep.startedAt, endedAt: prep.endedAt, error: prep.error,
+        tail: prep.tail.slice(-40),
+    };
+
+    async function prepNow({ by = "кнопка" } = {}) {
+        if (!cfg || !task)
+            return { ok: false, error: NO_CFG };
+        if (cfg.runDir === false)
+            return { ok: false, error: "папка прогона выключена (fullRun.runDir=false): готовить нечего" };
+        if (active())
+            return { ok: false, error: "полный прогон уже идёт: " + active().id };
+        if (prep && prep.status === "running")
+            return { ok: false, error: "подготовка уже идёт: staging " + prep.sha.slice(0, 10) };
+        const head = await git(MAIN, ["rev-parse", "staging"]);
+        if (!head.ok)
+            return { ok: false, error: "staging не прочитан: " + String(head.err || head.out).slice(0, 160) };
+        const sha = head.out;
+        prep = { sha, status: "running", startedAt: Date.now(), endedAt: null, error: "", tail: [] };
+        const write = (s) => {
+            if (!prep)
+                return;
+            prep.tail.push(...String(s).split("\n").filter(Boolean));
+            if (prep.tail.length > 200)
+                prep.tail.splice(0, prep.tail.length - 200);
+        };
+        logEvent("fullrun.prep.start", { sha, by });
+        write("staging " + sha.slice(0, 10) + ": папка прогона на этом коммите\n");
+        (async () => {
+            const d = await ensureRunDirOnce(sha);
+            if (!d.ok)
+                throw new Error(d.why);
+            write("папка прогона готова: " + RUN_DIR + "\n");
+            await prepOnce(sha, write);
+        })().then(() => {
+            prep.status = "ok";
+            prep.endedAt = Date.now();
+            logEvent("fullrun.prep.ok", { sha, by, sec: Math.round((prep.endedAt - prep.startedAt) / 1000) });
+        }).catch((e) => {
+            prep.status = "fail";
+            prep.endedAt = Date.now();
+            prep.error = String((e && e.message) || e).slice(0, 300);
+            logEvent("fullrun.prep.fail", { sha, by, error: prep.error });
+        });
+        return { ok: true, sha, message: "подготовка папки прогона на " + sha.slice(0, 10) + " пошла" };
+    }
+
+    /** Очистить историю законченных полных прогонов (журналы частей и их логи остаются). Идущий прогон не трогаем. */
+    async function forget() {
+        if (active())
+            return { ok: false, error: "полный прогон идёт: историю не чищу" };
+        const n = st.runs.length;
+        st.runs.length = 0;
+        await persist();
+        logEvent("fullrun.history.clear", { n });
+        return { ok: true, count: n };
+    }
+
     async function start({ prepOnly = false, rerunRed = false, by = "кнопка" } = {}) {
         if (!cfg || !task)
             return { ok: false, error: NO_CFG };
         if (prepOnly)
-            return { ok: false, error: "отдельной подготовки машин нет: машина готовит свою папку прогона сама перед каждой частью" };
+            return prepNow({ by });
         if (active())
             return { ok: false, error: "полный прогон уже идёт: " + active().id };
+        if (prep && prep.status === "running")
+            return { ok: false, error: "идёт подготовка папки прогона (staging " + prep.sha.slice(0, 10) + ") — начните после неё" };
         const head = await git(MAIN, ["rev-parse", "staging"]), subj = await git(MAIN, ["log", "-1", "--format=%s", "staging"]);
         if (!head.ok)
             return { ok: false, error: "staging не прочитан: " + head.err.slice(0, 160) };
@@ -250,7 +330,7 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
         const order = orderParts(ids, prev ? lastDurations(prev, jobs) : {});
         let runDir = null;
         if (cfg.runDir !== false) {
-            const d = await ensureRunDir(head.out);
+            const d = await ensureRunDirOnce(head.out);
             if (!d.ok)
                 return { ok: false, error: d.why };
             runDir = RUN_DIR;
@@ -340,6 +420,7 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
     return {
         start,
         cancel,
+        forget,
         tick,
         fullRunOn: () => false, // части идут обычными прогонами через места машин — слоты не ждут конца полного прогона
         fullRunLeft: () => {
@@ -349,7 +430,7 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
         summary: () => summarize(last(), byId()),
         pub: () => {
             const b = base.pub ? base.pub() : {};
-            return { ...b, configured: !!(cfg && task), run: runView(last(), byId(), { label }), history: st.runs.slice(-KEEP).reverse().map((r) => summarize(r, byId())) };
+            return { ...b, configured: !!(cfg && task), run: runView(last(), byId(), { label }), history: st.runs.slice(-KEEP).reverse().map((r) => summarize(r, byId())), prep: prepView() };
         },
         log: async (f) => {
             const id = String(f || "");

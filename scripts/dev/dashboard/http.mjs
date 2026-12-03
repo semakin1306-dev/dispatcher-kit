@@ -639,18 +639,21 @@ export async function api(req, res, url) {
     }
     if (url.pathname === "/api/shard") {
         try {
-            if (b.op === "start" || b.op === "prep" || b.op === "rerun")
-                return send(res, 200, {
-                    ...(await shardApi().start({ prepOnly: b.op === "prep", rerunRed: b.op === "rerun" })),
-                    message:
-                        b.op === "prep"
-                            ? "подготовка машин начата"
-                            : b.op === "rerun"
-                              ? "перепрогон красных частей начат"
-                              : "прогон начат",
-                });
+            if (b.op === "start" || b.op === "prep" || b.op === "rerun") {
+                const r = await shardApi().start({ prepOnly: b.op === "prep", rerunRed: b.op === "rerun" });
+                const fallback = b.op === "prep" ? "подготовка машин начата" : b.op === "rerun" ? "перепрогон красных частей начат" : "прогон начат";
+                return send(res, 200, { ...r, message: r.error ? "" : r.message || fallback, error: r.error || "" });
+            }
             if (b.op === "cancel")
                 return send(res, 200, { ...(await shardApi().cancel()), message: "остановлено" });
+            if (b.op === "forget") {
+                if (typeof shardApi().forget !== "function")
+                    return send(res, 400, { error: "историю полного прогона чистить нечем: это не полный прогон" });
+                const r = await shardApi().forget();
+                if (r.ok === false)
+                    return send(res, 409, { error: r.error });
+                return send(res, 200, { ...r, message: "история полного прогона очищена: " + (r.count || 0) });
+            }
             if (b.op === "clean") {
                 const r = await shardApi().clean();
                 return send(res, 200, { message: Object.entries(r).map(([k, v]) => k + (v.ok ? ": " : " ✗: ") + v.log.replace(/\n/g, " · ")).join("  |  ") || "чистить нечего" });
@@ -659,7 +662,7 @@ export async function api(req, res, url) {
                 const r = await shardApi().check();
                 return send(res, 200, { message: Object.entries(r).map(([k, v]) => k + (v.ok ? ": " : " ✗: ") + v.log.replace(/\n/g, " · ")).join("  |  ") });
             }
-            return send(res, 400, { error: "op: start, prep, rerun, cancel, clean или check" });
+            return send(res, 400, { error: "op: start, prep, rerun, cancel, forget, clean или check" });
         }
         catch (e) {
             return send(res, 409, { error: e.message });

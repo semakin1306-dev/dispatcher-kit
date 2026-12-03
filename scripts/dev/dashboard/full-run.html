@@ -23,11 +23,12 @@ td.sum{font-size:12px;color:var(--mut);max-width:520px;white-space:pre-wrap;word
 <h1>Полный прогон по частям</h1>
 <div class="mut small">Каждая часть каталога проекта — отдельный прогон диспетчерской; места выдают машины прогонов. Окружное падение на удалённой машине повторяется один раз на этой.</div>
 <div class="card" style="margin-top:12px"><div class="row">
-  <button class="primary" id="b-start">▶ Полный прогон</button><button id="b-rerun">↻ Перепрогнать красные</button><button id="b-cancel">■ Остановить</button>
-  <span id="msg" class="mut"></span></div></div>
+  <button class="primary" id="b-start">▶ Полный прогон</button><button id="b-prep" title="Эта машина: папка прогона на коммите staging, зависимости и сборка — один раз на коммит, чтобы первая часть не тратила на это время. Удалённые машины готовят свою папку сами перед первой частью.">⚙ Подготовить машины</button><button id="b-rerun">↻ Перепрогнать красные</button><button id="b-cancel">■ Остановить</button>
+  <span id="msg" class="mut"></span></div>
+  <div id="prepst" class="small mut"></div><pre id="preplog" class="small mut" style="white-space:pre-wrap;max-height:150px;overflow:auto;margin:4px 0 0"></pre></div>
 <div class="card"><h2>Машины</h2><div class="mach" id="mach"></div></div>
 <div class="card"><h2 id="rh">Прогон</h2><div id="run" class="mut">Полного прогона ещё не было.</div></div>
-<div class="card"><h2>История</h2><div id="hist" class="mut">—</div></div>
+<div class="card"><div class="row"><h2 style="margin:0">История</h2><span style="flex:1"></span><button id="b-forget" title="Убрать из истории записи о законченных прогонах. Журналы частей и их логи остаются.">Очистить</button></div><div id="hist" class="mut">—</div></div>
 </main>
 <script>
 const TOKEN = "__TOKEN__";
@@ -44,8 +45,10 @@ async function op(o) {
   load();
 }
 $("b-start").onclick = () => { if (confirm("Запустить полный прогон всех частей на текущем коммите staging?")) op("start"); };
+$("b-prep").onclick = () => { if (confirm("Подготовить машины: папка прогона на текущем коммите staging, зависимости и сборка — один раз на коммит. Тесты не запускаются.")) op("prep"); };
 $("b-rerun").onclick = () => op("rerun");
 $("b-cancel").onclick = () => { if (confirm("Остановить полный прогон? Идущие части будут сняты.")) op("cancel"); };
+$("b-forget").onclick = () => { if (confirm("Очистить историю полного прогона? Записи о прошлых прогонах исчезнут, журналы и логи частей останутся.")) op("forget"); };
 function machines(ms) {
   return (ms || []).map((m) => {
     const ld = m.ld || {}, mem = ld.memTotalGB ? Math.round(100 * (ld.memUsedGB || 0) / ld.memTotalGB) : null;
@@ -69,14 +72,27 @@ function run(r) {
 function hist(h) {
   return (h || []).map((r) => r && `<div class="small">${new Date(r.startedAt).toLocaleString("ru-RU")} · <code>${esc(String(r.sha).slice(0, 10))}</code> · ${r.status === "running" ? "идёт" : r.status === "cancelled" ? "остановлен" : r.fail || r.notrun ? "✗ " + r.fail + (r.notrun ? ", не прогнано " + r.notrun : "") : "✓ зелёный"} · частей ${r.total}${r.rerunOf ? " · перепрогон" : ""}</div>`).join("") || "—";
 }
+function prepLine(p) {
+  const el = $("prepst"), log = $("preplog"), sha = p ? String(p.sha || "").slice(0, 10) : "";
+  if (!p) { el.className = "small mut"; el.textContent = ""; el.title = ""; log.textContent = ""; return; }
+  const last = (p.tail || []).slice(-1)[0] || "";
+  el.className = "small " + (p.status === "running" ? "running" : p.status === "ok" ? "ok" : "fail");
+  el.textContent = "подготовка машин: " + (p.status === "running" ? "идёт на " + sha + (last ? " · " + last : "") : p.status === "ok" ? "готова на " + sha : "упала на " + sha + (p.error ? " · " + p.error : ""));
+  el.title = (p.tail || []).join("\n");
+  log.textContent = (p.tail || []).slice(-40).join("\n");
+  return p.status === "running";
+}
 async function load() {
   try {
     const r = await fetch("/api/shard?t=" + Date.now(), { cache: "no-store" }); const d = await r.json();
     $("mach").innerHTML = machines(d.machines);
     $("run").innerHTML = d.configured === false ? `<span class="fail">Полный прогон не настроен: в dispatcher.project.json нет fullRun.</span>` : run(d.run);
     $("hist").innerHTML = hist(d.history);
+    const prepBusy = prepLine(d.prep);
     const running = d.run && d.run.status === "running";
-    $("b-start").disabled = running || d.configured === false; $("b-cancel").disabled = !running; $("b-rerun").disabled = running || !(d.run && (d.run.fail || d.run.notrun));
+    $("b-start").disabled = running || prepBusy || d.configured === false; $("b-cancel").disabled = !running; $("b-prep").disabled = running || prepBusy || d.configured === false;
+    $("b-rerun").disabled = running || prepBusy || !(d.run && (d.run.fail || d.run.notrun)); $("b-forget").disabled = running || !(d.history || []).length;
+    $("b-start").title = prepBusy && !running ? "идёт подготовка папки прогона — начнётся после неё" : "";
   } catch (e) { $("msg").textContent = "нет связи с диспетчерской: " + e.message; }
 }
 load(); setInterval(load, 3000);

@@ -21,7 +21,7 @@ g("add", "."); g("commit", "-qm", "one");
 const sha1 = g("rev-parse", "HEAD");
 fs.writeFileSync(path.join(main, "a.txt"), "2");
 g("commit", "-qam", "two");
-const { ensureRunDir, prepOnce } = await import("./full-run.mjs");
+const { ensureRunDir, prepOnce, createFullRun } = await import("./full-run.mjs");
 
 test("папка прогона — на sha прогона, хотя основная папка ушла вперёд; повтор — checkout на новый sha и уборка следов", async () => {
     assert.deepEqual(await ensureRunDir(sha1, { dir: runDir, main }), { ok: true });
@@ -55,4 +55,22 @@ test("полный прогон: большие части по шаблону �
     assert.ok(!Object.values(p.inputs).some((x) => x.includes("a.spec.ts") && x.includes("b.spec.ts")), "долгие a и b — в разных корзинах");
     assert.match(p.inputs["balanced-1"], /^balanced-1::__tests__\/a\.spec\.ts(,|$)/);
     assert.equal(await balancePlan(["go-sdk", "be-int-legacy-1"], bal, async (id) => files[id], times), null, "одна часть по шаблону — делить нечего");
+});
+
+test("история полного прогона чистится кнопкой; идущий прогон не трогается", async () => {
+    const file = path.join(dir, "full-run.json");
+    const write = (runs) => fs.writeFileSync(file, JSON.stringify({ runs }));
+    const run = (id, status) => ({ id, status, startedAt: 1, sha: "abcdef1234567", parts: {}, order: [] });
+    write([run("fr1", "done"), run("fr2", "cancelled")]);
+    const fr = createFullRun({}, { cfg: null, file, tickMs: 0 });
+    assert.match((await fr.start({ prepOnly: true })).error, /не настроен/, "без fullRun готовить нечего");
+    assert.deepEqual(await fr.forget(), { ok: true, count: 2 });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).runs, []);
+    write([run("fr3", "running")]);
+    const fr2 = createFullRun({}, { cfg: null, file, tickMs: 0 });
+    const r = await fr2.forget();
+    assert.equal(r.ok, false);
+    assert.match(r.error, /идёт/);
+    assert.match((await fr2.start({ prepOnly: true })).error, /не настроен/, "без настроенного fullRun подготовка не запускается");
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).runs.length, 1, "идущий прогон остаётся в истории");
 });

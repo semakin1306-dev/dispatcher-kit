@@ -53,7 +53,7 @@ function machines(ms) {
   return (ms || []).map((m) => {
     const ld = m.ld || {}, mem = ld.memTotalGB ? Math.round(100 * (ld.memUsedGB || 0) / ld.memTotalGB) : null;
     return `<div class="m"><div class="row"><b>${esc(m.label)}</b><span class="chip ${m.online ? "ok" : "fail"}">${m.online ? "на связи" : "не на связи"}</span></div>
-      <div class="small mut">мест ${m.workers} · дорожки ${esc((m.lanes || ["любые"]).join(", "))} · занято ${m.reserved || 0}</div>
+      <div class="small mut">мест ${m.workers}${m.laneMax ? " (" + Object.entries(m.laneMax).map(([k, v]) => esc(k) + " ≤ " + Number(v)).join(", ") + ")" : ""} · дорожки ${esc((m.lanes || ["любые"]).join(", "))} · занято ${m.reserved || 0}</div>
       ${m.online && ld.cpu != null ? `<div class="small">ЦП ${Math.round(ld.cpu)}%</div><div class="bar"><i style="width:${Math.min(100, Math.round(ld.cpu))}%"></i></div>` : ""}
       ${mem != null ? `<div class="small">память ${(ld.memUsedGB || 0).toFixed(1)} из ${ld.memTotalGB.toFixed(0)} ГБ · ${mem}%</div><div class="bar"><i style="width:${mem}%"></i></div>` : ""}</div>`;
   }).join("");

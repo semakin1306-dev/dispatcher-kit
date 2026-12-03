@@ -452,6 +452,7 @@ export function createMachinesApi({ machines = PROJECT.machines, project = PROJE
                 online: mk === "local" || online(mk),
                 workers: profiles[mk].places.length,
                 lanes: profiles[mk].lanes,
+                laneMax: profiles[mk].laneMax || null,
                 reserved: [...res.values()].filter((x) => x.mk === mk).length,
                 ld: mk === "local" ? localLoad() : ld[mk] || null,
                 health: mk === "local" ? null : tracker.snapshot()[mk] || null,

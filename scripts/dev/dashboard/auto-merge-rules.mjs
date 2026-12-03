@@ -93,6 +93,23 @@ export function askDoneAct({ d, t, busy = false, asked = "" } = {}) {
     return { act: "ask", why: "станции зелёные, «ГОТОВО» нет — спрашиваю агента" };
 }
 
+/** Сколько ждём ответа на просьбу о «ГОТОВО», прежде чем отдать решение человеку (не молчаливая пауза на 16 мин). */
+export const ASK_DONE_WAIT_MS = 8 * 60e3;
+
+/**
+ * Пора звать человека: агента уже спросили на этом коде, он не ответил ни «ГОТОВО», ни «ЖДУ», станции по-прежнему
+ * зелёные и единственное, чего не хватает, — доклад. Правило чистое — отдельно от побочных эффектов.
+ */
+export function silentDoneDue({ asked, fp, why, busy = false, now = Date.now(), waitMs = ASK_DONE_WAIT_MS } = {}) {
+    if (!asked || !fp || asked.fp !== fp || !asked.at)
+        return false;
+    if (busy)
+        return false;
+    if (why !== NOT_DONE_WHY)
+        return false;
+    return now - asked.at >= waitMs;
+}
+
 export function askDoneText(t) {
     const w = (t && (t.wagon || t.wave)) || "волна", key = (t && t.key) || "";
     return "[Диспетчерская] Станции " + (t && t.train ? "вагона " : "") + w + " зелёные на нынешнем коде (сборка, гарды, тесты, ревью, регресс), " +

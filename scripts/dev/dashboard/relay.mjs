@@ -83,7 +83,7 @@ import { SUITE_FAM, curSnapOf, failingSpecs, inheritedRed, jobCovers, knownRed, 
 import { dropSnap, kick, rebuild, rebuildFresh, snapNow } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
 import { digestSession } from "./digest-ledger.mjs";
-import { DECISION_HELP, FACTS_RULES_FULL, FACTS_RULES_SHORT, VERDICT_WORDS, reportMessage, resultsMessage, slotStateLine } from "./prompt.mjs";
+import { DECISION_HELP, FACTS_RULES_FULL, FACTS_RULES_SHORT, RESULTS_BAD_MAX, VERDICT_WORDS, reportMessage, resultsMessage, slotStateLine } from "./prompt.mjs";
 import { STAGES_FILE, SUMMARY_FILE, afterSlotTurn, markReviewAccepted, planExists, planFileOf, planIsStubOf, setSummary } from "./stations.mjs";
 import { TASKS, matchAny } from "./tasks.mjs";
 import { enabled } from "./modules.mjs";
@@ -1856,6 +1856,10 @@ export function resultsText(ids, { to = "", record = true } = {}) {
     for (const j of js)
         if (j.na)
             bad.push(naAdvice(j.label, j.input || "", { line: j.na, list: j.naList || [] }));
+    // Блок причины — в пределах потолка: агент всё равно пойдёт в полный лог по ссылке, а контекст не забьётся.
+    for (let i = 0; i < bad.length; i++)
+        if (bad[i].length > RESULTS_BAD_MAX)
+            bad[i] = bad[i].slice(0, RESULTS_BAD_MAX) + "\n… (сокращено; полный лог — `node ~/scripts/dev/dash-log.mjs jNNNN`)";
     const msg = resultsMessage({
       lines,
       bad,

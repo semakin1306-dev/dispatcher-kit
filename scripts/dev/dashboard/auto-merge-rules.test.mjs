@@ -1,6 +1,20 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { NOT_DONE_WHY, askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, wagonDone, wagonUnfinished, mergePin } from "./auto-merge-rules.mjs";
+import {
+    ASK_DONE_WAIT_MS,
+    NOT_DONE_WHY,
+    askDoneAct,
+    askDoneText,
+    autoMergeAct,
+    autoSyncAct,
+    conflictTellAct,
+    conflictTellText,
+    holdReason,
+    mergePin,
+    silentDoneDue,
+    wagonDone,
+    wagonUnfinished,
+} from "./auto-merge-rules.mjs";
 
 const st = (over = {}) => ["build", "tests", "guards", "review", "regress", "staging"].map((id) => ({ id, label: id, done: id === "staging" ? false : over[id] !== false }));
 const ready = (o = {}) => ({ kind: "slot", exists: true, ahead: 3, behind: 0, dirtyTracked: 0, conflict: [], stages: st(), deps: [], verdict: {}, ...o });
@@ -150,4 +164,14 @@ describe("конфликт со staging при выключенном автоп
         assert.equal(conflictTellAct({ t: c(), told: true }).act, "");
         assert.equal(conflictTellAct({ t: c({ verdict: { merged: true } }) }).act, "");
     });
+});
+
+test("тишина после просьбы о «ГОТОВО»: через 8 минут зовём человека, раньше — ждём", () => {
+    const asked = { fp: "f1", at: 1000 }, now = 1000 + ASK_DONE_WAIT_MS;
+    assert.equal(silentDoneDue({ asked, fp: "f1", why: NOT_DONE_WHY, now }), true);
+    assert.equal(silentDoneDue({ asked, fp: "f1", why: NOT_DONE_WHY, now: now - 1 }), false, "рано");
+    assert.equal(silentDoneDue({ asked: { fp: "f0", at: 1000 }, fp: "f1", why: NOT_DONE_WHY, now }), false, "код сменился — спросим заново");
+    assert.equal(silentDoneDue({ asked, fp: "f1", why: "другая причина", now }), false, "дело не в докладе");
+    assert.equal(silentDoneDue({ asked, fp: "f1", why: NOT_DONE_WHY, busy: true, now }), false, "агент занят");
+    assert.equal(silentDoneDue({}), false);
 });

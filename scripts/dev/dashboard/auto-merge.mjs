@@ -1,6 +1,7 @@
 // auto-merge.mjs — исполнитель автовлива ветки в staging и автоподтягивания staging при конфликте. Работает только при
 // включённом settings.autoMerge; проверки перед вливом — те же, что у кнопки «Влить».
 import { DRY, logEvent, settings } from "./config.mjs";
+import { addCard, ibId, saveInbox } from "./inbox.mjs";
 import { jobList } from "./jobs.mjs";
 import { agents, push, sendWhenFree } from "./agents.mjs";
 import { snapNow, rebuildOne } from "./snapshot.mjs";
@@ -8,7 +9,7 @@ import { epicSlots, openEpics, treeByKey } from "./trees.mjs";
 import { drainState, syncReport, syncSlot } from "./epics.mjs";
 import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { late } from "./late.mjs";
-import { askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, mergePin } from "./auto-merge-rules.mjs";
+import { askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, mergePin, silentDoneDue } from "./auto-merge-rules.mjs";
 import { git } from "./git.mjs";
 import { TASKS } from "./tasks.mjs";
 import { MAIN } from "../slots.mjs";
@@ -114,16 +115,45 @@ export async function autoMergeReady(why = "проверка простоя") {
     }
 }
 
-const askedDone = new Map();
+/** ключ → { fp, at } — когда и на каком коде спрашивали агента про «ГОТОВО»; escalated — на каком коде уже позвали человека. */
+const askedDone = new Map(), askedEscalated = new Map();
 
 function askDone(t) {
     const d = autoMergeAct({ drain: !!drainState(), t, final: waveFinalOf(t) });
-    const a = askDoneAct({ d, t, busy: busyOf(t.key), asked: askedDone.get(t.key) || "" });
-    if (a.act !== "ask")
+    const asked = askedDone.get(t.key) || {};
+    const a = askDoneAct({ d, t, busy: busyOf(t.key), asked: asked.fp === t.fp ? t.fp : "" });
+    if (a.act === "ask") {
+        askedDone.set(t.key, { fp: t.fp, at: Date.now() });
+        logEvent("merge.auto.ask-done", { tree: t.key, fp: t.fp, wave: t.wagon || "", why: a.why });
+        sendWhenFree(t.key, askDoneText({ ...t, key: t.key }));
         return;
-    askedDone.set(t.key, t.fp);
-    logEvent("merge.auto.ask-done", { tree: t.key, fp: t.fp, wave: t.wagon || "", why: a.why });
-    sendWhenFree(t.key, askDoneText({ ...t, key: t.key }));
+    }
+    // Спросили — и тишина: агент не ответил ни «ГОТОВО», ни «ЖДУ», а станции зелёные и не хватает только доклада.
+    // Решение (влить без доклада или ждать агента) уходит человеку карточкой, а не висит молчаливой паузой
+    // (02.12.2026: 16 и 11 минут тишины).
+    if (!silentDoneDue({ asked, fp: t.fp, why: d.why, busy: busyOf(t.key) }) || askedEscalated.get(t.key) === t.fp)
+        return;
+    askedEscalated.set(t.key, t.fp);
+    const wave = t.wagon || t.wave || "", mins = Math.round((Date.now() - asked.at) / 60000);
+    logEvent("merge.auto.silent", { tree: t.key, fp: t.fp, wave, min: mins });
+    addCard({
+        id: ibId(),
+        kind: "ownerq",
+        tree: t.key,
+        text:
+            "Станции " + (t.train ? "вагона " : "волны ") + wave + " (" + (t.tag || t.key) + ") зелёные на нынешнем коде, но доклада «ГОТОВО» нет: " +
+            "спросили агента " + mins + " мин назад — он молчит. Влить без доклада (окно «Влить…» → «Влить всё равно») или ждать агента?",
+        at: Date.now(),
+        sid: null,
+    });
+    saveInbox();
+    const ag = agents.get(t.key)
+    if (ag)
+        push(ag, {
+            id: "doneask-" + Date.now(),
+            t: "status",
+            text: "Позвал владельца: доклада «ГОТОВО» нет " + mins + " мин, станции зелёные.",
+        })
 }
 
 // Задачи станций — все задачи проекта и сборка ветки.

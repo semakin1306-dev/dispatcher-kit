@@ -37,8 +37,15 @@ export const DECISION_HELP = prompt("decision-help")
 export const RESULTS_MARK = "──────── ИТОГИ ────────"
 
 /** lines — строки «- задача: ИТОГ, N с»; bad — блоки причин (выжимки); hint — следующая станция (если всё зелёное). */
+/** Сколько знаков кладём в отчёт и в один блок причины: за день таких отчётов 94, и каждый перечитывается в контексте. */
+export const RESULTS_MAX = 8000;
+export const RESULTS_BAD_MAX = 2000;
+
 export function resultsMessage({ lines = [], bad = [], hint = "", auto = false }) {
-  return [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), RESULTS_RULES, DECISION_HELP, RESULTS_MARK, lines.join("\n"), ...bad, hint].filter(Boolean).join("\n\n")
+  const msg = [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), RESULTS_RULES, DECISION_HELP, RESULTS_MARK, lines.join("\n"), ...bad, hint].filter(Boolean).join("\n\n")
+  if (msg.length <= RESULTS_MAX)
+    return msg
+  return msg.slice(0, RESULTS_MAX) + "\n\n… (отчёт сокращён: полный лог — `node ~/scripts/dev/dash-log.mjs jNNNN`)"
 }
 
 export const REPORT_RULES = prompt("report-rules")

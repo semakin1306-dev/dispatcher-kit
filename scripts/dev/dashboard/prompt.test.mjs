@@ -9,6 +9,7 @@ import {
     FACTS_RULES_SHORT,
     REPORT_RULES,
     RESULTS_MARK,
+    RESULTS_MAX,
     REVIEW_RULES,
     TOOLS_EXTRA,
     commonPrefix,
@@ -22,6 +23,10 @@ import {
 
 describe("префикс не плавает", () => {
   test("итоги прогонов: два сбора при разных итогах — одно и то же начало до метки «ИТОГИ» включительно", () => {
+    // Отчёт не разрастается: за день их 94, и каждый перечитывается в контексте агента.
+    const big = resultsMessage({ lines: ["- x"], bad: ["я".repeat(20000)], hint: "" })
+    assert.ok(big.length <= RESULTS_MAX + 200, "отчёт обрезан до потолка: " + big.length)
+    assert.match(big, /отчёт сокращён/)
     const a = resultsMessage({ lines: ["- API: тесты — wv-0986: УПАЛ, 289 с"], bad: ["── API: причина ──\nИтог: Tests: 8 failed"] })
     const b = resultsMessage({ lines: ["- Сборка: ЗЕЛЁНЫЙ, 61 с", "- Витрина: тесты — wv-0984: ЗЕЛЁНЫЙ, 62 с"], bad: [], hint: "Следующая станция: ревью" })
     const head = a.slice(0, a.indexOf(RESULTS_MARK) + RESULTS_MARK.length)

@@ -19,4 +19,5 @@
 | [Телеграм-бот](telegram.md) | `modules.tg`, `scripts/dev/tg-setup.mjs` |
 | [Codex вместо Claude Code](codex.md) | `agent.runtime`, `agent.network`, `agent.bin` |
 | [DeepSeek Harness (ACP)](acp.md) | `agent.runtime: "acp"`, `agent.bin`, `agent.models` |
+| [opencode: бесплатные модели](opencode.md) | `agent.runtime: "opencode"`, `agent.bin`, `agent.models` |
 | [Linux: страница как служба systemd](linux-systemd.md) | `DASH_PORT`, `DASH_SERVICE_RESTART` |

@@ -344,6 +344,11 @@ function oqForm(ib) {
 
 function inboxCards(part = "all") {
     const when = agoText;
+    // Возраст ожидания ответа (BL-0079): «14 ч», «2 сут» — вместо россыпи одинаковых карточек.
+    const waited = (at) => {
+        const m = Math.floor(Math.max(0, Date.now() - Number(at || 0)) / 60000);
+        return m < 60 ? m + " мин" : m < 1440 ? Math.floor(m / 60) + " ч" : Math.floor(m / 1440) + " сут";
+    };
     const list = (S.inbox || []).filter((ib) => part === "all" || (part === "ownerq") === (ib.kind === "ownerq"));
     if (part === "ownerq")
         list.sort((x, y) => (y.at || 0) - (x.at || 0));
@@ -363,7 +368,7 @@ function inboxCards(part = "all") {
             return `<div class="tk go"><div class="tkh">${cr}<b>${who}</b><span class="chip ok">слот готов</span><span class="sp"></span>${x}</div><div class="tkt">Папка поднята, план волны есть, агент ещё не запускался <span class="mute">· ${when(ib.at)}</span></div><div class="chips"><button class="sm primary ${busy ? "busy" : ""}" data-act="inbox-send" data-id="${ib.id}">${busy ? SPIN : "▶"} Запустить слот</button><button class="sm" data-act="chat" data-tree="${esc(ib.tree)}" data-open="1">чат</button></div></div>`;
         }
         if (ib.kind === "ownerq") {
-            return `<div class="tk wait"><div class="tkh">${cr}<b>${who}</b><span class="chip queued">❓ вопрос владельцу</span><span class="sp"></span>${x}</div><div class="tkt">${ib.tree === "orchestrator" ? "Оркестратор ждёт вашего решения" : "Слот ждёт вашего решения: ответьте здесь, агент продолжит"} <span class="mute">· ${when(ib.at)}</span></div>${(() => {
+            return `<div class="tk wait"><div class="tkh">${cr}<b>${who}</b><span class="chip queued">❓ вопрос владельцу</span><span class="sp"></span>${x}</div><div class="tkt">${ib.tree === "orchestrator" ? "Оркестратор ждёт вашего решения" : "Слот ждёт вашего решения: ответьте здесь, агент продолжит"} <span class="mute">· ждёт ${waited(ib.at)}</span>${(ib.asked || []).filter((t) => t !== ib.tree).length ? ` <span class="mute">· спрошено также ${esc((ib.asked || []).filter((t) => t !== ib.tree).join(", "))}</span>` : ""}</div>${(() => {
                 const q = String(ib.full || ib.preview || "").trim(), first = (q.split(/\r?\n/).find((l) => l.trim()) || "").trim();
                 return q ? `<details class="oq-q" style="margin:4px 0"><summary style="cursor:pointer;font-size:12.5px;color:var(--text)">▾ ${esc(first.length > 110 ? first.slice(0, 109) + "…" : first)}</summary><div class="sub" style="white-space:pre-wrap;font-size:12.5px;color:var(--text);margin-top:4px">${esc(q)}</div></details>` : `<div class="sub mute">текст вопроса не пришёл — откройте чат</div>`;
             })()}${oqForm(ib)}<div class="chips" style="margin-top:4px"><button class="sm" data-act="focuschat" data-tree="${esc(ib.tree)}">Открыть чат</button></div></div>`;

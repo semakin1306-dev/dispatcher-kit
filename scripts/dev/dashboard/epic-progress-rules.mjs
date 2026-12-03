@@ -338,9 +338,12 @@ export function epicCounters({ epic, events, runs, from, to }) {
         },
         review: {
             runs: rev.length,
-            questions: rev.filter(
-                (r) => r.status === "fail" || (r.review && r.review.verdict && r.review.verdict !== "ЗА"),
-            ).length,
+            // Вердикт и падение рантайма — разные вещи: «ВОПРОСЫ» это работа ревьюера, а не брак процесса.
+            questions: rev.filter((r) => r.review && r.review.verdict && r.review.verdict !== "ЗА").length,
+            za: rev.filter((r) => r.review && r.review.verdict === "ЗА").length,
+            protiv: rev.filter((r) => r.review && r.review.verdict === "ПРОТИВ").length,
+            infra: rev.filter((r) => !r.review && r.status === "fail").length,
+            infraMin: sum(rev.filter((r) => !r.review && r.status === "fail")),
         },
         // прогоны гардов (задачи станции «Гарды» конфига); имя поля прежнее — его читают страница и ретро
         security: { runs: sec.length, min: sum(sec) },

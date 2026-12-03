@@ -13,6 +13,7 @@ export const AGENT_BINS = {
   claude: { name: "claude", script: ["node_modules", "@anthropic-ai", "claude-code", "cli.js"] },
   codex: { name: "codex", script: ["node_modules", "@openai", "codex", "bin", "codex.js"] },
   acp: { name: "dsh", script: ["node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"] },
+  opencode: { name: "opencode", script: ["node_modules", "opencode-ai", "bin", "opencode"] },
 }
 
 /**
@@ -37,4 +38,18 @@ export function findAgentBin(rt, { bin = "", env = process.env, platform = proce
   if (exe) return { cmd: exe, pre: [] }
   const cmd = whichBin(name + ".cmd", env, platform)
   return cmd ? viaCmd(cmd) : null
+}
+
+/** Бинарники других рантаймов: `bin` в конфиге один на проект, а харнесы теперь разные по ролям, поэтому чужое
+ *  каноническое имя адаптер игнорирует и ищет своё в PATH. Варианты вроде `claude-beta` — законное своё имя. */
+const FOREIGN_BIN = {
+  acp: ["claude", "codex", "opencode"],
+  claude: ["dsh", "codex", "opencode"],
+  codex: ["dsh", "claude", "opencode"],
+  opencode: ["dsh", "claude", "codex"],
+}
+export function ownBinName(bin, rt) {
+  const base = String(bin || "").split(/[\\/]/).pop().replace(/\.(cmd|bat|exe|js)$/i, "").toLowerCase()
+  if (!base) return ""
+  return (FOREIGN_BIN[rt] || []).includes(base) ? "" : bin
 }

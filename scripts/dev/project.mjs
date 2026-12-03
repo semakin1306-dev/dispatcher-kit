@@ -21,7 +21,7 @@ import { canonPath, insidePath, samePath } from "./paths.mjs"
 /** Дом диспетчерской — её собственный репозиторий. */
 export const HOME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 export const SCHEMA = 1
-export const RUNTIMES = ["claude", "codex", "acp"]
+export const RUNTIMES = ["claude", "codex", "acp", "opencode"]
 /** Заготовки разбора вывода задачи. `exit-code` — только код возврата, без имён спек. */
 export const PARSERS = ["exit-code", "jest", "vitest", "go-test", "pytest"]
 /** Функции, которые проект может дать кодом в dispatcher.project.mjs. Список закрытый. */
@@ -405,10 +405,22 @@ function validateAgent(agent, p, E, W) {
   // Профили DSH для ACP: постоянный процесс и разовый запуск (ревью/ретро) — имена профилей в ~/.dsh/profiles.
   optStr(agent, p, "acpProfile"); optStr(agent, p, "acpOnceProfile")
   if (agent.models !== undefined) {
-    if (!isObj(agent.models)) E(p + ".models", "ожидается объект { orch, slot, review }")
+    if (!isObj(agent.models)) E(p + ".models", "ожидается объект { orch, slot, review, reviewB, visual }")
     else for (const [k, v] of Object.entries(agent.models)) {
-      if (!["orch", "slot", "review"].includes(k)) W(p + ".models." + k, "неизвестная роль — не используется")
+      if (!["orch", "slot", "review", "reviewB", "visual"].includes(k)) W(p + ".models." + k, "неизвестная роль — не используется")
       else if (typeof v !== "string") E(p + ".models." + k, "имя модели — строка (пустая = умолчание рантайма)")
+    }
+  }
+  // Харнес по ролям: роль может идти своим рантаймом (например, слоты — opencode, оркестратор — ACP).
+  if (agent.runtimes !== undefined) {
+    if (agent.fallbacks !== undefined && !isObj(agent.fallbacks)) E(p + ".fallbacks", "ожидается объект { orch, slot, review, reviewB, visual }")
+    if (isObj(agent.fallbacks))
+      for (const k of Object.keys(agent.fallbacks))
+        if (!["orch", "slot", "review", "reviewB", "visual"].includes(k)) W(p + ".fallbacks." + k, "неизвестная роль — не используется")
+    if (!isObj(agent.runtimes)) E(p + ".runtimes", "ожидается объект { orch, slot, review, reviewB, visual }")
+    else for (const [k, v] of Object.entries(agent.runtimes)) {
+      if (!["orch", "slot", "review", "reviewB", "visual"].includes(k)) W(p + ".runtimes." + k, "неизвестная роль — не используется")
+      else if (!RUNTIMES.includes(v)) E(p + ".runtimes." + k, "рантайм роли — один из: " + RUNTIMES.join(", "))
     }
   }
 }
@@ -491,9 +503,12 @@ export const STAND_EXEC_DENY = ["nginx", "systemctl", "certbot", "\\breboot\\b",
 export const DEFAULT_SPEC_PATTERN = "\\.(spec|test)\\.[cm]?[jt]sx?$|_test\\.go$|(^|/)test_[^/]*\\.py$|_test\\.py$"
 
 const DEFAULT_MODELS = {
-  claude: { orch: "claude-opus-5-5", slot: "claude-sonnet-5-5", review: "claude-sonnet-5-5" },
-  codex: { orch: "", slot: "", review: "" }, // пусто — рантайм берёт свою модель по умолчанию
-  acp: { orch: "", slot: "", review: "" }, // маршрут ACP (["polza","…"]) задаётся в agent.models
+  claude: { orch: "claude-opus-5-5", slot: "claude-sonnet-5-5", review: "claude-sonnet-5-5", reviewB: "", visual: "" },
+  codex: { orch: "", slot: "", review: "", reviewB: "", visual: "" }, // пусто — рантайм берёт свою модель по умолчанию
+  acp: { orch: "", slot: "", review: "", reviewB: "", visual: "" }, // маршрут ACP (["polza","…"]) задаётся в agent.models
+  // opencode: по умолчанию — его собственные бесплатные модели (шлюз отдаёт их только самому opencode,
+  // поэтому рантайм и существует). Готовые модели — MODELS.opencode в dashboard/agent-settings.mjs.
+  opencode: { orch: "opencode/deepseek-v4.1-flash-free", slot: "opencode/deepseek-v4.1-flash-free", review: "opencode/deepseek-v4.1-flash-free", reviewB: "", visual: "" },
 }
 
 /**
@@ -555,7 +570,11 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       runtime, bin: agentBinPath(raw.agent && raw.agent.bin, baseDir), proxy: (raw.agent && raw.agent.proxy) || "", network: !!(raw.agent && raw.agent.network),
       // Имена профилей DSH (только у рантайма acp; пусто — умолчание адаптера: `acp` и `headless`).
       acpProfile: (raw.agent && raw.agent.acpProfile) || "", acpOnceProfile: (raw.agent && raw.agent.acpOnceProfile) || "",
+      // Харнес каждой роли (пусто/нет — общий `runtime`); модели ролей — по их рантайму.
+      runtimes: { orch: runtime, slot: runtime, review: runtime, ...((raw.agent && raw.agent.runtimes) || {}) },
       models: { ...DEFAULT_MODELS[runtime], ...((raw.agent && raw.agent.models) || {}) },
+      // Резерв каждой роли для балансировщика: основная модель обычно бесплатная, резервная — платная.
+      fallbacks: { ...((raw.agent && raw.agent.fallbacks) || {}) },
     },
     areas, tasks,
     deny: { commands: merge("commands"), edit: merge("edit").map(fwd), read: merge("read").map(fwd), ask: merge("ask") },

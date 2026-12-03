@@ -100,7 +100,7 @@ import {
     testReqsPublic,
 } from "./relay.mjs";
 import { recentNotes, startReview } from "./review.mjs";
-import { catalog as agentSettingsCatalog, save as saveAgentSettings } from "./agent-settings.mjs";
+import { catalog as agentSettingsCatalog, save as saveAgentSettings, setEpicAgent as setAgentEpicAgent, setSlotModel as setAgentSlotModel } from "./agent-settings.mjs";
 import { annotGet, annotPost, ownerAnswer } from "./annot.mjs";
 import { backlogHttp, retroTriageBrief } from "./backlog.mjs";
 import { enqueue, enqueueChecked, killTree, procs, publicJob, pumpAll, queues, save } from "./runner.mjs";
@@ -1325,6 +1325,24 @@ export async function api(req, res, url) {
         // Запись в конфиг проекта: рантайм, бинарник и модели; прокси не трогается. Неверный патч — 400 с текстом.
         try {
             return send(res, 200, saveAgentSettings(b));
+        }
+        catch (e) {
+            return send(res, 400, { error: e.message });
+        }
+    }
+    if (url.pathname === "/api/epic-agent") {
+        // настройки агента конкретного эпика: свои харнесы и модели ролей поверх конфига проекта
+        try {
+            return send(res, 200, setAgentEpicAgent(b.epic, b));
+        }
+        catch (e) {
+            return send(res, 400, { error: e.message });
+        }
+    }
+    if (url.pathname === "/api/slot-model") {
+        // модель конкретного слота: сравнить модели на тестовых слотах, не меняя модель роли
+        try {
+            return send(res, 200, setAgentSlotModel(b.slot, b.model, b.runtime));
         }
         catch (e) {
             return send(res, 400, { error: e.message });

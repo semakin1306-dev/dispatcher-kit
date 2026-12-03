@@ -660,3 +660,16 @@ export function standExecArgs(cmd, exec) {
     const body = "cd " + shq(exec.dir) + " && " + (exec.env ? exec.env.trim() + " " : "") + String(cmd).trim();
     return ["ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", exec.ssh, "bash -lc " + shq(body)]];
 }
+
+
+/** Потолок «спросить чек-лист»: три прогона на одном отпечатке кода — четвёртый не ставим (BL-0056). */
+export function askCapReached(jobs, { tree, fp, limit = 3 } = {}) {
+    const n = (jobs || []).filter((j) => j.task === "accept-ask" && j.tree === tree && (!fp || j.fpStart === fp) && ["ok", "fail"].includes(j.status)).length;
+    return { reached: n >= limit, n, limit };
+}
+
+/** Автоприёмка: три красных подряд — стоп и причина слоту (BL-0096). */
+export function acceptStreak({ consecutiveRed = 0, limit = 3, lastReason = "" } = {}) {
+    if (consecutiveRed >= limit) return { stop: true, why: "приёмка остановлена после " + limit + " красных: " + (lastReason || "нет причины в отчёте") };
+    return { stop: false, why: "" };
+}

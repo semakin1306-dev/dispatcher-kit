@@ -99,3 +99,78 @@ test("дифф ревьюеру сужается до вагона: чужие �
     assert.doesNotMatch(w2.patch, /w1\.txt/, "чужой вагон в патч не попадает");
     fs.rmSync(repo, { recursive: true, force: true });
 });
+
+test("кворум: оба ревьюера ЗА — станция зелёная, голоса сохранены", () => {
+    writeLog("j9101", [
+        "── ревьюер A · opencode/seaglass-alpha-free ──",
+        "ВЕРДИКТ: ЗА",
+        "- чисто",
+        "── ревьюер B · opencode/tidepool-alpha-free ──",
+        "ВЕРДИКТ: ЗА",
+        "- тоже чисто",
+        "── ok (код 0) за 60 с ──",
+    ]);
+    const job = { id: "j9101", tree: "t", summary: "" };
+    R.parseReview(job);
+    assert.equal(job.review.verdict, "ЗА");
+    assert.equal(job.status, "ok");
+    assert.deepEqual(job.review.votes.map((v) => v.name + "=" + v.verdict), ["A=ЗА", "B=ЗА"]);
+});
+
+test("кворум: расхождение ЗА и ПРОТИВ — итог ВОПРОСЫ, в замечаниях оба ответа", () => {
+    writeLog("j9102", [
+        "── ревьюер A · opencode/seaglass-alpha-free ──",
+        "ВЕРДИКТ: ЗА",
+        "- чисто",
+        "── ревьюер B · opencode/tidepool-alpha-free ──",
+        "ВЕРДИКТ: ПРОТИВ",
+        "- apps/support/src/x.ts:3 — дефект",
+        "── fail (код 0) за 90 с ──",
+    ]);
+    const job = { id: "j9102", tree: "t", summary: "" };
+    R.parseReview(job);
+    assert.equal(job.review.verdict, "ВОПРОСЫ", "расхождение уходит автору вопросами");
+    assert.equal(job.status, "fail");
+    assert.match(job.review.text, /ревьюер A.*ЗА/);
+    assert.match(job.review.text, /ревьюер B.*ПРОТИВ/);
+    assert.match(job.review.text, /дефект/);
+});
+
+test("кворум: ревьюер без вердикта воздерживается — итог по живому голосу, воздержание видно", () => {
+    writeLog("j9103", [
+        "── ревьюер A · model-a ──",
+        "ВЕРДИКТ: ЗА",
+        "- чисто",
+        "── ревьюер B · model-b ──",
+        "не смог прочитать дифф",
+        "── fail (код 0) за 30 с ──",
+    ]);
+    const job = { id: "j9103", tree: "t", summary: "" };
+    R.parseReview(job);
+    assert.equal(job.review.verdict, "ЗА", "живой голос решает, воздержавшийся не блокирует");
+    assert.deepEqual(job.review.votes.map((v) => v.verdict), ["ЗА", ""]);
+    assert.match(job.summary, /воздержались: B/);
+});
+
+test("кворум: визуальный приёмщик против — итог ВОПРОСЫ, его пункт виден слоту", () => {
+    writeLog("j9104", [
+        "── ревьюер A · model-a ──", "ВЕРДИКТ: ЗА", "- код чист",
+        "── ревьюер B · model-b ──", "ВЕРДИКТ: ЗА", "- тесты зелёные",
+        "── ревьюер V · opencode/nemotron-3.5-super-vl-free ──",
+        "ВЕРДИКТ: ПРОТИВ", "- на скриншоте заголовок наезжает на крошки",
+        "── ok (код 0) за 120 с ──",
+    ]);
+    const job = { id: "j9104", tree: "t", summary: "" };
+    R.parseReview(job);
+    assert.equal(job.review.verdict, "ВОПРОСЫ");
+    assert.deepEqual(job.review.votes.map((v) => v.name + "=" + v.verdict), ["A=ЗА", "B=ЗА", "V=ПРОТИВ"]);
+    assert.match(job.review.text, /наезжает на крошки/);
+});
+
+test("обрыв по связи (255) повторяем, отказ по делу — нет", () => {
+    assert.equal(R.retryableSsh(255, ""), true);
+    assert.equal(R.retryableSsh(1, "kex_exchange_identification: Connection closed"), true);
+    assert.equal(R.retryableSsh(1, "Connection reset by peer"), true);
+    assert.equal(R.retryableSsh(1, "ревьюер завершился с кодом 1"), false, "обычный отказ не повторяем");
+    assert.equal(R.retryableSsh(0, ""), false);
+});

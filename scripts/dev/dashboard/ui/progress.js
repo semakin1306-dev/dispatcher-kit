@@ -39,7 +39,7 @@ export function progressHTML(p) {
         tile("прогонов", k.runs + " · " + dur(k.runMin), false, "все прогоны слотов эпика за окно и их машинные минуты") +
         tile("регресс", k.regress.runs + " · " + dur(k.regress.min), false, "прогоны соседей по тронутым путям; доведено " + k.regress.done + " (" + k.regress.doneMin + " мин)") +
         tile("регресс потерян", k.regress.lost + " · " + dur(k.regress.lostMin), k.regress.lost > 0, "прерванные и отменённые запуски регресса (обрывы, перегрузка сервера, перезапуски)") +
-        tile("ревью", k.review.runs + (k.review.runs ? " · с вопросами " + k.review.questions : ""), false) +
+        tile("ревью", k.review.runs + (k.review.runs ? " · ЗА " + k.review.za + " · вопросы " + k.review.questions + " · против " + k.review.protiv : ""), false, k.review.infra ? "падений рантайма ревью: " + k.review.infra + " (" + dur(k.review.infraMin || 0) + ") — это инфраструктура, не вердикт" : "вердикты ревьюера: ЗА, ВОПРОСЫ, ПРОТИВ") +
         (k.security ? tile("гарды", k.security.runs + " · " + dur(k.security.min), false) : "") +
         tile("агентов в час", "пик " + k.agents.peak + " · p50 " + k.agents.p50, k.agents.peak > 6, "разных слотов с ходом агента в одном часе (≈0,5 ГБ на агента)") +
         (k.repeats ? tile("повторы на том же коде", k.repeats.runs + " · " + dur(k.repeats.min), k.repeats.runs > 0, "та же проверка того же слота с тем же вводом на том же коде — сверх первой: " + (k.repeats.top || []).map((g) => g.task + " ×" + g.n).join(", ")) : "") +

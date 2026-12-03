@@ -96,3 +96,16 @@ export function waveFinal({ mode = SELF_COMMIT_DEFAULT, fp = "", done = null, co
         return false;
     return !!(commitOk || legacy || (done && done.fp === fp));
 }
+
+/**
+ * Влив «нейтральный» или «переключающий» (BL-0081): переключающий — если коммит меняет поведение на проде без выката:
+ * фича-флаг, миграция с данными, правка переключателя WV-… или env.
+ */
+export function commitKind(files = [], message = "") {
+    const f = (files || []).map(String);
+    const sw = f.some((p) => /(^|\/)(migrations?|prisma\/migrations)\//i.test(p) || /\.sql$/i.test(p)) ||
+        /\.(env|env\.[a-z]+)$/i.test(f.join(" ")) ||
+        /(feature|flag|toggle|switch|переключ)/i.test(message) ||
+        f.some((p) => /(^|\/)(flags?|features?|config)(\/|\.)/i.test(p) || /(^|\/)(toggle|switch)/i.test(p));
+    return sw ? { kind: "switch", label: "влит · переключающий коммит" } : { kind: "neutral", label: "влит · нейтральный код" };
+}

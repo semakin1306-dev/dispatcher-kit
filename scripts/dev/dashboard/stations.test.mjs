@@ -11,7 +11,7 @@ await import("./wiring.mjs");
 const { S } = await import("./state.mjs");
 // весь конвейер станций: модули ревью, выката и приёмки включены (в демо-конфиге выкат и приёмка выключены)
 (await import("./modules.mjs")).setModuleStates({ review: true, release: true, accept: true });
-const { STATIONS, applyReqs, dropEmptyChecks, mergedCarry, stagesOf } = await import("./stations.mjs");
+const { STATIONS, applyReqs, dropEmptyChecks, mergedCarry, stagesOf, scanSecrets, scanReadability, migrationRollback } = await import("./stations.mjs");
 const { frozenAfterCommit } = await import("./autochain.mjs");
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const FP = "6ba8276c1c0ee27e", KEY = "wv0000-sample";
@@ -40,7 +40,8 @@ describe("dropEmptyChecks — пустая ветка проверки не за
             assert.equal(k in auto, false, k);
         assert.equal(auto.plan, "найден файл плана волны");
         const st = stagesOf(t, auto, {});
-        assert.deepEqual(done(st), ["plan"]);
+        // Мягкие станции (секреты, тексты, доступность, перф, миграции, откат) при пустой ветке считаются не требующими проверки.
+        assert.deepEqual(done(st), ["plan", "secrets", "copy", "a11y", "perf", "migrations", "rollback"]);
     });
     test("влитая ветка (своего кода впереди staging нет) — отметки остаются", () => {
         const t = tree({ ahead: 0, hasCode: false }), auto = { ...greenAuto(), commit: "влито в staging", staging: "влито: 46e748eac8" };
@@ -97,7 +98,9 @@ describe("mergedCarry — влитая ветка засчитывает про�
             assert.equal(auto[k], "влито в staging: станция пройдена до влива", k);
         dropEmptyChecks(t, { ...auto, staging: "влито" }, {});
         const upTo = STATIONS.slice(0, STATIONS.findIndex((s) => s.id === "staging") + 1).map((s) => s.id);
-        assert.deepEqual(done(stagesOf(t, { ...auto, staging: "влито" }, {})), upTo);
+        // Мягкие станции идут вне очереди «до staging»: они информационные, а не ворота.
+        const soft = new Set(STATIONS.filter((s) => s.soft).map((s) => s.id));
+        assert.deepEqual(done(stagesOf(t, { ...auto, staging: "влито" }, {})).filter((id) => !soft.has(id)), upTo.filter((id) => !soft.has(id)));
     });
     test("ручное «снято» сильнее «влито» и для станций до проверок", () => {
         const t = tree({ ahead: 0, hasCode: false }), auto = {};
@@ -334,4 +337,26 @@ test("толчок автопоезда: у станции без названи
     const { kickWhy } = await import("./autochain.mjs");
     assert.equal(kickWhy("проверка простоя", { id: "regress" }), "проверка простоя: поезд стоял на «regress»");
     assert.equal(kickWhy("проверка простоя", { id: "commit", label: "Коммит" }), "проверка простоя: поезд стоял на «Коммит»");
+});
+
+describe("сканеры станций «Секреты», «Тексты», «Миграции»", () => {
+    test("секреты: ключи и токены в добавленных строках ловятся, в удалённых — нет", () => {
+        assert.deepEqual(scanSecrets("+const key = 'AKIAABCDEFGHIJKLMNOP'"), ["AKIAABCDEFGH…"]);
+        assert.deepEqual(scanSecrets("+password: 'hunter2hunter2'"), ["password: 'h…"]);
+        assert.deepEqual(scanSecrets("-const old = 'AKIAABCDEFGHIJKLMNOP'"), [], "удалённый секрет уже не в коде");
+        assert.deepEqual(scanSecrets("+const x = 1"), []);
+    });
+
+    test("вычитка: запретные слова, коды джоб и TODO в добавленных строках", () => {
+        assert.deepEqual(scanReadability("+Товар лежит на витрине"), ["запретное слово"]);
+        assert.deepEqual(scanReadability("+см. OWN-03"), ["код джобы"]);
+        assert.deepEqual(scanReadability("+TODO: дописать"), ["TODO"]);
+        assert.deepEqual(scanReadability("+нормальный текст"), []);
+    });
+
+    test("миграции: SQL без отката — находка, с down — обратимы", () => {
+        assert.deepEqual(migrationRollback("+ ALTER TABLE users ADD COLUMN x int;"), { touched: true, ok: false });
+        assert.deepEqual(migrationRollback("diff --git a/db/migrations/003.sql b/db/migrations/003.sql\n+-- down: drop column x"), { touched: true, ok: true });
+        assert.deepEqual(migrationRollback("diff --git a/app.ts b/app.ts\n+const x = 1"), { touched: false, ok: true });
+    });
 });

@@ -1,16 +1,31 @@
-// agent-settings.js — окно «Настройки»: харнес агента, провайдер (он есть только у acp) и модели ролей.
-// При открытии читает GET /api/agent-settings, «Сохранить» шлёт POST; если сервер ответил needsRestart — это
-// показывается честно: новые значения заработают после перезапуска диспетчерской, а не сразу.
+// agent-settings.js — окно «Настройки»: харнес, провайдер и модель КАЖДОЙ роли (оркестратор, слоты, ревью) и
+// переопределение харнеса/модели для отдельного слота (тестовые слоты для сравнения моделей).
+// Роль может идти своим харнесом: например, слоты — opencode CLI на бесплатных моделях, оркестратор — DeepSeek
+// Harness на PlusVibe. Модель слота и его харнес сохраняются сразу (POST /api/slot-model) и не требуют перезапуска:
+// их читают при следующем запуске агента. Настройки ролей пишутся в конфиг проекта и требуют перезапуска службы.
 import { $, call, esc, SPIN, toast } from "./core.js";
 import { refresh } from "./data.js";
-import { mergeModels, modelsFor, providersForHarness, warnForProvider } from "./agent-settings-rules.js";
+import { mergeModels, modelsFor, modelsOfProvider, pickProvider, providerOfRoute, providersForHarness, warnForProvider } from "./agent-settings-rules.js";
 
 // Роли и подписи: ключи — как в контракте API (models: { orch, slot, review }).
-const ROLES = [["orch", "Оркестратор"], ["slot", "Слоты"], ["review", "Ревью"]];
+const ROLES = [["orch", "Оркестратор"], ["slot", "Слоты"], ["review", "Ревью A"], ["reviewB", "Ревью Б"], ["visual", "UI-аудит"]];
 
-// Состояние открытого окна: ответ сервера и выбор человека. Смена харнеса перерисовывает форму, поэтому выбор
-// живёт здесь, а не в DOM.
-const FORM = { cfg: null, runtime: "", provider: "", models: { orch: "", slot: "", review: "" }, busy: false, note: "", saved: null };
+// Состояние открытого окна: ответ сервера и выбор человека. Смена харнеса/провайдера перерисовывает форму,
+// поэтому выбор живёт здесь, а не в DOM.
+const FORM = {
+    cfg: null,
+    roleRt: { orch: "", slot: "", review: "", reviewB: "", visual: "" },
+    roleProv: { orch: "", slot: "", review: "", reviewB: "", visual: "" },
+    models: { orch: "", slot: "", review: "", reviewB: "", visual: "" },
+    fallbacks: { orch: "", slot: "", review: "", reviewB: "", visual: "" },
+    busy: false,
+    note: "",
+    saved: null,
+    epic: "",
+    epicRt: { orch: "", slot: "", review: "", reviewB: "", visual: "" },
+    epicProv: { orch: "", slot: "", review: "", reviewB: "", visual: "" },
+    epicModels: { orch: "", slot: "", review: "", reviewB: "", visual: "" },
+};
 
 export function openSettings() {
     FORM.cfg = null;
@@ -33,103 +48,333 @@ async function load() {
     if (!cfg || !Array.isArray(cfg.harnesses) || !cfg.harnesses.length)
         return fail("Сервер не прислал список харнесов — показывать нечего.");
     FORM.cfg = cfg;
-    const cur = cfg.current || {}, saved = cur.models || {};
-    FORM.runtime = cfg.harnesses.some((h) => h.id === cur.runtime) ? cur.runtime : cfg.harnesses[0].id;
-    const provs = providersForHarness(cfg.providers, FORM.runtime);
-    FORM.provider = cur.provider && provs.some((p) => p.id === cur.provider) ? cur.provider : provs[0] ? provs[0].id : cur.provider || "";
-    const m = modelsFor(cfg, FORM.runtime, FORM.provider);
-    for (const [role] of ROLES)
-        FORM.models[role] = mergeModels(saved[role], m.options, saved[role]);
+    loadRoles();
+    setupEpic();
     paint();
 }
 
-function whatSaved(cur) {
-    const h = (FORM.cfg.harnesses || []).find((x) => x.id === cur.runtime) || { id: cur.runtime };
-    const p = cur.runtime === "acp" ? (FORM.cfg.providers || []).find((x) => x.id === cur.provider) : null;
-    return "Харнес: " + (h.label || h.id || "—") + (p ? " · провайдер: " + (p.label || p.id) : "");
+/** Резерв роли: платная модель на случай, когда бесплатная упёрлась в лимит. Пусто — резерва нет. */
+function fallbackControl(role, rt, cur) {
+    const cfg = FORM.cfg;
+    let opts;
+    if (rt === "acp") opts = (cfg.providers || []).flatMap((p) => p.models || []);
+    else {
+        const m = modelsFor(cfg, rt, "");
+        if (m.kind === "input")
+            return `<input type="text" id="setFB_${role}" value="${esc(cur)}" placeholder="резерв (пусто — без резерва)" autocomplete="off" spellcheck="false">`;
+        opts = m.options;
+    }
+    return `<select id="setFB_${role}" title="Платная модель-резерв: включается, когда основная упёрлась в лимит">` +
+        `<option value="">— резерв: нет —</option>` +
+        opts.map((o) => `<option value="${esc(o.id)}"${o.id === cur ? " selected" : ""}>${esc(o.label || o.id)}</option>`).join("") +
+        `</select>`;
 }
 
-function paint() {
-    if (!FORM.cfg)
-        return;
-    const mb = $("mb");
-    if (FORM.saved) {
-        const cur = FORM.saved.current || { runtime: FORM.runtime, provider: FORM.provider }, needs = FORM.saved.needsRestart;
-        mb.innerHTML = `<div class="wph"><h3>Настройки сохранены</h3><button class="ghost" data-act="mclose">Закрыть ✕</button></div>
-<div class="setok">${needs ? "Сохранено. Нужен перезапуск диспетчерской" : "Сохранено. Перезапуск не нужен"}</div>
-<div class="sub">${esc(whatSaved(cur))}</div>
-${needs ? '<div class="sub">Новые значения заработают только после перезапуска. До него диспетчерская и агенты работают на прежних настройках.</div>' : ""}
-<div class="setfoot"><button class="ghost" data-act="mclose">Позже</button>${needs ? '<button class="primary" id="setRestart">Перезапустить</button>' : '<button class="primary" data-act="mclose">Понятно</button>'}</div>`;
-        const b = $("setRestart");
-        if (b)
-            b.onclick = restart;
-        return;
+/** Модели, которые предлагает харнес: у acp — по провайдеру, у codex — свободный ввод. */
+function modelControl(role, rt, cur) {
+    const cfg = FORM.cfg, provs = providersForHarness(cfg.providers, rt);
+    if (rt === "acp") {
+        const prov = pickProvider(provs, FORM.roleProv[role]);
+        FORM.roleProv[role] = prov;
+        const p = provSelect("setP_" + role, provs, prov), m = modelSelect("setM_" + role, modelsOfProvider(provs, prov), cur);
+        const warn = warnForProvider(provs.find((x) => x.id === prov));
+        return `<div class="setpair">${p}${m}</div>${warn ? `<div class="setwarn">${esc(warn)}</div>` : ""}`;
     }
-    mb.innerHTML = formHtml();
-    bindForm();
+    const m = modelsFor(cfg, rt, "");
+    return m.kind === "input"
+        ? `<input type="text" id="setM_${role}" value="${esc(cur)}" placeholder="имя модели" autocomplete="off" spellcheck="false">`
+        : modelSelect("setM_" + role, m.options, cur);
 }
 
 function formHtml() {
-    const cfg = FORM.cfg, provs = providersForHarness(cfg.providers, FORM.runtime), prov = provs.find((p) => p.id === FORM.provider) || null;
-    const warn = warnForProvider(prov);
-    const harnesses = (cfg.harnesses || []).map((h) => `<option value="${esc(h.id)}"${h.id === FORM.runtime ? " selected" : ""}>${esc(h.label || h.id)}</option>`).join("");
-    const provRow = FORM.runtime === "acp"
-        ? `<div class="setrow"><label for="setProv">Провайдер</label><select id="setProv">${provs.map((p) => `<option value="${esc(p.id)}"${p.id === FORM.provider ? " selected" : ""}>${esc(p.label || p.id)}</option>`).join("") || '<option value="">— нет провайдеров —</option>'}</select></div>${warn ? `<div class="setwarn">${esc(warn)}</div>` : ""}`
-        : "";
-    const m = modelsFor(cfg, FORM.runtime, FORM.provider);
+    const cfg = FORM.cfg;
+    const harnesses = (cfg.harnesses || [])
+        .map((h) => `<option value="${esc(h.id)}"${h.id === FORM.roleRt.slot ? " selected" : ""}>${esc(h.label || h.id)}</option>`)
+        .join("");
     const rows = ROLES.map(([role, label]) => {
-        const cur = FORM.models[role] || "";
-        const ctl = m.kind === "input"
-            ? `<input type="text" id="setM_${role}" value="${esc(cur)}" placeholder="имя модели" autocomplete="off" spellcheck="false">`
-            : `<select id="setM_${role}">${m.options.map((o) => `<option value="${esc(o.id)}"${o.id === cur ? " selected" : ""}>${esc(o.label)}</option>`).join("") || '<option value="">— нет моделей —</option>'}</select>`;
-        return `<div class="setrow"><label for="setM_${role}">${esc(label)}</label>${ctl}</div>`;
+        const rt = FORM.roleRt[role] || cfg.harnesses[0].id;
+        const hsel = `<select id="setRT_${role}">${(cfg.harnesses || []).map((h) =>
+            `<option value="${esc(h.id)}"${h.id === rt ? " selected" : ""}>${esc(h.label || h.id)}</option>`).join("")}</select>`;
+        return `<div class="setrow"><label for="setRT_${role}">${esc(label)}</label>
+<div class="settriple">${hsel}${modelControl(role, rt, FORM.models[role] || "")}${fallbackControl(role, rt, FORM.fallbacks[role] || "")}</div></div>`;
     }).join("");
+    const slots = (cfg.slots || []).length ? slotsHtml(cfg) : "";
     return `<div class="wph"><h3>Настройки · провайдер</h3><button class="ghost" data-act="mclose">Закрыть ✕</button></div>
-<div class="sub">Харнес — чем диспетчерская запускает агентов; модели ролей действуют на новые запуски. Для claude и codex провайдера нет: его модели задаёт сам харнес.</div>
-<div class="setsec"><div class="set-h">Харнес агента</div><div class="setrow"><label for="setHarness">Харнес</label><select id="setHarness">${harnesses}</select></div>${provRow}</div>
-<div class="setsec"><div class="set-h">Модели ролей</div><div class="setgrid">${rows}</div>${m.kind === "input" ? '<div class="sub">У codex готового списка моделей нет — имя впишите вручную.</div>' : ""}</div>
+<div class="sub">У каждой роли свой харнес, провайдер и модель: слоты можно держать на opencode CLI с бесплатными моделями,
+оркестратора — на DeepSeek Harness. Модели действуют на новые запуски.</div>
+<div class="setsec"><div class="set-h">Харнес по умолчанию</div><div class="setrow"><label for="setHarness">Все роли</label>
+<select id="setHarness">${harnesses}</select></div>
+<div class="sub">Меняет харнес сразу у всех трёх ролей; ниже его можно поправить у каждой роли отдельно.</div></div>
+<div class="setsec"><div class="set-h">Роли: харнес, провайдер, модель</div><div class="setgrid">${rows}</div></div>
+${epicSection()}
+${slots}
 <div class="seterr" id="setErr"${FORM.note ? "" : " hidden"}>${esc(FORM.note)}</div>
-<div class="setfoot"><button class="ghost" data-act="mclose">Отмена</button><button class="primary" id="setSave"${FORM.busy ? " disabled" : ""}>${FORM.busy ? SPIN + " сохраняю…" : "Сохранить"}</button></div>`;
+<div class="setfoot"><button class="ghost" data-act="mclose">Отмена</button>
+<button class="primary" id="setSave"${FORM.busy ? " disabled" : ""}>${FORM.busy ? SPIN + " сохраняю…" : "Сохранить"}</button></div>`;
 }
 
-function mergeRoles() {
-    const saved = (FORM.cfg.current && FORM.cfg.current.models) || {}, m = modelsFor(FORM.cfg, FORM.runtime, FORM.provider);
-    for (const [role] of ROLES)
-        FORM.models[role] = mergeModels(saved[role], m.options, FORM.models[role]);
+/** Раздел «слот»: свой харнес и своя модель — для сравнения моделей на тестовых слотах. */
+function slotsHtml(cfg) {
+    const rows = (cfg.slots || []).map((s) => {
+        const rt = s.runtime || FORM.roleRt.slot || cfg.harnesses[0].id;
+        const hsel = `<select id="setSR_${s.id}">${(cfg.harnesses || []).map((h) =>
+            `<option value="${esc(h.id)}"${h.id === rt ? " selected" : ""}>${esc(h.label || h.id)}</option>`).join("")}</select>`;
+        return `<div class="setrow"><label for="setSR_${esc(s.id)}" title="${esc(s.id)}">${esc(s.title || s.id)}</label>
+<div class="setpair">${hsel}${slotModelControl(s, rt)}</div></div>`;
+    }).join("");
+    return `<div class="setsec"><div class="set-h">Харнес и модель конкретного слота</div>
+<div class="sub">Пусто — слот идёт на харнесе и модели роли «Слоты». Выбор сохраняется сразу и действует со следующего
+запуска агента: так удобно завести тестовые слоты и сравнить качество разных моделей.</div>
+<div class="setgrid">${rows}</div></div>`;
+}
+
+/** Модель слота под его харнес. */
+function slotModelControl(s, rt) {
+    const cfg = FORM.cfg, provs = providersForHarness(cfg.providers, rt);
+    if (rt === "acp") {
+        const prov = pickProvider(provs, providerOfRoute(s.model));
+        const opts = modelsOfProvider(provs, prov);
+        const cur = opts.some((o) => o.id === s.model) ? s.model : "";
+        return `<div class="setpair">${provSelect("setSP_" + s.id, provs, prov)}${modelSelect("setSM_" + s.id, opts, cur)}</div>`;
+    }
+    const m = modelsFor(cfg, rt, "");
+    const cur = m.kind === "input" ? s.model || "" : (m.options.some((o) => o.id === s.model) ? s.model : "");
+    return m.kind === "input"
+        ? `<input type="text" id="setSM_${s.id}" value="${esc(cur)}" placeholder="имя модели" autocomplete="off" spellcheck="false">`
+        : modelSelect("setSM_" + s.id, m.options, cur);
+}
+
+/** Селект провайдера роли. */
+function provSelect(id, provs, cur) {
+    const opts = provs.map((p) => `<option value="${esc(p.id)}"${p.id === cur ? " selected" : ""}>${esc(p.label || p.id)}</option>`).join("");
+    return `<select id="${id}">${opts || '<option value="">— нет провайдеров —</option>'}</select>`;
+}
+
+/** Селект модели роли по списку провайдера. */
+function modelSelect(id, opts, cur) {
+    const html = opts.map((o) => `<option value="${esc(o.id)}"${o.id === cur ? " selected" : ""}>${esc(o.label)}</option>`).join("");
+    return `<select id="${id}">${html || '<option value="">— нет моделей —</option>'}</select>`;
+}
+
+/** Пересчитать харнес, провайдера и модель каждой роли по текущему конфигу. */
+function loadRoles() {
+    const cfg = FORM.cfg, cur = cfg.current || {}, saved = cur.models || {}, curProv = cur.providers || {};
+    const curRt = cur.runtimes || {};
+    for (const [role] of ROLES) {
+        const rt = cfg.harnesses.some((h) => h.id === curRt[role]) ? curRt[role] : cfg.harnesses[0].id;
+        FORM.roleRt[role] = rt;
+        const provs = providersForHarness(cfg.providers, rt);
+        FORM.roleProv[role] = pickProvider(provs, curProv[role] || providerOfRoute(saved[role]));
+        const opts = rt === "acp" ? modelsOfProvider(provs, FORM.roleProv[role]) : modelsFor(cfg, rt, "").options;
+        FORM.models[role] = mergeModels(saved[role], opts, saved[role]);
+    }
+}
+
+
+/** Раздел «настройки эпика»: у эпика свои харнесы и модели ролей, конфиг проекта и другие эпики не задеваются. */
+function epicSection() {
+    const cfg = FORM.cfg;
+    const epics = cfg.epics || [];
+    if (!epics.length)
+        return "";
+    const opts = epics.map((e) => `<option value="${esc(e.id)}"${e.id === FORM.epic ? " selected" : ""}>${esc(e.title || e.id)}</option>`).join("");
+    const rows = ROLES.map(([role, label]) => {
+        const rt = FORM.epicRt[role] || cfg.harnesses[0].id;
+        const hsel = `<select id="setERT_${role}">${(cfg.harnesses || []).map((h) =>
+            `<option value="${esc(h.id)}"${h.id === rt ? " selected" : ""}>${esc(h.label || h.id)}</option>`).join("")}</select>`;
+        return `<div class="setrow"><label for="setERT_${role}">${esc(label)}</label>
+<div class="setpair">${hsel}${epicModelControl(role, rt, FORM.epicModels[role] || "")}</div></div>`;
+    }).join("");
+    return `<div class="setsec"><div class="set-h">Настройки эпика</div>
+<div class="setrow"><label for="setEpic">Эпик</label><select id="setEpic">${opts}</select></div>
+<div class="sub">Свои харнесы и модели ролей для агентов этого эпика. Действуют на их новые запуски; другие эпики и
+общий конфиг проекта не меняются. Пустая роль — значение из общего конфига.</div>
+<div class="setgrid">${rows}</div>
+<div class="setfoot"><button class="primary" id="setEpicSave">Сохранить эпик</button></div></div>`;
+}
+
+/** Модель роли эпика: как у ролей, но со своими id и состоянием. */
+function epicModelControl(role, rt, cur) {
+    const cfg = FORM.cfg, provs = providersForHarness(cfg.providers, rt);
+    if (rt === "acp") {
+        const prov = pickProvider(provs, FORM.epicProv[role]);
+        FORM.epicProv[role] = prov;
+        const p = `<select id="setEP_${role}">${provs.map((x) =>
+            `<option value="${esc(x.id)}"${x.id === prov ? " selected" : ""}>${esc(x.label || x.id)}</option>`).join("")}</select>`;
+        const m = `<select id="setEM_${role}">${modelsOfProvider(provs, prov).map((o) =>
+            `<option value="${esc(o.id)}"${o.id === cur ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
+        return `<div class="setpair">${p}${m}</div>`;
+    }
+    const m = modelsFor(cfg, rt, "");
+    return m.kind === "input"
+        ? `<input type="text" id="setEM_${role}" value="${esc(cur)}" placeholder="имя модели" autocomplete="off" spellcheck="false">`
+        : `<select id="setEM_${role}">${m.options.map((o) =>
+            `<option value="${esc(o.id)}"${o.id === cur ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
+}
+
+/** Заполнить состояние эпика из его записи (или из общего конфига, если у эпика своих настроек нет). */
+function setupEpic(prefer = "") {
+    const cfg = FORM.cfg, epics = cfg.epics || [];
+    if (!epics.length)
+        return;
+    const id = epics.some((e) => e.id === prefer) ? prefer : (FORM.epic && epics.some((e) => e.id === FORM.epic) ? FORM.epic : epics[0].id);
+    FORM.epic = id;
+    const rec = epics.find((e) => e.id === id) || { agent: {} };
+    const a = rec.agent || {}, aRt = a.runtimes || {}, aM = a.models || {};
+    const cur = cfg.current || {}, curRt = cur.runtimes || {}, curM = cur.models || {};
+    for (const [role] of ROLES) {
+        const rt = aRt[role] || curRt[role] || cfg.harnesses[0].id;
+        FORM.epicRt[role] = rt;
+        const provs = providersForHarness(cfg.providers, rt);
+        FORM.epicProv[role] = pickProvider(provs, providerOfRoute(aM[role] || curM[role]));
+        const opts = rt === "acp" ? modelsOfProvider(provs, FORM.epicProv[role]) : modelsFor(cfg, rt, "").options;
+        FORM.epicModels[role] = mergeModels(aM[role] || curM[role], opts, aM[role] || curM[role]);
+    }
 }
 
 function bindForm() {
-    const h = $("setHarness"), p = $("setProv");
-    if (h)
-        h.onchange = () => {
-            FORM.runtime = h.value;
-            const provs = providersForHarness(FORM.cfg.providers, FORM.runtime);
-            if (provs.length && !provs.some((x) => x.id === FORM.provider))
-                FORM.provider = provs[0].id;
+    const all = $("setHarness");
+    if (all)
+        all.onchange = () => {
+            for (const [role] of ROLES)
+                switchHarness(role, all.value);
             FORM.note = "";
-            mergeRoles();
-            paint();
-        };
-    if (p)
-        p.onchange = () => {
-            FORM.provider = p.value;
-            FORM.note = "";
-            mergeRoles();
             paint();
         };
     for (const [role] of ROLES) {
-        const el = $("setM_" + role);
-        if (!el)
-            continue;
-        const put = () => {
-            FORM.models[role] = el.value;
-        };
-        el.oninput = put;
-        el.onchange = put;
+        const h = $("setRT_" + role), p = $("setP_" + role), m = $("setM_" + role);
+        if (h)
+            h.onchange = () => {
+                switchHarness(role, h.value);
+                FORM.note = "";
+                paint();
+            };
+        if (p)
+            p.onchange = () => {
+                FORM.roleProv[role] = p.value;
+                const opts = modelsOfProvider(providersForHarness(FORM.cfg.providers, FORM.roleRt[role]), p.value);
+                FORM.models[role] = opts[0] ? opts[0].id : "";
+                FORM.note = "";
+                paint();
+            };
+        if (m) {
+            const put = () => {
+                FORM.models[role] = m.value;
+            };
+            m.oninput = put;
+            m.onchange = put;
+        }
     }
+    for (const s of FORM.cfg.slots || []) {
+        const h = $("setSR_" + s.id), p = $("setSP_" + s.id), m = $("setSM_" + s.id);
+        if (h)
+            h.onchange = () => {
+                s.runtime = h.value;
+                s.model = "";
+                paint();
+            };
+        if (p)
+            p.onchange = () => {
+                const opts = modelsOfProvider(providersForHarness(FORM.cfg.providers, s.runtime || FORM.roleRt.slot), p.value);
+                saveSlot(s, opts[0] ? opts[0].id : "");
+            };
+        if (m)
+            m.onchange = () => saveSlot(s, m.value);
+    }
+    const ep = $("setEpic");
+    if (ep)
+        ep.onchange = () => {
+            FORM.epic = ep.value;
+            setupEpic(ep.value);
+            FORM.note = "";
+            paint();
+        };
+    for (const [role] of ROLES) {
+        const h = $("setERT_" + role), p = $("setEP_" + role), m = $("setEM_" + role);
+        if (h)
+            h.onchange = () => {
+                FORM.epicRt[role] = h.value;
+                const provs = providersForHarness(FORM.cfg.providers, h.value);
+                FORM.epicProv[role] = pickProvider(provs, FORM.epicProv[role]);
+                const opts = h.value === "acp" ? modelsOfProvider(provs, FORM.epicProv[role]) : modelsFor(FORM.cfg, h.value, "").options;
+                FORM.epicModels[role] = mergeModels("", opts, FORM.epicModels[role]);
+                paint();
+            };
+        if (p)
+            p.onchange = () => {
+                FORM.epicProv[role] = p.value;
+                const opts = modelsOfProvider(providersForHarness(FORM.cfg.providers, FORM.epicRt[role]), p.value);
+                FORM.epicModels[role] = opts[0] ? opts[0].id : "";
+                paint();
+            };
+        if (m) {
+            const put = () => {
+                FORM.epicModels[role] = m.value;
+            };
+            m.oninput = put;
+            m.onchange = put;
+        }
+    }
+    const es = $("setEpicSave");
+    if (es)
+        es.onclick = saveEpic;
     const b = $("setSave");
     if (b)
         b.onclick = save;
+}
+
+/** Сохранить настройки эпика: без перезапуска, их читает запуск агента. */
+async function saveEpic() {
+    try {
+        const r = await call("/api/epic-agent", {
+            epic: FORM.epic,
+            runtimes: { ...FORM.epicRt },
+            models: { ...FORM.epicModels },
+        });
+        if (!r || r.ok === false)
+            throw new Error((r && r.error) || "сервер не подтвердил");
+        const rec = (FORM.cfg.epics || []).find((e) => e.id === FORM.epic);
+        if (rec)
+            rec.agent = r.agent || {};
+        toast("Настройки эпика " + FORM.epic + " сохранены", true);
+    }
+    catch (e) {
+        FORM.note = "Эпик не сохранён: " + (e.message || String(e));
+        const err = $("setErr");
+        if (err) {
+            err.textContent = FORM.note;
+            err.hidden = false;
+        }
+    }
+}
+
+/** Сменить харнес роли: провайдер и модель берём из списка нового харнеса. */
+function switchHarness(role, rt) {
+    FORM.roleRt[role] = rt;
+    const provs = providersForHarness(FORM.cfg.providers, rt);
+    FORM.roleProv[role] = pickProvider(provs, FORM.roleProv[role]);
+    const opts = rt === "acp" ? modelsOfProvider(provs, FORM.roleProv[role]) : modelsFor(FORM.cfg, rt, "").options;
+    FORM.models[role] = mergeModels("", opts, FORM.models[role]);
+}
+
+/** Сохранить харнес и модель слота сразу: перезапуск не нужен. */
+async function saveSlot(s, model) {
+    try {
+        const r = await call("/api/slot-model", { slot: s.id, runtime: s.runtime || "", model: model || "" });
+        if (!r || r.ok === false)
+            throw new Error((r && r.error) || "сервер не подтвердил");
+        s.runtime = r.runtime || "";
+        s.model = r.model || "";
+        toast("Слот " + s.id + ": харнес и модель сохранены", true);
+    }
+    catch (e) {
+        FORM.note = "Слот не сохранён: " + (e.message || String(e));
+        const err = $("setErr");
+        if (err) {
+            err.textContent = FORM.note;
+            err.hidden = false;
+        }
+    }
 }
 
 async function save() {
@@ -143,7 +388,15 @@ async function save() {
         b.innerHTML = SPIN + " сохраняю…";
     }
     try {
-        const r = await call("/api/agent-settings", { runtime: FORM.runtime, provider: FORM.provider, models: { slot: FORM.models.slot, orch: FORM.models.orch, review: FORM.models.review } });
+        // provider — для совместимости: провайдер слота (нужен только когда слоты идут на acp).
+        const provider = FORM.roleRt.slot === "acp" ? providerOfRoute(FORM.models.slot) : "";
+        const r = await call("/api/agent-settings", {
+            runtime: FORM.roleRt.slot,
+            runtimes: { ...FORM.roleRt },
+            provider,
+            models: Object.fromEntries(ROLES.map(([role]) => [role, FORM.models[role]])),
+            fallbacks: Object.fromEntries(ROLES.map(([role]) => [role, (($("setFB_" + role) || {}).value || "").trim()])),
+        });
         if (!r || r.ok === false || r.error)
             throw new Error((r && r.error) || "сервер не подтвердил сохранение");
         FORM.busy = false;
@@ -164,6 +417,36 @@ async function save() {
             b.textContent = "Сохранить";
         }
     }
+}
+
+function whatSaved(cur) {
+    const names = (FORM.cfg.harnesses || []).map((h) => [h.id, h.label || h.id]);
+    const label = (id) => (names.find((x) => x[0] === id) || [id, id])[1];
+    const per = ROLES.map(([role, title]) => title + ": " + label((cur.runtimes || {})[role] || cur.runtime)).join(" · ");
+    return cur.runtime === "acp" ? "ACP · " + per : per;
+}
+
+function paint() {
+    if (!FORM.cfg)
+        return;
+    const mb = $("mb");
+    if (FORM.saved) {
+        const cur = FORM.saved.current || { runtime: FORM.roleRt.slot, runtimes: FORM.roleRt }, needs = FORM.saved.needsRestart;
+        mb.innerHTML = `<div class="wph"><h3>Настройки сохранены</h3><button class="ghost" data-act="mclose">Закрыть ✕</button></div>
+<div class="setok">${needs ? "Сохранено. Нужен перезапуск диспетчерской" : "Сохранено. Перезапуск не нужен"}</div>
+<div class="sub">${esc(whatSaved(cur))}</div>
+${needs ? '<div class="sub">Новые значения заработают только после перезапуска. До него диспетчерская ' +
+        'и агенты работают на прежних настройках.</div>' : ""}
+<div class="setfoot"><button class="ghost" data-act="mclose">Позже</button>${
+    needs ? '<button class="primary" id="setRestart">Перезапустить</button>'
+        : '<button class="primary" data-act="mclose">Понятно</button>'}</div>`;
+        const b = $("setRestart");
+        if (b)
+            b.onclick = restart;
+        return;
+    }
+    mb.innerHTML = formHtml();
+    bindForm();
 }
 
 async function restart() {

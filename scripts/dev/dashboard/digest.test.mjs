@@ -167,6 +167,11 @@ describe("сбои окружения — выбросы", () => {
             setDigestDirs([]);
         }
     });
+    test("справка раннера — это ошибка аргументов, а не результат прогона", () => {
+        const d = digestLog("Всего частей: 46\nиспользование: runner --list | runner <id>\n── fail (код 2)");
+        assert.ok(d.env.some((e) => e.key === "usage"), "usage");
+        assert.match(d.env.find((e) => e.key === "usage").label, /аргументы/);
+    });
     test("снимок не принят, нехватка памяти, менеджер пакетов", () => {
         const d = digestLog("remote: error: unable to create temporary object directory\nFATAL ERROR: Reached heap limit — JavaScript heap out of memory\nnpm ERR! code ELIFECYCLE");
         for (const k of ["git-push", "oom", "pkg-manager"])

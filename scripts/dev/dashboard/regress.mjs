@@ -389,7 +389,7 @@ export function foreignRedBaseline(job) {
 
 /** Красное от окружения, а не от кода: обрыв связи, снятие по времени, отказ запуска. */
 export const ENV_FAIL_RE =
-    /Connection timed out|снимок не отправился|УПЁРЛОСЬ В ПОТОЛОК|СНЯТ ПО ВРЕМЕНИ|spawn UNKNOWN|ECONNRESET|banner exchange|kex_exchange_identification|Timeout, server [\w.:-]+ not responding|Read from remote host [\w.:-]+: Connection reset by peer|client_loop: send disconnect: Connection reset/i;
+    /Connection timed out|снимок не отправился|УПЁРЛОСЬ В ПОТОЛОК|СНЯТ ПО ВРЕМЕНИ|spawn (?:ENOENT|UNKNOWN)|ENOENT|ECONNRESET|banner exchange|kex_exchange_identification|подготовка не прошла|dk_prepare|pnpm: not found|command not found|Timeout, server [\w.:-]+ not responding|Read from remote host [\w.:-]+: Connection reset by peer|client_loop: send disconnect: Connection reset/i;
 
 /**
  * Красное от неподготовленной папки слота — признаки в САМОМ журнале (итог прогона часто лишь «ELIFECYCLE … exit 1»):

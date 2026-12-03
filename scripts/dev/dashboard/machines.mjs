@@ -178,6 +178,26 @@ export function parseProbe(text, at = Date.now()) {
 
 /** Нагрузка этой машины: ЦП — по разности os.cpus() (не чаще раза в секунду), память — доступная по free-mem.mjs. */
 // Окно замера ЦП — не меньше секунды: на коротком отрезке разность счётчиков os.cpus() — шум.
+/**
+ * Своп этой машины из /proc/meminfo: без него strain() был слеп именно к той машине, где своп и растёт
+ * (03.12: три тяжёлых среза на местной машине увели своп с 2,1 до 3,9 ГБ, а проба этого не видела).
+ * Нет файла (не Linux, тест) — полей нет: strain() считает своп нулевым.
+ */
+export function localSwap(file = "/proc/meminfo") {
+    let text = "";
+    try {
+        text = fs.readFileSync(file, "utf8");
+    }
+    catch {
+        return {};
+    }
+    const kb = (k) => Number((new RegExp("^" + k + ":\\s+(\\d+)", "m").exec(text) || [])[1]) || 0;
+    const tot = kb("SwapTotal");
+    if (!tot)
+        return {};
+    return { swapTotalGB: tot / 2 ** 20, swapUsedGB: Math.max(0, tot - kb("SwapFree")) / 2 ** 20 };
+}
+
 export function makeLocalLoad(now = Date.now) {
     let prev = null, prevAt = 0, cpu = 0;
     return () => {
@@ -194,7 +214,7 @@ export function makeLocalLoad(now = Date.now) {
             prevAt = t;
         }
         const tot = os.totalmem() / 2 ** 30;
-        return { at: t, cpu, cores: cs.map(() => cpu), memTotalGB: tot, memUsedGB: tot - availMem(t) / 2 ** 30, loadAvg: process.platform === "win32" ? null : os.loadavg() };
+        return { at: t, cpu, cores: cs.map(() => cpu), memTotalGB: tot, memUsedGB: tot - availMem(t) / 2 ** 30, loadAvg: process.platform === "win32" ? null : os.loadavg(), ...localSwap() };
     };
 }
 

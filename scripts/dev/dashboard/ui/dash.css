@@ -157,7 +157,7 @@
   .who .br{font-family:var(--mono);font-size:12px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .acts{display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
 
-  .track{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;position:relative;min-width:0}
+  .track{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(58px,1fr);position:relative;min-width:0;padding-top:78px;margin-top:-30px}
 
   .st{position:relative;border:0;background:transparent;padding:0;border-radius:0;display:grid;justify-items:center;gap:6px;color:var(--text-3);font-size:11px;min-width:0}
   .st>span:last-child{max-width:78px;text-align:center;line-height:1.15;white-space:normal;overflow-wrap:anywhere}
@@ -395,6 +395,8 @@
   .setsec>.set-h{font-size:11.5px;letter-spacing:.5px;text-transform:uppercase;color:var(--text-3);font-weight:600}
   .setrow{display:grid;grid-template-columns:120px minmax(0,1fr);gap:10px;align-items:center}
   .setrow>label{color:var(--text-2);font-size:13px} .setrow select,.setrow input[type=text]{width:100%}
+  .settriple{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1.2fr);gap:8px;min-width:0}
+.setpair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:8px;min-width:0}
   .setgrid{display:grid;gap:8px}
   .setwarn{background:var(--warn-bg);color:var(--warn-text);border-radius:var(--r-in);padding:8px 12px;font-size:12.5px}
   .seterr{background:var(--bad-bg);color:var(--bad);border-radius:var(--r-in);padding:10px 14px;font-size:13px;white-space:pre-wrap}
@@ -736,7 +738,7 @@
     .att .it{flex-direction:column;align-items:stretch;gap:8px} .att .it .chips{justify-content:flex-start;flex-wrap:wrap}
     .two,.plat{grid-template-columns:minmax(0,1fr)}
     .ln .top{padding:12px} .ln .top>.who{flex:1 1 100%}
-    .track{grid-auto-columns:62px;overflow-x:auto;scrollbar-width:none;padding-top:18px;margin-top:-18px} .track::-webkit-scrollbar{display:none}
+    .track{grid-auto-columns:62px;overflow-x:auto;scrollbar-width:none;padding-top:78px;margin-top:-30px} .track::-webkit-scrollbar{display:none}
     .st>span:last-child{max-width:60px;font-size:10.5px;overflow-wrap:normal;word-break:keep-all}
     .acts{justify-content:flex-start}
     #jobs{overflow-x:auto} #jobs th:nth-child(1),#jobs td:nth-child(1),#jobs th:nth-child(6),#jobs td:nth-child(6){display:none}
@@ -976,3 +978,63 @@
 .dsp-md{font-size:12.5px;line-height:1.45;overflow-wrap:anywhere}
 .dsp-md h2{font-size:13px;margin:4px 0} .dsp-md h3,.dsp-md p strong{font-size:12.5px}
 .dsp-inbox{font-size:11.5px;color:var(--text-3);padding:4px 8px} .dsp-msg{color:var(--text);padding:2px 0}
+
+/* ── Сцены станций: на рельсе стоит вагон волны, а сцена показывает, чем он занят ─────────────────────────────
+   Пока агент работает (.busy), сцена живая: ремонт крутит ключ, гарды метут сканером, тесты кипят колбой,
+   ревью пульсирует лупой, регресс крутит петлю, коммит подпрыгивает коробкой, staging опускает контейнер,
+   стенд мигает экраном, приёмка ставит штамп, прод запускает ракету, сайт катится глобусом. Спокойно — сцена замирает. */
+@keyframes fxmap{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-2px) scale(1.06)}}
+@keyframes fxrepair{0%,100%{transform:rotate(-14deg)}50%{transform:rotate(16deg)}}
+@keyframes fxscan{0%,100%{transform:translateX(-2.5px)}50%{transform:translateX(2.5px)}}
+@keyframes fxflask{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.5px)}}
+@keyframes fxeye{0%,100%{transform:scale(1)}50%{transform:scale(1.16)}}
+@keyframes fxloop{to{transform:rotate(360deg)}}
+@keyframes fxbox{0%,100%{transform:translateY(0)}45%{transform:translateY(-3px)}}
+@keyframes fxdrop{0%{transform:translateY(-4px);opacity:.5}60%,100%{transform:translateY(1px);opacity:1}}
+@keyframes fxscreen{0%{opacity:1}50%{opacity:.45}100%{opacity:1}}
+@keyframes fxstamp{0%,100%{transform:translateY(-3px)}45%{transform:translateY(2px)}}
+@keyframes fxrocket{0%,100%{transform:translateY(1px)}50%{transform:translateY(-4px)}}
+@keyframes fxglobe{0%,100%{transform:scale(1)}50%{transform:scale(1.1)}}
+/* Вагон на станции: цветная капсула с номером волны и колёсами — тот же язык, что у вагонов поезда выката. */
+.st .wagchip{position:absolute;top:-34px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 4px;border-radius:5px 5px 3px 3px;background:var(--w);box-shadow:inset 0 -5px 0 color-mix(in srgb,var(--w) 60%,#000),0 2px 4px #0006;color:#fff;font:700 9.5px/22px ui-monospace,monospace;text-align:center;text-shadow:0 1px 1px #0007;z-index:2;pointer-events:none}
+.st .wagchip::before,.st .wagchip::after{content:"";position:absolute;bottom:-8px;width:9px;height:9px;border-radius:50%;background:#2b2f36;border:2px dashed #9aa3ad;box-sizing:border-box}
+.st .wagchip::before{left:2px} .st .wagchip::after{right:2px}
+.st .wagchip.go::before,.st .wagchip.go::after{animation:lspin .5s linear infinite}
+.st .d.fx-repair,.st .d.fx-scan,.st .d.fx-flask,.st .d.fx-eye,.st .d.fx-loop,.st .d.fx-box,.st .d.fx-drop,.st .d.fx-screen,.st .d.fx-stamp,.st .d.fx-rocket,.st .d.fx-globe,.st .d.fx-map{animation:fxdot 1.8s ease-in-out infinite}
+.st .cranefx{position:absolute;top:-46px;left:calc(50% + 20px);width:34px;height:36px;z-index:3;pointer-events:none;color:#c9ced6;opacity:.85}
+.st .cranefx.go{opacity:1}
+.cranesvg{width:34px;height:36px;overflow:visible}
+.cranesvg rect{fill:#8a929c}
+.cranesvg .jib{transform-box:fill-box;transform-origin:6px 8px;transform:rotate(calc(var(--jib,0) * 1deg))}
+.cranesvg .hook{transform:translateY(calc(var(--hook,0) * 1px))}
+.st .cranefx.go .cranesvg rect{fill:#b8c0ca}
+@keyframes fxdot{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--c) 30%,transparent)}}
+@media (prefers-reduced-motion:reduce){.wagchip,.st .d{animation:none!important}}
+
+
+/* ── Компоновка слота: подписи одной строкой сверху, станции — полной линией во всю ширину ───────────────────── */
+.ln .top{display:flex;flex-direction:column;gap:8px;align-items:stretch;grid-template-columns:none}
+.lhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.lhead .ttl{flex:0 0 auto;white-space:nowrap}
+.lhead .who{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 300px;overflow:hidden}
+.lhead .who .br{max-width:36ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
+.lhead .who .sum2{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}
+.lhead .pills{flex:0 0 auto;flex-wrap:nowrap}
+.lhead .acts{margin-left:auto;flex:0 0 auto}
+.lines{align-content:start}
+/* В колонке «.top» старые правила делали orchrow/provtrack растущими (flex:1) — из-за них между шапкой и рельсом
+   появлялась пустота. Всё, кроме самого рельса, — по содержимому. */
+.ln .top>.orchrow,.ln .top>.provtrack,.ln .top>.acts{flex:0 0 auto}
+.ln .top>.who{flex:0 0 auto;max-width:100%;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding-right:0}
+.ln .top>.who .chips{display:flex;flex-wrap:wrap;gap:6px}
+.ln .top>.orchrow{margin:0}
+.lrail{width:100%;min-width:0;padding:52px 0 2px}
+.ln .lrail .track{width:100%;padding-top:0;margin-top:0}
+
+/* Полоса прогресса приёмки: видно, сколько пунктов авто-прогона уже прошло. */
+.acc-prog{margin:6px 0 2px}
+.acc-prog .pbar{height:8px;border-radius:999px;background:var(--rail);overflow:hidden}
+.acc-prog .pbar i{display:block;height:100%;background:var(--accent);border-radius:999px}
+
+/* Приёмка: текущий тест и полоса прогресса (как у прогонов по машинам). */
+.acc-cur{font-size:11.5px;color:var(--text-2);margin:2px 0 4px}

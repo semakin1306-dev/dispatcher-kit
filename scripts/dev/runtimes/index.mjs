@@ -57,23 +57,38 @@
 //   ходом (событие `turn.start`). interrupt() останавливает процесс хода; setModel() — модель следующего хода. Предупреждения
 //   Codex приходят как `stderr`, не `error`. История чата — своя запись адаптера в папке данных. Запреты слота — текстом в
 //   AGENTS.override.md папки слота: машиной держатся только запись вне папки и сеть.
+//
+// ── opencode (runtimes/opencode.mjs, проверен вживую) ──
+//
+//   Ход — процесс `opencode run --format json` (продолжение — `--session <ses_…>`), задание в stdin. caps = { permissionHook: false,
+//   persistentProcess: false, rateLimits: false }: разрешений не спрашивают (слот идёт с `--auto`, разовый запуск — `--agent plan`),
+//   права держит только текст AGENTS.md. directNetwork: true — сеть у opencode своя, туннель Anthropic ему не нужен.
+//   Зачем рантайм: бесплатные модели opencode шлюз отдаёт только самому opencode (сторонним клиентам — 429), поэтому
+//   «работать ими в диспетчерской» можно лишь запуская opencode. Как подключить — docs/recipes/opencode.md.
 import path from "node:path"
 import { PROJECT } from "../slots.mjs"
 import * as claude from "./claude.mjs"
 import * as codex from "./codex.mjs"
 import * as acp from "./acp.mjs"
+import * as opencode from "./opencode.mjs"
 import { spawn, killTree } from "../dashboard/spawner.mjs"
 
 /** Виды инструментов, которые понимает диспетчерская. Политика прав и лента работают только с ними. */
 export const KINDS = ["bash", "read", "write", "edit", "search", "other"]
 export const EVENT_TYPES = ["session", "text.delta", "text", "tool.start", "tool.end", "permission", "turn.end", "limits", "stderr", "error", "exit", "turn.start"]
 
-const ADAPTERS = new Map([[claude.name, claude], [codex.name, codex], [acp.name, acp]])
+const ADAPTERS = new Map([[claude.name, claude], [codex.name, codex], [acp.name, acp], [opencode.name, opencode]])
 
 /** Подключить адаптер (новый рантайм регистрируется здесь, не правкой вызывающих модулей). */
 export function registerRuntime(adapter) {
   for (const k of ["name", "caps", "start", "onceCommand", "latestSession", "readHistory"]) if (!(k in adapter)) throw new Error("адаптер рантайма без `" + k + "`")
   ADAPTERS.set(adapter.name, adapter)
+}
+
+/** Харнес роли из конфига (`agent.runtimes.<роль>`), иначе общий `agent.runtime`. */
+export const runtimeFor = (role, project = PROJECT) => {
+  const r = (project.agent && project.agent.runtimes) || {}
+  return runtime(r[role] || project.agent.runtime)
 }
 
 /** Выбранный адаптер. Имя — из конфига проекта; можно спросить конкретный. */
@@ -131,7 +146,7 @@ export function runOnce({
     maxTurns = 60,
     timeoutMs = 30 * 60e3,
     onProc = null,
-    rt = runtime(),
+    rt = runtimeFor("review"),
     spawnFn = spawn,
     killFn = killTree,
 } = {}) {

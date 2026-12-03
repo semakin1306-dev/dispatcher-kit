@@ -276,6 +276,7 @@ export const ENV_CAUSES = [
     ["db", /could not connect to server|database "[^"]+" does not exist|too many clients/i, "база для тестов"],
     ["dirty-tree", /✖ дерево — \d+ изменённых/, "в папке слота незакоммиченные правки"],
     ["no-specs", /совпало имён 0 из|No tests found|нет тестов/i, "фильтр не нашёл ни одной спеки"],
+    ["usage", /^Всего частей:|^Usage:|^Usage\b/m, "раннер напечатал справку — аргументы заданы неверно; нужен --list и явный <id>"],
 ];
 
 export function envCauses(lines) {

@@ -69,8 +69,13 @@ export function orderMapHtml(loco, seg = "") {
     if (fold)
         return `<div class="omap fold">${head}</div>`;
     const row = (label, sub, color, cars, cls = "") => `<div class="omrow ${cls}"><div class="omlab" style="--c:${esc(color)}"><b>${label}</b><small>${sub}</small></div><div class="omtrack"><span class="omcars2">${cars}</span><span class="omloco2 loco" style="--c:${esc(color)}">${loco || ""}</span></div></div>`;
+    // Папка поезда ещё готовится: пишем это, а не «вагонов нет» — вагоны уже в реестре (BL-0100).
+    const prep = (t) => {
+        const j = (S.jobs || []).filter((x) => x.task === "slot-up" && (x.tree === t.key || x.tree === t.wagonOf) && ["queued", "waiting", "running"].includes(x.status)).slice(-1)[0];
+        return j ? "папка готовится (" + j.id + (j.pos ? ", место в очереди " + j.pos : "") + ")" : "";
+    };
     const stg = row("staging", "влитые вагоны", "#e0663a", staged.length ? staged.join("") : `<span class="mute">пока пусто</span>`, "stg");
-    const body = rows.map(({ t, cars, n }) => row(esc(t.tag), esc((t.title || "").slice(0, 34)) + (t.train ? " · вагонов " + n : ""), t.color || "#8b929c", cars || `<span class="mute">вагонов нет</span>`)).join("");
+    const body = rows.map(({ t, cars, n }) => row(esc(t.tag), esc((t.title || "").slice(0, 34)) + (t.train ? " · вагонов " + n : ""), t.color || "#8b929c", cars || (prep(t) ? `<span class="sub">${esc(prep(t))}</span>` : `<span class="mute">вагонов нет</span>`))).join("");
     return `<div class="omap omap2">${head}<div class="omwrap"><svg class="omlinks" aria-hidden="true"></svg>${stg}${body}</div>${m.cycle ? '<div class="chip fail">⚠ в зависимостях есть цикл — проверьте «после» в реестре</div>' : ""}<div class="omleg mute">Ближе к паровозу — едет раньше. Линия — зависимость: <span style="color:#f59e0b">━</span> ещё ждёт, <span style="color:#22c55e">┅</span> уже в staging. Не начатые вагоны перетаскиваются мышью внутри своей строки; клик — план вагона. Наведите на вагон — подсветятся его связи.</div></div>`;
 }
 

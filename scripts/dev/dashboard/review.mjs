@@ -8,7 +8,7 @@ import { S } from "./state.mjs";
 import { snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
 import { agents, itemById, push } from "./agents.mjs";
-import { runOnce } from "../runtimes/index.mjs";
+import { runOnce, runtimeFor } from "../runtimes/index.mjs";
 import { PROJECT } from "../slots.mjs";
 import { moduleStates } from "../modules-catalog.mjs";
 import { enabled } from "./modules.mjs";
@@ -23,12 +23,46 @@ import { autoRelay, sendBatch } from "./relay.mjs";
 import { planFileOf } from "./stations.mjs";
 
 const { enqueue } = late("runner.mjs", ["enqueue"]);
+const { epicAgentOf } = late("agents.mjs", ["epicAgentOf"]);
 const procs = lateObject("runner.mjs", "procs");
 
 import { reviewPrompt } from "./prompt.mjs";
+import { changedRoutes, runVisual, shotsDir, shotsSummary, shortVisualError, takeShots, visualPrompt } from "./visual.mjs";
+import { runWithFallback } from "./balancer.mjs";
 
-/** Модель ревьюера — роль `review` в конфиге проекта; пусто — модель рантайма по умолчанию. */
+/** Обрыв по связи (код 255, ssh) — не вердикт: такой прогон ревьюера повторяем один раз, а не красим слот. */
+export const retryableSsh = (code, err) => code === 255 || /kex_exchange_identification|Connection reset by peer|ssh: connect|Broken pipe|banner exchange/i.test(String(err || ""));
+
+/** Модель ревьюера A — роль `review` в конфиге проекта; пусто — модель рантайма по умолчанию. */
 export const REVIEW_MODEL = () => PROJECT.agent.models.review || "";
+/**
+ * Ревьюеры кворума: A — роль `review`, B — роль `reviewB`. Модель и харнес каждой роли
+ * берутся из настроек эпика (`epic.agent`), иначе из конфига проекта. Пустая модель B — кворума нет,
+ * ревью идёт одним ревьюером, как раньше.
+ */
+export const REVIEW_MODELS = (key = "") => {
+    const epic = (() => {
+        try {
+            const a = epicAgentOf(key);
+            return a && typeof a === "object" ? a : {};
+        }
+        catch {
+            return {};
+        }
+    })();
+    const em = epic.models || {}, er = epic.runtimes || {};
+    const base = PROJECT.agent.models || {}, projectRt = PROJECT.agent.runtimes || {};
+    const pick = (role, fallbackRole) => {
+        const m = typeof em[role] === "string" && em[role].trim() ? em[role].trim() : "";
+        return m || base[role] || base[fallbackRole] || "";
+    };
+    const rtName = (role, fallbackRole) => er[role] || projectRt[role] || er[fallbackRole] || projectRt[fallbackRole] || PROJECT.agent.runtime;
+    const a = pick("review", "review"), b = pick("reviewB", "review");
+    const out = [];
+    if (a) out.push({ name: "A", model: a, rt: runtimeFor(rtName("review", "review")) });
+    if (b) out.push({ name: "B", model: b, rt: runtimeFor(rtName("reviewB", "review")) });
+    return out;
+};
 /** Команды оболочки, которые ревьюеру можно: только просмотр истории и правки. */
 export const REVIEW_BASH = ["git diff", "git log", "git show", "git status"];
 export const REVIEW_LIMIT_MS = 30 * 60e3;
@@ -173,28 +207,94 @@ export async function startReviewNow(key, force) {
     const ctx = reviewContext(t);
     const diff = await reviewDiff(t.path, { wave: t.wagon || "" }).catch(() => null);
     const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
-    const model = REVIEW_MODEL(), who = "ревьюер" + (model ? " " + model : "");
+    const reviewers = REVIEW_MODELS(key),
+        who = "ревьюер" + (reviewers.length > 1 ? "ы (" + reviewers.map((r) => r.name + " " + r.model).join(", ") + ")" : reviewers[0] && reviewers[0].model ? " " + reviewers[0].model : "");
     logEvent("review.start", { tree: key, force: !!force });
     // Ревьюер — разовый запуск рантайма: дерево только на чтение, из оболочки — только просмотр истории git.
     // Его ответ пишется в лог прогона, вердикт оттуда достаёт parseReview. Вывод рантайма (stderr) — только когда он
     // объясняет провал: у DSH там поток рассуждений, и в удачном прогоне он забивает лог (тысячи строк) и подсовывает
     // разбору собственные «ВЕРДИКТ:» из черновика — вердикт и замечания тогда берутся не из ответа.
     const step = { cwd: t.path, show: "разовый агент (" + who + ", только чтение)", js: async (write, job) => {
-            const r = await runOnce({
-                prompt,
-                cwd: t.path,
-                model,
-                readOnly: true,
-                allowBash: REVIEW_BASH,
-                maxTurns: 60,
-                timeoutMs: REVIEW_LIMIT_MS,
-                onProc: (c) => procs.set(job.id, c),
-            }).finally(() => procs.delete(job.id));
-            write(String(r.text || "") + "\n");
-            if (r.err && (!r.ok || !String(r.text || "").trim()))
-                write("── вывод рантайма (stderr) ──\n" + r.err + "\n");
-            if (!r.ok)
-                throw new Error("ревьюер завершился с кодом " + (r.code ?? "?") + (r.err ? ": " + short(r.err.replace(/\s+/g, " "), 300) : ""));
+            const list = reviewers.length ? reviewers : [{ name: "A", model: "", rt: runtimeFor("review") }];
+            const answers = [], stderrNotes = [];
+            const epicAgent = (() => {
+                try {
+                    const a = epicAgentOf(key);
+                    return a && typeof a === "object" ? a : {};
+                }
+                catch {
+                    return {};
+                }
+            })();
+            for (const rv of list) {
+                // Основная модель обычно бесплатная: упёрлась в лимит — тот же запуск повторяется на резерве роли.
+                const picked = await runWithFallback({
+                    role: rv.name === "B" ? "reviewB" : "review",
+                    primary: rv.model,
+                    epic: epicAgent,
+                    run: async (m) => {
+                        const once = () => runOnce({
+                            prompt,
+                            cwd: t.path,
+                            model: m,
+                            rt: rv.rt,
+                            readOnly: true,
+                            allowBash: REVIEW_BASH,
+                            maxTurns: 60,
+                            timeoutMs: REVIEW_LIMIT_MS,
+                            onProc: (c) => procs.set(job.id, c),
+                        }).finally(() => procs.delete(job.id));
+                        const r = await once();
+                        // Оборванная связь — не замечание к коду: один повтор без правок, потом честное красное.
+                        if (!r.ok && retryableSsh(r.code, r.err)) {
+                            logEvent("review.retry", { tree: key, id: job.id, reviewer: rv.name, code: r.code ?? null });
+                            write("ревьюер " + rv.name + " оборвался по связи (" + (r.code ?? "?") + ") — повтор один раз\n");
+                            return once();
+                        }
+                        return r;
+                    },
+                });
+                const r = picked.result;
+                if (picked.usedFallback) write("резерв ревьюера " + rv.name + ": " + picked.model + "\n");
+                answers.push({ ...rv, r });
+                write("── ревьюер " + rv.name + (rv.model ? " · " + rv.model : "") + " ──\n" + String(r.text || "") + "\n");
+                if (r.err && (!r.ok || !String(r.text || "").trim()))
+                    stderrNotes.push("ревьюер " + rv.name + ": " + r.err);
+                if (!r.ok && answers.length === list.length && !answers.some((x) => String(x.r.text || "").trim()))
+                    throw new Error("ревьюер завершился с кодом " + (r.code ?? "?") + (r.err ? ": " + short(r.err.replace(/\s+/g, " "), 300) : ""));
+            }
+            // Визуальный приёмщик — третий голос кворума: снимки изменённых страниц уходят vision-модели,
+            // её вердикт идёт слоту тем же путём, что текстовые. Модели нет или снимать нечего — воздержание.
+            const vModel = (() => {
+                try {
+                    const a = epicAgentOf(key);
+                    const m = a && typeof a === "object" && a.models ? a.models.visual : "";
+                    return (typeof m === "string" && m.trim()) || ((PROJECT.agent.models && PROJECT.agent.models.visual) || "");
+                }
+                catch {
+                    return (PROJECT.agent.models && PROJECT.agent.models.visual) || "";
+                }
+            })();
+            if (vModel) {
+                const routes = changedRoutes(String((diff && diff.patch) || ""));
+                const shots = await takeShots(t.path, routes, shotsDir(job.id)).catch(() => []);
+                let vr = null;
+                if (shots.length) {
+                    const vPrompt = visualPrompt({ plan: ctx.plan, routes: shots.map((x) => x.route) });
+                    const picked = await runWithFallback({
+                        role: "visual",
+                        primary: vModel,
+                        epic: epicAgent,
+                        run: (m) => runVisual({ model: m, cwd: t.path, prompt: vPrompt, shots }).catch((e) => ({ ok: false, text: "", err: e.message })),
+                    });
+                    vr = picked.result;
+                    if (picked.usedFallback) write("резерв визуального приёмщика: " + picked.model + "\n");
+                }
+                const vText = vr && String(vr.text || "").trim() ? vr.text : "вердикта нет: " + (vr && vr.err ? shortVisualError(vr.err) : "снимать нечего — " + shotsSummary(shots));
+                write("── ревьюер V · " + vModel + " ──\n" + vText + "\n");
+            }
+            if (stderrNotes.length)
+                write("── вывод рантайма (stderr) ──\n" + stderrNotes.join("\n") + "\n");
         } };
     return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step], extra: { auto: true } });
 }
@@ -311,18 +411,44 @@ export function reviewToChat(job) {
 export function parseReview(job) {
     // Разбор идёт только по ответу: блок вывода рантайма отрезаем, иначе «ВЕРДИКТ:» из рассуждений модели (в stderr)
     // перебивает настоящий, и в замечания слотам уходит черновик из мыслей, а не ревью.
-    const log = readLog(job.id).replace(ANSI, "").split(/^── вывод рантайма \(stderr\) ──$/m)[0],
-        ms = [...log.matchAll(/ВЕРДИКТ:\s*\**\s*(ЗА|ВОПРОСЫ|ПРОТИВ)/g)],
-        m = ms.pop();
-    if (!m) {
+    const log = readLog(job.id).replace(ANSI, "").split(/^── вывод рантайма \(stderr\) ──$/m)[0];
+    // Кворум: ответ каждого ревьюера идёт своим блоком «── ревьюер A · модель ──»; у одиночного ревью блоков нет.
+    const blocks = log.split(/^── ревьюер /m).slice(1), votes = [];
+    for (const b of blocks) {
+        const head = b.slice(0, b.indexOf("\n")), ms = [...b.matchAll(/ВЕРДИКТ:\s*\**\s*(ЗА|ВОПРОСЫ|ПРОТИВ)/g)], m = ms.pop();
+        votes.push({
+            name: head.slice(0, 1),
+            model: (head.match(/·\s*(.+?)\s*$/)?.[1] || "").trim(),
+            verdict: m ? m[1] : "",
+            text: m ? b.slice(m.index).split(/\n── (ok|fail)/)[0].trim().slice(0, 4000) : "",
+        });
+    }
+    const q = blocks.length ? votes : (() => {
+        const ms = [...log.matchAll(/ВЕРДИКТ:\s*\**\s*(ЗА|ВОПРОСЫ|ПРОТИВ)/g)], m = ms.pop();
+        return m ? [{ name: "", model: "", verdict: m[1], text: log.slice(m.index).split(/\n── (ok|fail)/)[0].trim().slice(0, 6000) }] : [];
+    })();
+    const ms = [...q].filter((v) => v.verdict), uniq = [...new Set(ms.map((v) => v.verdict))];
+    if (!ms.length || uniq.length === 0) {
         job.status = job.cancelled ? "cancelled" : "fail";
         job.summary = "ревьюер не дал вердикта: " + (job.summary || "");
         logEvent("review.verdict", { tree: job.tree, id: job.id, verdict: "" });
         return;
     }
-    const text = log.slice(m.index).split(/\n── (ok|fail)/)[0].trim().slice(0, 6000);
-    job.review = { verdict: m[1], text };
-    job.status = m[1] === "ЗА" ? "ok" : "fail";
-    logEvent("review.verdict", { tree: job.tree, id: job.id, verdict: m[1] });
-    job.summary = "ВЕРДИКТ: " + m[1] + ((text.split("\n").find((l) => /^\s*-/.test(l)) || "").replace(/^\s*-\s*/, " · ").slice(0, 200));
+    // Ревьюер, который не дал вердикта (упал, упёрся в лимит), воздерживается: кворум работает по живым голосам,
+    // а воздержание видно в голосах и в summary. Расхождение живых голосов по-прежнему уходит автору вопросами.
+    const missing = q.filter((v) => !v.verdict);
+    const verdict = uniq.length > 1 ? "ВОПРОСЫ" : uniq[0];
+    const text = q
+        .map((v) => (blocks.length
+            ? "── ревьюер " + v.name + (v.model ? " · " + v.model : "") + " — ВЕРДИКТ: " + (v.verdict || "нет ответа (воздержался)") + " ──\n" + v.text
+            : v.text))
+        .join("\n\n")
+        .slice(0, 6000);
+    const abstain = missing.length ? " · воздержались: " + missing.map((v) => v.name).join(", ") : "";
+    job.review = { verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict })) };
+    job.status = verdict === "ЗА" ? "ok" : "fail";
+    logEvent("review.verdict", { tree: job.tree, id: job.id, verdict, votes: job.review.votes });
+    const votesLine = q.length > 1 ? " (кворум: " + q.map((v) => v.name + "=" + (v.verdict || "—")).join(", ") + abstain + ")" : "";
+    const firstItem = (text.split("\n").find((l) => /^\s*-/.test(l)) || "").replace(/^\s*-\s*/, " · ").slice(0, 200);
+    job.summary = "ВЕРДИКТ: " + verdict + votesLine + firstItem;
 }

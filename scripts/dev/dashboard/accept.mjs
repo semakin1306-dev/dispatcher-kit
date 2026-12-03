@@ -306,6 +306,14 @@ export async function acceptAsk(keys) {
     for (const t of list) {
         if (askLive(t))
             continue;
+        // Три «спросить чек-лист» на одном отпечатке кода — четвёртый не ставим (BL-0056).
+        const cap = askCapReached(jobList(), { tree: t.key, fp: (t.fp || (t.verdict && t.verdict.fp)) || "" });
+        if (cap.reached) {
+            logEvent("accept.ask.cap", { tree: t.key, n: cap.n });
+            (S.acc[accKey(t)] || {}).raw = "чек-лист спрашивали " + cap.n + " раза на этом коде — четвёртый не ставлю: пусть слот покажет, что изменил";
+            saveAcc();
+            continue;
+        }
         const ak = t.wagonOf || t.key; // вагон поезда — чек-лист у агента поезда
         if (!agentCwd(ak)) {
             accEnsure(t).raw = "Папки слота нет (слот в архиве): чек-лист у агента не спросить. Поднимите слот или проверьте по плану волны.";
@@ -470,6 +478,21 @@ export function applyAcceptRun(job, results, keys, onlyMap = null) {
  * Поставить прогон приёмки. keys — волны (null — все ждущие); item — один пункт («i3»); only — { "<номер>": ["i1"] } или
  * true (красные пункты прошлых прогонов). headed — из прежнего интерфейса, не используется.
  */
+/** Поставить приёмку по волнам отдельными прогонами: их разбирают машины параллельно, как части полного прогона. */
+export async function acceptRunSharded(keys) {
+    const list = accWaves().filter((t) => !keys || keys.includes(t.key));
+    const out = [];
+    for (const t of list) {
+        try {
+            out.push(await acceptRunJob([t.key], false, null, null));
+        }
+        catch (e) {
+            out.push({ error: e.message, key: t.key });
+        }
+    }
+    return out;
+}
+
 export async function acceptRunJob(keys, headed, item, only) {
     if (!PROJECT.accept.run)
         throw new Error("команда приёмки не задана (accept.run в dispatcher.project.json)");
@@ -527,13 +550,23 @@ export async function acceptRunJob(keys, headed, item, only) {
                 show: PROJECT.accept.run + (STAND_URL ? "  (стенд " + STAND_URL + ")" : ""),
                 cwd: MAIN,
                 js: async (write, job) => {
+                    // Прогресс приёмки: сколько пунктов уже разобрано и на каком тесте/волне идёт прогон.
+                    const itemsTotal = ws.reduce((n, t) => n + (((S.acc[accKey(t)] || {}).items || []).length), 0) || null;
+                    job.prog = { kind: "marks", done: 0, total: itemsTotal, approx: !itemsTotal, unit: "пунктов", phase: "прогон приёмки" };
+                    const writeP = (s2) => {
+                        for (const m of String(s2).matchAll(/WV-\d{4}[^\n]{0,80}/g)) {
+                            job.prog.done++;
+                            job.prog.phase = m[0].trim();
+                        }
+                        write(s2);
+                    };
                     const run = (step, w) => spawnStep(job, step, w), waves = ws.map((t) => t.wave || t.branch || t.key);
                     const rd = await waitStandReady({ write, run });
                     if (!rd.ok)
                         throw new Error("стенд не готов после " + rd.tries + " попыток (" + rd.why + ") — приёмку не запускаю, пункты не тронуты");
                     if (rd.tries > 1)
                         write("стенд готов: " + rd.why + "\n");
-                    const r = await runAcceptCommand({ env, waves, write, run });
+                    const r = await runAcceptCommand({ env, waves, write: writeP, run });
                     const sum = applyAcceptRun(job, r.results, accKeys, only || null);
                     // пункты, упавшие на пределе запросов стенда (429), — пауза и повтор только их (accept.retry)
                     const rt = PROJECT.accept.retry, still = new Set(r.results.filter((x) => x.st === "bad").map((x) => x.wave + "|" + x.id));
@@ -592,7 +625,15 @@ export function acceptBrief() {
         waves: ws,
         waiting: ws.filter((w) => !w.verdict && w.itemsN).length,
         tiles: [],
-        run: run && !FINAL.includes(run.status) ? { id: run.id, status: run.status, waves: run.accWaves || [] } : null,
+        run: run && !FINAL.includes(run.status)
+            ? {
+                  id: run.id,
+                  status: run.status,
+                  waves: run.accWaves || [],
+                  prog: run.prog || null,
+                  live: run.prog ? { n: run.prog.done, of: run.prog.total, wave: run.prog.phase || "" } : null,
+              }
+            : null,
     };
 }
 
@@ -634,7 +675,17 @@ export function acceptPublic() {
     });
     const run = lastRun();
     return { ...common(), waves, stand: dep ? { job: dep.id, at: dep.endedAt } : null, shard: null, tiles: [],
-        run: run ? { id: run.id, status: run.status, at: run.endedAt || run.startedAt || run.queuedAt, summary: run.summary || "", waves: run.accWaves || [] } : null };
+        run: run
+            ? {
+                  id: run.id,
+                  status: run.status,
+                  at: run.endedAt || run.startedAt || run.queuedAt,
+                  summary: run.summary || "",
+                  waves: run.accWaves || [],
+                  prog: run.prog || null,
+                  live: run.prog ? { n: run.prog.done, of: run.prog.total, wave: run.prog.phase || "" } : null,
+              }
+            : null };
 }
 
 // ───────────────────────────── итоги агентам ─────────────────────────────
@@ -725,6 +776,11 @@ export async function acceptOp(b) {
                 )
               : null;
         try {
+            if (b.shard) {
+                const jobs = await acceptRunSharded(keysOf());
+                const ok = jobs.filter((j) => j && j.id);
+                return { code: 200, body: { ok: true, sharded: true, count: ok.length, ids: ok.map((j) => j.id), message: "Приёмка поставлена по волнам: " + ok.length + " прогонов" } };
+            }
             const j = await acceptRunJob(keysOf(), false, b.item ? String(b.item) : null, only);
             return { code: 200, body: { ok: true, id: j.id, message: "Приёмка в очереди" } };
         }

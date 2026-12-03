@@ -90,3 +90,16 @@ export function epicRulesCheck({ epics = openEpics(), send = null, force = false
     }
     return out;
 }
+
+/** Слот без плана волны и без решения владельца не создаём (BL-0187). */
+export function slotCreateGuard({ hasPlan = false, decisionId = "", forceOwner = false } = {}) {
+    if (hasPlan || decisionId || forceOwner) return { ok: true, why: forceOwner && !hasPlan && !decisionId ? "создано по --force-owner (событие в журнал)" : "" };
+    return { ok: false, why: "нужен план волны или слово владельца (решение <id>); обход — явным флагом --force-owner" };
+}
+
+/** План волны готов к выдаче вагона: есть в git и доехал до машины слота (BL-0094). */
+export function planReady({ inGit = false, onServer = true } = {}) {
+    if (!inGit) return { ok: false, why: "план есть локально, но не закоммичен" };
+    if (!onServer) return { ok: false, why: "план не доехал до сервера: автопуш не прошёл" };
+    return { ok: true, why: "" };
+}

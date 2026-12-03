@@ -245,7 +245,7 @@ describe("счётчики эпика ", () => {
         ];
         const c = epicCounters({ epic: E, events: [], runs, from: at(0), to: at(5) });
         assert.deepEqual(c.regress, { runs: 5, min: 41, done: 3, doneMin: 16, lost: 2, lostMin: 25 });
-        assert.deepEqual(c.review, { runs: 2, questions: 1 });
+        assert.deepEqual(c.review, { runs: 2, questions: 1, za: 0, protiv: 0, infra: 0, infraMin: 0 });
         assert.deepEqual(c.security, { runs: 2, min: 10 });
         assert.equal(c.runs, 13);
     });
@@ -297,7 +297,7 @@ describe("счётчики эпика ", () => {
         const runs = [run("r1", "tr2-c", "review", "fail", 3, { review: { verdict: "ВОПРОСЫ" } }), run("r2", "tr2-c", "web-test", "ok", 2), run("x", "s1-c", "review", "fail", 3),
             run("st", "orchestrator-staging", "accept-run", "ok", 30, { epic: "ep" })];
         const c = epicCounters({ epic: E, events: [], runs, from: at(0), to: at(5) });
-        assert.deepEqual(c.review, { runs: 1, questions: 1 }, "s1 не поезд — s1-c не его дерево");
+        assert.deepEqual(c.review, { runs: 1, questions: 1, za: 0, protiv: 0, infra: 0, infraMin: 0 }, "s1 не поезд — s1-c не его дерево");
         assert.equal(c.runs, 2);
     });
     test("вопрос оркестратора не закрывается его же следующим ходом; переспрос при открытом — не новое ожидание", () => {

@@ -2,7 +2,7 @@
 // при смене харнеса/провайдера и предупреждение о ключе провайдера.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergeModels, modelsFor, providersForHarness, warnForProvider } from "./ui/agent-settings-rules.js";
+import { mergeModels, modelsFor, modelsOfProvider, pickProvider, providerOfRoute, providersForHarness, warnForProvider } from "./ui/agent-settings-rules.js";
 
 const API = {
     providers: [
@@ -53,4 +53,24 @@ test("предупреждение провайдера: нужен <ENV>, ин�
     assert.equal(warnForProvider(API.providers[0]), "нужен POLZA_AI_API_KEY");
     assert.equal(warnForProvider(API.providers[1]), "");
     assert.equal(warnForProvider(null), "");
+});
+
+test("провайдер роли — из маршрута: deepseek-official показываем как deepseek, мусор — пусто", () => {
+    assert.equal(providerOfRoute('["plusvibe","deepseek-v4.1-flash-1017"]'), "plusvibe");
+    assert.equal(providerOfRoute('["deepseek-official","deepseek-v4-flash"]'), "deepseek");
+    assert.equal(providerOfRoute("не маршрут"), "");
+    assert.equal(providerOfRoute(""), "");
+});
+
+test("провайдер для селекта: названный, если есть, иначе первый из списка", () => {
+    assert.equal(pickProvider(API.providers, "openrouter"), "openrouter");
+    assert.equal(pickProvider(API.providers, "нет-такого"), "polza");
+    assert.equal(pickProvider([], "polza"), "polza");
+    assert.equal(pickProvider(null, ""), "");
+});
+
+test("модели провайдера: [{id,label}], неизвестный провайдер — пусто", () => {
+    assert.deepEqual(modelsOfProvider(API.providers, "polza"), [{ id: '["polza","deepseek/deepseek-v4.1-flash"]', label: "DeepSeek 4.1 Flash (Polza)" }]);
+    assert.deepEqual(modelsOfProvider(API.providers, "нет-такого"), []);
+    assert.deepEqual(modelsOfProvider(null, "polza"), []);
 });

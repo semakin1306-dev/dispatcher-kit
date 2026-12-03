@@ -320,8 +320,20 @@ export async function ownerAnswer(tree, answer, id, { via = "" } = {}) {
         // ответ владельца — с пометкой источника: по ней owner-word.mjs решает, на что слово годится
         await sendUserText(tree, text, { by: via || "", owner: true });
     }
+    // Один вопрос — одна карточка, но ответ нужен всем подписчикам: «спрошено также Т2, П4» (BL-0041).
+    if (SINK !== "log") {
+        for (const other of (it.asked || []).filter((x) => x && x !== tree)) {
+            try {
+                await sendUserText(other, "[Ответ владельца на общий вопрос, заданный несколькими слотами]\n" + ans, { by: via || "", owner: true });
+                logEvent("owner.answer.subscriber", { key: other, of: tree, chars: ans.length });
+            }
+            catch (e) {
+                console.error("ответ подписчику " + other + ":", e.message);
+            }
+        }
+    }
     logEvent("owner.answer", { key: tree, route, sid: it.sid || null, live: a && a.sessionId ? a.sessionId : null, chars: ans.length, logged: SINK === "log", ...(via ? { via } : {}) });
-    keepCards((x) => !(x.tree === tree && (x.kind === "ownerq" || x.kind === "slotstart")));
+    keepCards((x) => !((x.tree === tree || (it.asked || []).includes(x.tree)) && x.kind === "ownerq") && !(x.tree === tree && x.kind === "slotstart"));
     saveInbox();
     for (const fn of answerHooks) {
         try {

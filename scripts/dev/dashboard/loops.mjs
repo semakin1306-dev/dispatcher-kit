@@ -341,6 +341,9 @@ export const MERGE_WAITABLE = new Set(["sec", "regress", "review"]);
 export const MERGE_TRANSIENT = new Set(["clean"]);
 export const MERGE_LABEL = { sec: "гарды", regress: "регресс", review: "ревью" };
 
+/** Готовая фраза ответа владельцу на отказ влива: её можно просто повторить (BL-0186). */
+export const mergePhrase = (tag) => (tag ? "Готово к вливу: " + tag + ". Ответьте «влей " + tag + "»." : "");
+
 export function mergeArm({ fails = [], force = false, on = true }) {
     if (!on || force || !fails.length)
         return { arm: false };

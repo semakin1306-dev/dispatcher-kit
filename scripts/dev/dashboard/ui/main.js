@@ -4,6 +4,7 @@ import { $, applyBusy, applyTheme, btnKey, call, CK_ICON, copyText, CP_ICON, ls,
 import { applyView, press, render } from "./render.js";
 import { manyMsg, runAsk, runMany, runPayload, started } from "./run.js";
 import { refresh, startData, treeOf } from "./data.js";
+import { mountCraneFx } from "./crane-fx.js";
 import { GFOLD, linesList, renderKanban, runRegress, slotGroup, stgTasks } from "./lines.js";
 import { agentCommit, DISM, failedUnresolved, openNewEpic, renderTasks, runGuards } from "./tasks.js";
 import { actBtn, applyPm, bnavBadges, ICONS, openKeyHelp, PM_Q, RAILM, railList, renderSide, setPv, setRail } from "./side.js";
@@ -1123,7 +1124,7 @@ document.addEventListener("click", async (e) => {
         else if (a === "accask")
             press("accask", () => call("/api/accept", { op: "ask" }), (r) => r.message);
         else if (a === "accrun")
-            press("accrun|" + (el.dataset.key || ""), () => call("/api/accept", { op: "run", keys: el.dataset.key ? [el.dataset.key] : null }), (r) => r.message);
+            press("accrun|" + (el.dataset.key || "") + (el.dataset.shard || ""), () => call("/api/accept", { op: "run", keys: el.dataset.key ? [el.dataset.key] : null, shard: !!el.dataset.shard }), (r) => r.message);
         else if (a === "mwcancel") {
             const k = el.dataset.tree;
             if (confirm("Снять ожидание ВЛИТЬ у " + ((treeOf(k) || {}).tag || k) + "? Диспетчерская не вольёт сама, слово владельца по этому слоту погаснет."))
@@ -1323,6 +1324,7 @@ $("fetchBtn").onclick = async () => {
 $("app").classList.toggle("nosb", !SIDEBAR);
 installBacklog();
 startData();
+mountCraneFx(); // кран у вагона: один rAF на страницу, крюк движется только при работающем процессе
 setInterval(() => drawer && (!logFinal || Date.now() - logAt > 10000) && pollLog(), 1000);
 bindOrderDnd({ press, call, refresh });
 

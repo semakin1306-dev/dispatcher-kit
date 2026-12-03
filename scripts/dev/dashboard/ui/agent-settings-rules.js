@@ -60,3 +60,27 @@ export function warnForProvider(provider) {
         return "";
     return "нужен " + (Array.isArray(env) ? env.join(", ") : String(env));
 }
+
+/** Провайдер, которым идёт маршрут: первый элемент JSON-массива; `deepseek-official` в окне — `deepseek`. */
+export function providerOfRoute(routeText) {
+    try {
+        const v = JSON.parse(String(routeText || ""));
+        const id = Array.isArray(v) && typeof v[0] === "string" ? v[0] : "";
+        return id === "deepseek-official" ? "deepseek" : id;
+    }
+    catch {
+        return "";
+    }
+}
+
+/** Провайдер для селекта: названный, если он есть в списке, иначе первый (пустой список — как есть). */
+export function pickProvider(providers, id) {
+    const list = Array.isArray(providers) ? providers.filter(Boolean) : [];
+    return list.some((p) => p.id === id) ? id : list.length ? list[0].id : String(id || "");
+}
+
+/** Модели провайдера по его id: [{ id, label }]. */
+export function modelsOfProvider(providers, providerId) {
+    const p = (Array.isArray(providers) ? providers : []).find((x) => x && x.id === providerId);
+    return normModels(p && p.models);
+}

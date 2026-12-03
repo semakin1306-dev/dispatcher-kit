@@ -1,7 +1,7 @@
 // auto-merge.mjs — исполнитель автовлива ветки в staging и автоподтягивания staging при конфликте. Работает только при
 // включённом settings.autoMerge; проверки перед вливом — те же, что у кнопки «Влить».
 import { DRY, logEvent, settings } from "./config.mjs";
-import { addCard, ibId, saveInbox } from "./inbox.mjs";
+import { addCard, addOwnerQuestion, ibId, saveInbox } from "./inbox.mjs";
 import { jobList } from "./jobs.mjs";
 import { agents, push, sendWhenFree } from "./agents.mjs";
 import { snapNow, rebuildOne } from "./snapshot.mjs";
@@ -136,7 +136,7 @@ function askDone(t) {
     askedEscalated.set(t.key, t.fp);
     const wave = t.wagon || t.wave || "", mins = Math.round((Date.now() - asked.at) / 60000);
     logEvent("merge.auto.silent", { tree: t.key, fp: t.fp, wave, min: mins });
-    addCard({
+    addOwnerQuestion({
         id: ibId(),
         kind: "ownerq",
         tree: t.key,

@@ -24,6 +24,7 @@
 import { MAIN, PROJECT, fwd } from "../slots.mjs";
 import { canonInput, runGate } from "./loops.mjs";
 import { killTree as killTreeW, lowerPriority, spawn } from "./spawner.mjs";
+import { classifyInfra, infraAdvice, preflight } from "./preflight.mjs";
 import fs from "node:fs";
 import { rewriteJsonl } from "./store.mjs";
 import path from "node:path";
@@ -647,6 +648,20 @@ export async function runJob(job) {
     }
     // место уже известно: шаги этого места (до таймеров и лога — сбой здесь ничего не оставляет висеть)
     const steps = stepsFor(job);
+    // Преflight: в сломанном окружении дешёвый отказ лучше 100 секунд красного прогона, который потом
+    // принимают за ошибку кода. Помечаем провал как инфраструктурный, станция скажет об этом прямо.
+    if (!job.force && !job.runOn) {
+        const pf = preflight({ task: job.task });
+        if (!pf.ok) {
+            job.status = "fail";
+            job.startedAt = job.endedAt = Date.now();
+            job.envFail = pf.kind || "prepare";
+            job.summary = "инфраструктура: " + pf.problems[0] + (infraAdvice(job.envFail) ? " — " + infraAdvice(job.envFail) : "");
+            logEvent("job.preflight", { id: job.id, tree: job.tree, task: job.task, kind: job.envFail, problem: pf.problems[0] });
+            save();
+            return;
+        }
+    }
     job.status = "running";
     job.startedAt = Date.now();
     job.waitReason = "";
@@ -891,6 +906,15 @@ export async function runJob(job) {
     const totals = specAware(job.task) ? parseTaskLog(tail, job.task).totals : [];
     const key = totals.length ? totals : lines.filter((l) => /(Tests?:|Test Suites:|Test Files|passed|failed|FAIL|✗|OK —)/.test(l));
     job.summary = (key.length ? key.slice(-2) : lines.slice(-2)).join("  ·  ").slice(0, 260);
+    // Провал по инфраструктуре (ENOENT, dk_prepare, потолок памяти) — не красный код: помечаем, чтобы станция и
+    // статистика отличали его от дефекта в правке.
+    if (job.status === "fail" && !job.envFail && !job.infra) {
+        const kind = classifyInfra(job.summary + "\n" + tail.slice(-4000));
+        if (kind) {
+            job.envFail = kind;
+            job.summary = "инфраструктура (" + kind + "): " + job.summary + (infraAdvice(kind) ? " — " + infraAdvice(kind) : "");
+        }
+    }
     if (job.infra)
         job.summary = "удалённая машина недоступна: " + job.infraWhy + " — не поломка кода, прогон вернётся в очередь сам" + ((job.infraTry || 0) >= 3 ? " (повторов исчерпано)" : "");
     if (job.na)

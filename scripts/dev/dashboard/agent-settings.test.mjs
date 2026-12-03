@@ -22,24 +22,26 @@ const copy = () => {
 };
 const POLZA = '["polza","deepseek/deepseek-v4.1-flash"]';
 
-test("каталог: три харнеса, у acp три провайдера, у каждой модели маршрут — валидный JSON и подпись", () => {
+test("каталог: четыре харнеса, у acp провайдеры каталога, у каждой модели маршрут — валидный JSON и подпись", () => {
     const c = catalog();
-    assert.deepEqual(c.harnesses.map((h) => h.id), ["claude", "codex", "acp"]);
-    assert.deepEqual(c.harnesses.map((h) => h.label), ["Claude Code", "Codex CLI", "DeepSeek Harness"]);
-    assert.deepEqual(c.providers.map((p) => p.id), ["deepseek", "deepseek-account", "polza"]);
+    assert.deepEqual(c.harnesses.map((h) => h.id), ["claude", "codex", "acp", "opencode"]);
+    assert.deepEqual(c.harnesses.map((h) => h.label), ["Claude Code", "Codex CLI", "DeepSeek Harness", "opencode CLI"]);
+    assert.deepEqual(c.providers.map((p) => p.id), ["deepseek", "deepseek-account", "polza", "plusvibe", "opencode", "opencode-go-key"]);
     assert.equal(c.providers.find((p) => p.id === "deepseek").requiresEnv, "DEEPSEEK_API_KEY");
     assert.equal(c.providers.find((p) => p.id === "polza").requiresEnv, "POLZA_AI_API_KEY");
     assert.equal(c.providers.find((p) => p.id === "deepseek-account").requiresEnv, undefined);
     assert.deepEqual(c.models.claude.map((m) => m.id), ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"]);
     assert.deepEqual(c.models.codex, []);
     const routes = c.models.acp.map((m) => JSON.parse(m.id));
-    assert.deepEqual(routes, [
+    assert.ok(routes.length >= 5, "маршруты ACP на месте");
+    assert.deepEqual(routes.slice(0, 5), [
         ["deepseek-official", "deepseek-v4-flash"],
         ["deepseek-account", "deepseek-flash"],
         ["deepseek-account", "deepseek-v4-pro"],
         ["polza", "deepseek/deepseek-v4.1-flash"],
         ["polza", "deepseek/deepseek-v4-pro"],
     ]);
+    assert.ok(routes.every((r) => Array.isArray(r) && r.length === 2), "у каждого маршрута пара [провайдер, модель]");
     for (const m of c.models.acp) {
         assert.ok(m.label, "у маршрута " + m.id + " есть подпись");
         assert.equal(m.provider, JSON.parse(m.id)[0]);
@@ -58,9 +60,15 @@ test("current: провайдер acp — первый элемент маршр
     assert.equal(current({ agent: { runtime: "acp", models: { slot: '["polza"]' } } }).provider, "", "не пара — не маршрут");
     assert.equal(current({ agent: { runtime: "claude", models: { slot: POLZA } } }).provider, "");
     assert.deepEqual(current({ agent: { runtime: "acp", bin: "dsh", proxy: "", models: { slot: POLZA, orch: POLZA, review: "" } } }),
-        { runtime: "acp", provider: "polza", bin: "dsh", proxy: "", models: { orch: POLZA, slot: POLZA, review: "" } });
+        { runtime: "acp", provider: "polza", providers: { orch: "polza", slot: "polza", review: "" },
+            runtimes: { orch: "acp", slot: "acp", review: "acp" }, bin: "dsh", proxy: "",
+            models: { orch: POLZA, slot: POLZA, review: "" } });
     assert.deepEqual(current({ agent: { runtime: "claude", bin: "claude", proxy: "http://127.0.0.1:3129", models: { orch: "claude-opus-5-5" } } }),
-        { runtime: "claude", provider: "", bin: "claude", proxy: "http://127.0.0.1:3129", models: { orch: "claude-opus-5-5", slot: "", review: "" } });
+        { runtime: "claude", provider: "", providers: {},
+            runtimes: { orch: "claude", slot: "claude", review: "claude" }, bin: "claude",
+            proxy: "http://127.0.0.1:3129", models: { orch: "claude-opus-5-5", slot: "", review: "" } });
+    const solo = current({ agent: { runtime: "acp", models: { slot: POLZA } } });
+    assert.equal(solo.models.reviewB, undefined, "ревьюер Б: без настройки роли в снимке нет");
 });
 
 test("save: меняет рантайм, bin и модели, пишет .prev, прочие ключи целы, loadProject проходит", () => {
@@ -69,7 +77,9 @@ test("save: меняет рантайм, bin и модели, пишет .prev, 
     assert.deepEqual(r, {
         ok: true,
         needsRestart: true,
-        current: { runtime: "acp", provider: "polza", bin: "dsh", proxy: "", models: { orch: POLZA, slot: POLZA, review: "" } },
+        current: { runtime: "acp", provider: "polza", providers: { orch: "polza", slot: "polza", review: "" },
+            runtimes: { orch: "acp", slot: "acp", review: "acp" }, bin: "dsh", proxy: "",
+            models: { orch: POLZA, slot: POLZA, review: "" } },
     });
     assert.equal(fs.readFileSync(f + ".prev", "utf8"), before, "бэкап — прежний файл целиком");
     const raw = JSON.parse(fs.readFileSync(f, "utf8"));

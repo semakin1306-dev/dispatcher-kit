@@ -29,6 +29,7 @@ import {
     factsDelta,
     guardViolations,
     mergeArm,
+    mergePhrase,
     mergeWaitStep,
     parseRunList,
     redGroupNote,
@@ -483,7 +484,7 @@ export const ORCH_STEP_MS = Number(process.env.DASH_ORCH_STEP_MS) || 120000;
 
 // Внешние шаги команд оркестратора одним объектом: тесты подменяют их (проверку влива, постановку задачи, отправку) и
 // проверяют разбор команд без git и без агентов.
-export const _orchSteps = { preflight, recipe: (action, o) => recipe(action, o), agentCommit: (k) => agentCommit(k), reset: (o) => slotReset(o), enqueue: (o) => enqueue(o),
+export const _orchSteps = { preflight, mergePhrase, recipe: (action, o) => recipe(action, o), agentCommit: (k) => agentCommit(k), reset: (o) => slotReset(o), enqueue: (o) => enqueue(o),
     send: (key, msg, about) => {
         if (!DRY)
             sendWhenFree(key, msg, about);
@@ -908,7 +909,8 @@ async function orchGitRun(a, text, fails, flush = () => { }, turn = "") {
                         bad.map((c) => c.text + (c.detail ? " (" + c.detail + ")" : "")).join("; ") +
                         (fail.some((c) => FORCE_SOFT.has(c.id)) && !force
                             ? ". " + forceSoftText().replace(/^./, (c) => c.toUpperCase()) + " снимаются словом владельца «принудительно»."
-                            : ""),
+                            : "") +
+                        " " + _orchSteps.mergePhrase(t.tag),
                     false,
                 );
                 continue;

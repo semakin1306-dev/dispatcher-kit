@@ -1,0 +1,35 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+const R = await import("./inbox-rules.mjs");
+
+test("нормализация: регистр, пунктуация, нумерация пунктов", () => {
+    assert.equal(R.normQuestion("1) Влить WV-1208?"), "влить wv-1208");
+    assert.equal(R.normQuestion("  влить   wv-1208!  "), "влить wv-1208");
+    assert.equal(R.normQuestion("2. Можно «влить»?"), "можно влить");
+});
+
+test("ключи вопроса: волна, решение, файл", () => {
+    assert.deepEqual(R.questionKeys("Влить WV-1208 по Р4 в apps/x.ts?").sort(), ["apps/x.ts", "WV-1208", "Р4"].sort());
+});
+
+test("склейка: точное совпадение и общая сущность, закрытые пропускаются", () => {
+    const cards = [
+        { kind: "ownerq", tree: "П1", text: "1) Влить WV-1208?" },
+        { kind: "ownerq", tree: "П2", text: "Влить wv-1208 в staging?", },
+        { kind: "ownerq", tree: "П3", text: "Влить WV-1208?", closed: true },
+    ];
+    const a = R.findDuplicateQuestion(cards, "влить WV-1208", { ignoreTree: "П1" });
+    assert.ok(a && a.card.tree === "П2", "своё дерево не считается повтором");
+    assert.equal(R.findDuplicateQuestion([{ kind: "ownerq", text: "Про цену?" }], "Про скидку?"), null);
+});
+
+test("подписка и возраст", () => {
+    const c = { tree: "П1", asked: [] };
+    R.subscribeQuestion(c, "Т2");
+    assert.deepEqual(c.asked, ["П1", "Т2"]);
+    const now = Date.UTC(2026, 11, 3, 12);
+    assert.equal(R.waitAge(now - 14 * 3600e3, now), "14 ч");
+    assert.equal(R.waitAge(now - 25 * 3600e3, now), "1 сут");
+    assert.equal(R.waitAge(now - 35 * 60e3, now), "35 мин");
+    assert.equal(R.oldestQuestion([{ kind: "ownerq", at: now - 3600e3, text: "a" }, { kind: "ownerq", at: now - 7200e3, text: "b" }], now).text, "b");
+});

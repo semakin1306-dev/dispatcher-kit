@@ -1,6 +1,7 @@
 // lines.js — линии веток: карточка ветки со станциями, тесты волны, регресс, сьюты, группы и фокус. Следующий шаг и
 // группу присылает сервер (view.mjs), здесь только показ.
 import { FOCUS, IN, OPEN, OPENCHAT, PENDING, S, SEL, SELK, setState } from "./state.js";
+import { stationFx } from "./station-fx.js";
 import { $, branchLabel, commitBusy, agentIcon, agentState, dur, esc, gateTasks, hasMain, ICON, modOn, runWhen, smart, SPIN, testTasks, toast } from "./core.js";
 import { press } from "./render.js";
 import { manyMsg, runMany } from "./run.js";
@@ -335,18 +336,34 @@ export function locoSvg(t, cs) {
     return `<svg class="locsvg" viewBox="-1 -2 21 18" aria-hidden="true">${smoke}<g transform="translate(19 0) scale(-1 1)">${body}${wheels}</g></svg><span class="locagi">${driverIcon(cs || agentState(t.key), 15)}</span>`;
 }
 
+
+
+/** Кран у станции: мачта, стрела, трос и крюк. Движение крюка задаёт JS (crane-fx.js) через --hook. */
+export function craneSvg() {
+    const bar = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1"/>`;
+    return `<svg class="cranesvg" viewBox="0 0 44 46" aria-hidden="true">${bar(2, 6, 4, 38)}${bar(0, 42, 12, 3)}` +
+        `<g class="jib">${bar(2, 6, 34, 4)}<g class="hook"><rect x="33" y="10" width="1.5" height="12"/>` +
+        `<path d="M31.5 22h4.5v3h-1.5v2.5h-1.5V25h-1.5z" fill="currentColor"/></g></g></svg>`;
+}
+
 const LOCO_AT = new Map();
 
 function animateLocos() {
     for (const tr of document.querySelectorAll(".track[data-k]")) {
-        const key = tr.dataset.k, sts = [...tr.querySelectorAll(":scope > .st")], k = sts.findIndex((b) => b.querySelector(".loco")), prev = LOCO_AT.get(key);
+        const key = tr.dataset.k, sts = [...tr.querySelectorAll(":scope > .st")], k = sts.findIndex((b) => b.querySelector(".wag")), prev = LOCO_AT.get(key);
         LOCO_AT.set(key, k);
         if (prev == null || k < 0 || prev === k || prev < 0 || prev >= sts.length || !sts[k].animate)
             continue;
-        const loco = sts[k].querySelector(".loco"), dx = sts[prev].getBoundingClientRect().left - sts[k].getBoundingClientRect().left;
-        loco.animate([{ transform: `translateX(${dx}px)` }, { transform: "translateX(0)" }], { duration: Math.min(2400, 450 + Math.abs(prev - k) * 380), easing: "cubic-bezier(.3,.1,.25,1)" });
-        loco.classList.add("arrive");
-        setTimeout(() => loco.classList.remove("arrive"), 2600);
+        // Вагон стоит у станции и сам никуда не едет: переезд — только в момент смены станции,
+        // от прежней позиции к новой, коротким ходом (без «поездки» по всему рельсу).
+        const wag = sts[k].querySelector(".wag, .wagchip"), dx = sts[prev].getBoundingClientRect().left - sts[k].getBoundingClientRect().left;
+        if (!wag || Math.abs(dx) > sts[k].getBoundingClientRect().width * 3) return;
+        wag.animate(
+            [{ transform: `translateX(${dx}px)` }, { transform: "translateX(0)" }],
+            { duration: Math.min(520, 260 + Math.abs(k - prev) * 90), easing: "cubic-bezier(.3,.8,.25,1)" },
+        );
+        wag.classList.add("arrive");
+        setTimeout(() => wag.classList.remove("arrive"), 560);
     }
 }
 
@@ -356,7 +373,22 @@ function track(t) {
     return `<div class="track" data-k="${esc(t.key)}" style="--c:${t.color}">${st.map((x, k) => {
         const cls = [x.done ? "done" : "", x.q ? "q" : "", k === cur ? "cur" : "", !x.done && k < far ? "skip" : "", running && k === cur ? "run" : "", queued && k === cur ? "qd" : "", k === cur && far >= 0 ? "reach" : ""].join(" ");
         const tip = `${x.label}: ${x.hint}\nКлик: ${x.source === "manual" ? "вернуть автоматическую отметку" : x.done ? "снять отметку вручную" : "отметить пройденной вручную"}`;
-        return `<button class="st ${cls}" data-act="stage" data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${k === cur ? `<span class="loco ${running || ((S.agents || {})[t.key] || {}).busy ? "go" : ""}" title="${running ? "поезд едет: идёт прогон" : ((S.agents || {})[t.key] || {}).busy ? "поезд едет: агент работает" : "поезд стоит: ждёт действия"}">${locoSvg(t)}</span>` : ""}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d">${x.done ? "✓" : x.q ? "?" : ""}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !x.done && k < far ? " ?" : ""}</span></button>`;
+        // На станции стоит вагон волны, как в ленте «В staging»: тот же цветной вагон с колёсами, без паровоза.
+        const busy = running || ((S.agents || {})[t.key] || {}).busy;
+        const fx = stationFx(x.id), here = k === cur;
+        // На вагоне — номер волны (WV-…), а не номер слота: слот виден по названию станции и подписи дерева.
+        // Номер волны: у поездов он в wagon, у обычных слотов — в wave (wv-1224 → WV-1224); тег слота (П1) — запасной.
+        const wave = String(t.wave || "").replace(/^wv-?/i, "").toUpperCase();
+        const tag = String(t.wagon || (wave ? "WV-" + wave : "") || t.tag || "");
+        // Крайние станции: вагон и кран сдвигаем внутрь, иначе карточка с overflow:hidden обрезает их по краю.
+        const edge = k === 0 ? " edge-l" : k === st.length - 1 ? " edge-r" : "";
+        // Вагон стоит у станции: колёса крутятся только когда идёт процесс. Рядом кран: он и работает с вагоном.
+        const wagon = here
+            ? `<span class="wagchip${busy ? " go" : ""}${edge}" style="--w:${t.color}" title="${esc(tag + (busy ? ": в работе" : ": ждёт действия"))}"><b>${esc(tag)}</b></span>` +
+              `<span class="cranefx${busy ? " go" : ""}${edge}" data-fx="${fx.cls}" title="${esc(busy ? fx.what : "кран ждёт: процесс не идёт")}">${craneSvg()}</span>`
+            : "";
+        const dotCls = here && busy ? " fx-" + fx.cls : "";
+        return `<button class="st ${cls}" data-act="stage" data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${wagon}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d${dotCls}">${x.done ? "✓" : x.q ? "?" : ""}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !x.done && k < far ? " ?" : ""}</span></button>`;
     }).join("")}</div>`;
 }
 
@@ -588,11 +620,13 @@ function line(t) {
     </div><div class="m3runs">${runsCol(t)}</div></div>` : "";
     return `<div class="ln" style="--c:${t.color}">
     <div class="top">
+      <div class="lhead">
       <div class="ttl n">${agentIcon(t.color, agentState(t.key), 20)} ${esc(t.tag)} · ${esc(t.title)}</div>
       <div class="who"><div class="br" title="${esc(t.branch)}">${esc(t.branch)}</div>${summaryRow(t)}</div>
-      ${orch ? `<div class="orchrow">Окно оркестратора: эпик, его план, общие файлы. Станций у него нет — это не волна.</div>` : t.train ? track(t) + trainQueue(t) : track(t)}
-        <div class="lnbrk"></div><div class="chips pills">${extraChips(t)}${staleChip(t)}${t.dirtyTracked ? `<span class="chip queued" title="изменённых отслеживаемых файлов">✎ ${t.dirtyTracked}</span>` : ""}${t.dirtyUntracked ? `<span class="chip" title="новых файлов">+${t.dirtyUntracked}</span>` : ""}${mine ? `<span data-act="log" data-id="${mine.id}" style="cursor:pointer" title="${esc(mine.label)}">${chipOf(mine)}</span>` : ""}</div>
+        <div class="chips pills">${extraChips(t)}${staleChip(t)}${t.dirtyTracked ? `<span class="chip queued" title="изменённых отслеживаемых файлов">✎ ${t.dirtyTracked}</span>` : ""}${t.dirtyUntracked ? `<span class="chip" title="новых файлов">+${t.dirtyUntracked}</span>` : ""}${mine ? `<span data-act="log" data-id="${mine.id}" style="cursor:pointer" title="${esc(mine.label)}">${chipOf(mine)}</span>` : ""}</div>
       <div class="acts">${t.hasCode === false && !orch ? (n && n.act === "train-wagon" ? wagonLaunchBtn(t) : "") : buildBtn(t) + presets + stageBtn}${changesBtn(t)}${t.verdict && t.verdict.merged && !(t.train && (t.wagonsView || []).some((w) => w.tone !== "done")) ? `<button class="sm" data-act="archive" data-tree="${esc(t.key)}" title="Ветка влита: убрать папку слота (node_modules, сборка), ветка и запись в реестре останутся">🗄 В архив</button>` : ""}${!orch && !t.readOnly && !(t.verdict && t.verdict.merged) ? autoTrainSwitch(t) : ""}${!orch && !t.readOnly && t.ahead > 0 ? `<button class="sm ghost ${PENDING.has("reset|" + t.key) ? "busy" : ""}" data-act="slotreset" data-tree="${esc(t.key)}" title="Сбросить ветку слота на staging: снять свои коммиты (тег-страховка backup/… на старый коммит), на всех машинах. Сначала покажет план; агент должен быть остановлен, прогонов и несохранённого — нет">↺ Сбросить…</button>` : ""}<button class="sm ghost" data-act="focus" data-tree="${esc(t.key)}" title="Фокус: только эта ветка (клавиша f)">⛶</button><button class="sm ghost" data-act="toggle" data-tree="${esc(t.key)}">${open ? "Свернуть ▲" : "Подробнее ▼"}</button></div>
+      </div>
+      <div class="lrail">${orch ? `<div class="orchrow">Окно оркестратора: эпик, его план, общие файлы. Станций у него нет — это не волна.</div>` : t.train ? track(t) + trainQueue(t) : track(t)}</div>
     </div>${body}</div>`;
 }
 

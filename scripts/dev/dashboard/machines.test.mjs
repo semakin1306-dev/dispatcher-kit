@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { createMachinesApi, groupWrap, initMachines, killScript, parseProbe, pidFileOf, pruneScript, rdir, repoScript, runBody, sshOpts } from "./machines.mjs";
+import { createMachinesApi, groupWrap, initMachines, killScript, localSwap, makeLocalLoad, parseProbe, pidFileOf, pruneScript, rdir, repoScript, runBody, sshOpts } from "./machines.mjs";
 import { setShardApi, shardApi } from "./shard.mjs";
 import { SPILL_MS } from "./slot-places.mjs";
 import { FAKE_BASH, fakeSsh } from "./fixtures/fake-ssh.mjs";
@@ -238,4 +238,15 @@ test("initMachines ставит реализацию машин в shardApi()", 
     assert.equal(shardApi().on, true);
     setShardApi(null);
     assert.equal(shardApi().on, false);
+});
+
+test("своп этой машины читается из /proc/meminfo: strain() видит перегрузку, а не только зависть памяти", () => {
+    const f = path.join(TMP, "meminfo.txt");
+    fs.writeFileSync(f, "MemTotal: 32000000 kB\nMemAvailable: 16000000 kB\nSwapTotal: 8388608 kB\nSwapFree: 6291456 kB\n");
+    assert.deepEqual(localSwap(f), { swapTotalGB: 8, swapUsedGB: 2 });
+    assert.deepEqual(localSwap(path.join(TMP, "нет-такого.txt")), {}, "нет файла — полей нет, своп считается нулевым");
+    fs.writeFileSync(f, "MemTotal: 32000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n");
+    assert.deepEqual(localSwap(f), {}, "свопа нет — поля не выдумываем");
+    const ld = makeLocalLoad(() => 1000)();
+    assert.match(String(ld.memTotalGB), /^\d/, "нагрузка этой машины по-прежнему считается");
 });

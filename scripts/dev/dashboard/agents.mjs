@@ -17,9 +17,10 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { ownerSaid } from "./orchlog.mjs"
-import { EPIC_CLI, EPIC_FILE, HOME, MAIN, PERSONA_PATH, PROJECT, REMOTE, WT, fwd } from "../slots.mjs"
+import { EPIC_CLI, EPIC_FILE, HOME, MAIN, PERSONA_PATH, PROJECT, REMOTE, WT, fwd, loadEpics } from "../slots.mjs"
 import { ORCH_ROTATE_TOKENS, heldLive, heldPut, orchWake, rotateDue } from "./loops.mjs"
 import { execFile, killTree, spawn } from "./spawner.mjs"
+import { fallbackModel, freeLimitRecent, isFreeModel, isLimitError, markFreeLimit } from "./balancer.mjs"
 import { readJson, saveJson } from "./store.mjs"
 import { S } from "./state.mjs"
 import { jobList } from "./jobs.mjs"
@@ -62,10 +63,58 @@ export const AGENTS_FILE = path.join(DATA, "agents.json")
 export const AGENT_IDLE_MIN = Number(process.env.DASH_AGENT_IDLE_MIN) || 1440
 
 /** Модели ролей из конфига проекта (`agent.models`); пусто — умолчание рантайма. */
-export const DEFAULT_MODEL = { orch: PROJECT.agent.models.orch || "", slot: PROJECT.agent.models.slot || "", review: PROJECT.agent.models.review || "" }
-/** Модель агента: выбор в чате → настройки страницы → конфиг проекта. Агент бэклога — как оркестратор, если не задан свой. */
+export const DEFAULT_MODEL = { orch: PROJECT.agent.models.orch || "", slot: PROJECT.agent.models.slot || "", review: PROJECT.agent.models.review || "", reviewB: PROJECT.agent.models.reviewB || "" }
+/** Харнес, назначенный самому слоту в реестре эпиков (`runtime`), или "" — слот идёт на харнес роли. */
+export function slotRuntime(key) {
+  if (!key || isOrch(key) || isBacklogKey(key)) return ""
+  const reg = loadEpics()
+  for (const e of reg.epics || []) {
+    const s = (e.slots || []).find((z) => z.slot === key)
+    if (s && typeof s.runtime === "string") return s.runtime
+  }
+  return ""
+}
+
+/** Настройки агента эпика из реестра (`epic.agent`): свои харнесы и модели ролей. */
+export function epicAgentOf(key) {
+  const id = epicOfKey(key)
+  if (!id) return {}
+  const e = (loadEpics().epics || []).find((x) => x.id === id)
+  return e && e.agent && typeof e.agent === "object" ? e.agent : {}
+}
+
+/** Харнес агента: свой у слота → свой у эпика → харнес роли из конфига проекта. */
+export function runtimeNameFor(key, project = PROJECT) {
+  const per = (project.agent && project.agent.runtimes) || {}
+  const epic = (epicAgentOf(key).runtimes) || {}
+  const role = isOrch(key) || isBacklogKey(key) ? "orch" : "slot"
+  return slotRuntime(key) || epic[role] || per[role] || project.agent.runtime
+}
+
+/** Модель, назначенная самому слоту в реестре эпиков (переопределение роли slot), или "": у слота может быть своя
+ *  модель — так на тестовых слотах сравнивают качество разных провайдеров, не трогая модель всей роли. */
+export function slotModel(key) {
+  if (!key || isOrch(key) || isBacklogKey(key)) return ""
+  const reg = loadEpics()
+  for (const e of reg.epics || []) {
+    const s = (e.slots || []).find((z) => z.slot === key)
+    if (s && typeof s.model === "string") return s.model
+  }
+  return ""
+}
+
+/** Модель агента: выбор в чате → модель слота → настройки страницы → конфиг проекта. Агент бэклога — как оркестратор. */
 export const modelFor = (key, model = "") => String(model || "").trim() || process.env.DASH_TEST_MODEL ||
+  slotModel(key) ||
+  epicModelOf(key) ||
   (isBacklogKey(key) ? settings.modelBacklog || settings.modelOrch || DEFAULT_MODEL.orch : isOrch(key) ? settings.modelOrch || DEFAULT_MODEL.orch : settings.modelSlot || DEFAULT_MODEL.slot)
+
+/** Модель роли из настроек эпика (`epic.agent.models.<роль>`): свой эпик — свои модели, конфиг проекта не трогаем. */
+export function epicModelOf(key) {
+  const a = epicAgentOf(key), m = a.models || {}
+  const role = isOrch(key) || isBacklogKey(key) ? "orch" : "slot"
+  return typeof m[role] === "string" ? m[role] : ""
+}
 
 /** Папка готовых стартовых сообщений слотов (не путать с текстами подсказок scripts/dev/prompts). */
 export const PROMPTS_DIR = path.join(WT, "_workspaces", "prompts")
@@ -439,7 +488,11 @@ export function onAgentMsg(a, ev) {
       return
     }
     case "limits": a.limits = { limit: ev.limit, util: ev.util, status: ev.status, resetsAt: ev.resetsAt, at: Date.now() }; return
-    case "stderr": a.lastErr = short(ev.text, 300); return
+    case "stderr": {
+      a.lastErr = short(ev.text, 300)
+      if (isLimitError(ev.text)) swapToFallback(a)
+      return
+    }
     case "error":
       a.dead = true; a.busy = false; releaseShared(a.key)
       try { logEvent("agent.start.error", { key: a.key, error: short(ev.message, 200) }) } catch { /* журнал */ }
@@ -693,13 +746,18 @@ export async function startAgent(key, { resume = false, model = "" } = {}) {
   if (DRY) throw new Error("сухой режим: агенты не запускаются")
   if (isBacklogKey(key)) await prepareBacklogTree() // дерево кода агента бэклога — до запуска
   const cwd = agentCwd(key); if (!cwd) throw new Error("у слота нет папки")
-  const rt = runtime()
+  const rt = runtime(runtimeNameFor(key))
   let mem = null; try { mem = await memInfo() } catch { /* монитора машины нет — без проверки памяти */ }
   if (mem && mem.freeCommitGB < 1.5) throw new Error(`мало памяти для агента: свободно ${mem.freeCommitGB.toFixed(1)} ГБ лимита выделения (нужно ~1,5)`)
   if (slotAgentKey(key)) makeRoom(key)
   const prevS = sessions()[key]
   const sid = resume && !process.env.DASH_TEST_NO_RESUME ? (prevS && prevS.id) || (rt.latestSession(cwd) || {}).id || null : null // DASH_TEST_NO_RESUME — пробы не трогают настоящие сессии
   model = modelFor(key, model)
+  // Бесплатная модель и лимит уже ловили в этом процессе — не тратим ход на заведомый отказ, стартуем на резерве.
+  let presetFallback = ""
+  if (slotAgentKey(key) && isFreeModel(model) && freeLimitRecent()) {
+    try { const fb = fallbackModel("slot", epicAgentOf(key)); if (fb && fb !== model) { presetFallback = model; model = fb } } catch { /* резерва нет */ }
+  }
   const a = {
     key,
     cwd,
@@ -736,10 +794,33 @@ export async function startAgent(key, { resume = false, model = "" } = {}) {
       " " +
       (rt.label || rt.name) +
       (model ? ", модель " + model : "") +
+      (presetFallback ? " (резерв: бесплатная " + presetFallback + " упёрлась в лимит)" : "") +
       (PROJECT.agent.proxy ? ", выход к модели — через прокси из конфига." : "."),
   })
   logEvent("agent.start", { key, runtime: rt.name, resume: !!sid, model })
   ready(); return a
+}
+
+/**
+ * Лимит бесплатной модели в слоте: один раз перезапускаем сессию на платном резерве роли.
+ * Резерв задан в конфиге (`agent.fallbacks.slot`), повтор — только на лимит, не на ошибку по делу.
+ */
+function swapToFallback(a) {
+  if (a.fallbackTried || DRY) return
+  a.fallbackTried = true
+  markFreeLimit()
+  let fb = ""
+  try { fb = fallbackModel("slot", epicAgentOf(a.key)) } catch { fb = "" }
+  if (!fb || fb === a.model) {
+    push(a, { id: "fb-" + a.rev, t: "status", text: "Модель упёрлась в лимит, резерв для слотов не задан — нужен человек.", bad: true })
+    return
+  }
+  push(a, { id: "fb-" + a.rev, t: "status", text: "Лимит модели " + a.model + " — перехожу на резерв " + fb })
+  try { logEvent("agent.fallback", { key: a.key, from: a.model, to: fb }) } catch { /* журнал не должен мешать */ }
+  a.stopping = true
+  try { if (a.rt && a.rt.kill) a.rt.kill(); else killTree(a.proc) } catch { /* уже закрыт */ }
+  a.dead = true; a.busy = false; releaseShared(a.key)
+  setTimeout(() => { startAgent(a.key, { model: fb, resume: false }).catch(() => {}) }, 500)
 }
 
 /** Агент для ключа: живой — как есть; иначе поднять, продолжив сессию. Не продолжилась — новая сессия и строка об этом в чате. */

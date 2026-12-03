@@ -9,7 +9,7 @@ import os from "node:os"
 import path from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { PROJECT } from "../slots.mjs"
-import { findAgentBin } from "./bin.mjs"
+import { findAgentBin, ownBinName } from "./bin.mjs"
 import { ensureExcluded, trackedIn } from "./git-exclude.mjs"
 import { toClaudeRules } from "./claude-policy.mjs"
 
@@ -24,7 +24,7 @@ export const caps = { permissionHook: true, persistentProcess: true, rateLimits:
  * На Windows обёртку npm (`claude.cmd`) без оболочки не запустить — тогда берётся её скрипт `cli.js` и node.
  * @returns {{cmd:string, pre:string[]}|null}
  */
-export const findBin = ({ bin = PROJECT.agent.bin, env = process.env, platform = process.platform } = {}) => findAgentBin("claude", { bin, env, platform })
+export const findBin = ({ bin = PROJECT.agent.bin, env = process.env, platform = process.platform } = {}) => findAgentBin("claude", { bin: ownBinName(bin, "claude"), env, platform })
 
 const NO_BIN = "не найден Claude Code: поставьте его так, чтобы команда `claude` была в PATH, или укажите путь в `agent.bin` конфига проекта"
 

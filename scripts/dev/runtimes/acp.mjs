@@ -22,7 +22,7 @@ import { StringDecoder } from "node:string_decoder"
 import { PROJECT } from "../slots.mjs"
 import { DATA } from "../dashboard/config.mjs"
 import { killTree } from "../dashboard/spawner.mjs"
-import { findAgentBin } from "./bin.mjs"
+import { findAgentBin, ownBinName } from "./bin.mjs"
 
 export const name = "acp"
 export const label = "DeepSeek Harness (ACP)"
@@ -64,7 +64,7 @@ const clip = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n
 // ───────────────────────────── бинарник и профиль ─────────────────────────────
 
 /** Как запускать dsh: `agent.bin` из конфига, иначе `dsh` из PATH. */
-export const findBin = ({ bin = PROJECT.agent.bin, env = process.env, platform = process.platform } = {}) => findAgentBin("acp", { bin, env, platform })
+export const findBin = ({ bin = PROJECT.agent.bin, env = process.env, platform = process.platform } = {}) => findAgentBin("acp", { bin: ownBinName(bin, "acp"), env, platform })
 
 /** Есть ли рантайм на машине (без запуска модели). */
 export function probe(o = {}) {

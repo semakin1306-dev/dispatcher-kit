@@ -35,7 +35,7 @@ import { syncAskOf, syncMarkOf } from "./epics.mjs";
 import { branchOfMerge, wavesOfMerge } from "./train-rules.mjs";
 import { ACC_SPEC_RE, DOC_RE, SPEC_RE, specOnlyOf, buildInput, DIST_TASKS, buildStampOf, codeFp, jobFresh, productFiles, setBuildStamp } from "./fingerprint.mjs";
 import { firstCommitAt, git, stagingTreeSha, untrackedShim, withGitPriority } from "./git.mjs";
-import { addCard, ibId, inboxCards, keepCards } from "./inbox.mjs";
+import { addCard, ibId, inboxCards, keepCards, addOwnerQuestion} from "./inbox.mjs";
 import { late } from "./late.mjs";
 import { verdictJob } from "./loops.mjs";
 import { depsOf } from "./pipeline.mjs";
@@ -107,6 +107,11 @@ export const STATIONS = [
         label: "Регресс",
         how: "соседи по тронутым путям зелёные на нынешнем коде: спеки тронутых областей, где упомянуты изменённые файлы, или задача области целиком",
     },
+    { id: "secrets", soft: true, label: "Секреты", how: "в правке нет файлов с ключами и токенами (.env, credentials, *.pem, id_rsa); отметка вручную, если файлы затронуты" },
+    { id: "copy", soft: true, label: "Тексты", how: "тексты для читателя вычитаны: без «товар/продавец/покупатель/магазин», кодов джоб и TODO; станция включается, если правка трогает контент" },
+    { id: "a11y", soft: true, label: "Доступность", how: "контраст, alt, порядок табуляции на собранных страницах; включается, если правка трогает экраны; проверяет визуальный приёмщик или человек" },
+    { id: "perf", soft: true, label: "Перф", how: "бюджет страницы не вырос: размер бандла и LCP собранной страницы; включается, если правка трогает экраны или сборку" },
+    { id: "migrations", soft: true, label: "Миграции", how: "миграции и данные: есть обратимость (down/rollback) и бэкап-план; включается, если правка трогает migrations/sql" },
     { id: "commit", label: "Коммит", how: "все изменения слота закоммичены: коммиты впереди staging и чистое дерево" },
     { id: "staging", label: "В staging", how: "в staging есть merge-коммит этой ветки" },
     { id: "stand", label: "На стенде", how: "после вливания стенд выкачен из дашборда" },
@@ -115,9 +120,46 @@ export const STATIONS = [
         label: "Приёмка",
         how: "в панели «Приёмка» по этой волне вердикт «принято» (по коммиту влива: доделка вливается новым коммитом — и приёмка заново)",
     },
+    { id: "rollback", soft: true, label: "Откат", how: "план отката известен до выката в прод: какой коммит откатывать и что делать с данными; спрашивается перед продом" },
     { id: "prod", label: "В проде", how: "merge-коммит ветки дошёл до main" },
     { id: "site", label: "На сайте", how: "только вручную: проверили результат на живом сайте" },
 ];
+
+
+/** Секреты в добавленных строках диффа: ключи, токены, приватные ключи. Возвращает находки (пусто — чисто). */
+export function scanSecrets(patch) {
+    const added = String(patch || "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+    const re = [
+        /AKIA[0-9A-Z]{16}/, /sk-[A-Za-z0-9_-]{20,}/, /ghp_[A-Za-z0-9]{20,}/, /xox[baprs]-[A-Za-z0-9-]{10,}/,
+        /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /(?:password|passwd|secret|token)\s*[:=]\s*["'][^"']{8,}["']/i,
+    ];
+    const hits = [];
+    for (const line of added) for (const r of re) { const m = line.match(r); if (m) { hits.push(m[0].slice(0, 12) + "…"); break; } }
+    return [...new Set(hits)].slice(0, 3);
+}
+
+/** Вычитка добавленных строк: запретные слова, коды джоб, TODO — то же, что проверяет спека приёмки. */
+export function scanReadability(patch) {
+    const added = String(patch || "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+    const bad = [];
+    const rules = [
+        [/(товар|продавц|покупател|магазин)/i, "запретное слово"],
+        [/\b(WEB|OWN|AGT)-\d+/i, "код джобы"],
+        [/\b(TODO|FIXME)\b/, "TODO"],
+    ];
+    for (const line of added) for (const [re, why] of rules) if (re.test(line)) { bad.push(why); }
+    return [...new Set(bad)];
+}
+
+/** Миграции: в добавленных строках есть обратимость (down/rollback/обратим) — иначе находка. */
+export function migrationRollback(patch) {
+    const text = String(patch || "");
+    const touched = /(^|\/)(migrations?|alembic|prisma\/migrations)\//im.test(text) || /\.sql\b/im.test(text) ||
+        /\b(ALTER|CREATE|DROP)\s+TABLE\b/i.test(text);
+    if (!touched) return { touched: false, ok: true };
+    const ok = /(-|\+)\s*.*\b(down|rollback|revert|обратим)/i.test(text);
+    return { touched: true, ok };
+}
 
 export const STAGES_FILE = path.join(DATA, "stages.json");
 
@@ -247,7 +289,7 @@ export function afterSlotTurn(key, text) {
         }
     }
     if (q) {
-        addCard({ id: ibId(), kind: "ownerq", tree: key, text: q, at: Date.now(), sid: (agents.get(key) || {}).sessionId || null });
+        addOwnerQuestion({ id: ibId(), kind: "ownerq", tree: key, text: q, at: Date.now(), sid: (agents.get(key) || {}).sessionId || null });
         logEvent("owner.question", { tree: key, n: (q.match(/^\s*\d+[.)]\s/gm) || []).length || 1, chars: q.length, brief: brief(q) });
     }
 }
@@ -491,6 +533,24 @@ export async function withStages(t, merges) {
     }
     const touched = t.readOnly ? [] : await touchedFiles(t.path);
     t.touched = touched.filter((f) => !/__tests__\//.test(f));
+    {
+        // Станции-проверки по характеру правки: включаются, только когда файлы этого рода затронуты.
+        // Не касается — станция пройдена с оговоркой; касается — стоит и ждёт отметки (авто-проверки у неё нет).
+        const has = (re) => t.touched.some((f) => re.test(f));
+        const patch = t.readOnly || !t.touched.length ? "" : String((await git(t.path, ["diff", "-U0", "staging...HEAD"], 30000)).out || "");
+        const secretHits = scanSecrets(patch);
+        auto.secrets = has(/(^|\/)(\.env($|\.)|credentials|secrets?|id_rsa|id_ed25519|\.pem$|\.p12$)/i) || secretHits.length ? "" : "секретов в правке нет";
+        if (secretHits.length) t.secretHits = secretHits;
+        const badWords = scanReadability(patch);
+        auto.copy = has(/(^|\/)src\/content\//) || has(/(^|\/)(copy|texts|messages|i18n|locales)(\/|\.)/i) || badWords.length ? "" : "читательских текстов не касались";
+        if (badWords.length) t.badWords = badWords;
+        const mig = migrationRollback(patch);
+        auto.migrations = mig.touched ? (mig.ok ? "миграции обратимы: найден down/rollback" : "") : "миграций и SQL нет";
+        const ui = has(/\.(astro|tsx|jsx|vue|svelte)$/) || has(/(^|\/)src\/pages\//);
+        auto.a11y = ui ? "" : "экранов не касались — доступность не проверяется";
+        auto.perf = ui || has(/(^|\/)(vite|astro|webpack|rollup)\.config\.|(^|\/)package\.json$/) ? "" : "бандл и страницы не трогались";
+        auto.rollback = "решается перед выкатом в прод";
+    }
     t.prodTouched = productFiles(touched).length;
     t.accTouched = touched.some((f) => ACC_SPEC_RE.test(f));
     {
@@ -794,7 +854,7 @@ export function mergedCarry(t, auto, m) {
         v.build = "ok";
     v.note = v.gnote = v.bnote = v.rnote = "";
     v.merged = true;
-    for (const k of ["build", "tests", "guards", "regress", "review"])
+    for (const k of ["build", "tests", "guards", "regress", "review", "secrets", "copy", "a11y", "perf", "migrations"])
         auto[k] = auto[k] || "влито в staging: проверки шли до влива";
     for (const k of ["plan", "red", "impl", "commit"])
         auto[k] = auto[k] || "влито в staging: станция пройдена до влива";
@@ -842,7 +902,9 @@ export const stationOn = (id) => !STATION_MODULE[id] || enabled(STATION_MODULE[i
 export function stagesOf(t, auto, mk) {
     return STATIONS.filter((s) => stationOn(s.id)).map((s) => {
         const man = mk[s.id], a = auto[s.id] || "";
-        const done = man === true || (man !== false && !!a);
+        // Мягкая станция (секреты, тексты, доступность, перф, миграции, откат) не блокирует, пока не доказано,
+        // что правка её касается: авто-факт появляется только тогда (см. withStages) — иначе вагон просто идёт дальше.
+        const done = man === true || (man !== false && (!!a || (!!s.soft && !(s.id in auto))));
         const q = s.id === "plan" && !!t.ownerQ;
         return {
             id: s.id,
@@ -857,6 +919,8 @@ export function stagesOf(t, auto, mk) {
                   : man === false
                     ? `снято вручную${a ? " (авто: " + a + ")" : ""}`
                     : a ||
+                      (s.id === "secrets" && t.secretHits ? "в диффе похоже на секрет: " + t.secretHits.join(", ") : "") ||
+                      (s.id === "copy" && t.badWords ? "в тексте: " + t.badWords.join(", ") : "") ||
                       (s.id === "tests" && t.verdict && t.verdict.note) ||
                       (s.id === "build" && t.verdict && t.verdict.bnote) ||
                       (s.id === "guards" && t.verdict && t.verdict.gnote) ||

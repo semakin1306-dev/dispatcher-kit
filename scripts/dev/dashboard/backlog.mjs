@@ -13,7 +13,7 @@ import { BACKLOG_DIR, BACKLOG_KEY, BACKLOG_WT, BL_CLI, prepareBacklogTree } from
 import { createItem, listItems, readItem, updateItem } from "./backlog-store.mjs";
 import { STATUSES, STATUS_WORD, epicMessage, researchMessage, retroTriage, WAVE_RE } from "./backlog-rules.mjs";
 import { epicById, epicsReg, openEpics, orchKey } from "./trees.mjs";
-import { addCard, ibId, keepCards, saveInbox } from "./inbox.mjs";
+import { addCard, ibId, keepCards, saveInbox, addOwnerQuestion} from "./inbox.mjs";
 import { ownerQuestions } from "./stations.mjs";
 import { bumpVer } from "./events.mjs";
 
@@ -209,7 +209,7 @@ export function backlogAfterTurn(a, text) {
     const q = ownerQuestions(text);
     keepCards((x) => !(x.kind === "ownerq" && x.tree === BACKLOG_KEY));
     if (q)
-        addCard({ id: ibId(), kind: "ownerq", tree: BACKLOG_KEY, text: q, at: Date.now(), sid: a.sessionId || null });
+        addOwnerQuestion({ id: ibId(), kind: "ownerq", tree: BACKLOG_KEY, text: q, at: Date.now(), sid: a.sessionId || null });
     saveInbox();
     backlogItems(true);
     bumpVer("backlog");

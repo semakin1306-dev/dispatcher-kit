@@ -26,7 +26,7 @@ import { PROJECT } from "../slots.mjs"
 import { DATA } from "../dashboard/config.mjs"
 import { killTree } from "../dashboard/spawner.mjs"
 import { ensureExcluded } from "./git-exclude.mjs"
-import { findAgentBin } from "./bin.mjs"
+import { findAgentBin, ownBinName } from "./bin.mjs"
 
 export const name = "codex"
 export const label = "Codex CLI (экспериментальный)"
@@ -44,7 +44,7 @@ const clip = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n
  * На Windows обёртку npm (`codex.cmd`) без оболочки не запустить — берётся её скрипт `@openai/codex/bin/codex.js` и node.
  * @returns {{cmd:string, pre:string[]}|null}
  */
-export const findBin = ({ bin = PROJECT.agent.bin, env = process.env, platform = process.platform } = {}) => findAgentBin("codex", { bin, env, platform })
+export const findBin = ({ bin = PROJECT.agent.bin, env = process.env, platform = process.platform } = {}) => findAgentBin("codex", { bin: ownBinName(bin, "codex"), env, platform })
 
 const NO_BIN = "не найден Codex CLI: поставьте его так, чтобы команда `codex` была в PATH, или укажите путь в `agent.bin` конфига проекта"
 

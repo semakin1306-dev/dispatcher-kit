@@ -21,7 +21,7 @@ g("add", "."); g("commit", "-qm", "one");
 const sha1 = g("rev-parse", "HEAD");
 fs.writeFileSync(path.join(main, "a.txt"), "2");
 g("commit", "-qam", "two");
-const { ensureRunDir, prepOnce, createFullRun } = await import("./full-run.mjs");
+const { ensureRunDir, prepOnce, createFullRun, timesFromJournal } = await import("./full-run.mjs");
 
 test("папка прогона — на sha прогона, хотя основная папка ушла вперёд; повтор — checkout на новый sha и уборка следов", async () => {
     assert.deepEqual(await ensureRunDir(sha1, { dir: runDir, main }), { ok: true });
@@ -57,15 +57,31 @@ test("полный прогон: большие части по шаблону �
     assert.equal(await balancePlan(["go-sdk", "be-int-legacy-1"], bal, async (id) => files[id], times), null, "одна часть по шаблону — делить нечего");
 });
 
+test("замеры частей восстанавливаются из журнала прогонов: последний замер, только полные части", () => {
+    const jf = path.join(dir, "runs.jsonl");
+    const rec = (o) => JSON.stringify(o) + "\n";
+    fs.writeFileSync(jf,
+        rec({ id: "j1", task: "parts", input: "be-int-cpa-2", fullRun: "fr1", status: "running", startedAt: 1000 }) +
+        rec({ id: "j1", task: "parts", input: "be-int-cpa-2", fullRun: "fr1", status: "ok", startedAt: 1000, endedAt: 61000 }) +
+        rec({ id: "j2", task: "parts", input: "be-int-cpa-2", fullRun: "fr2", status: "fail", startedAt: 100000, endedAt: 200000 }) +
+        rec({ id: "j3", task: "parts", input: "be-int-legacy-1::a.spec.ts", fullRun: "fr2", status: "ok", startedAt: 0, endedAt: 5000 }) +
+        rec({ id: "j4", task: "be-jest", input: "x", fullRun: "fr2", status: "ok", startedAt: 0, endedAt: 9000 }) +
+        rec({ id: "j5", task: "parts", input: "guards-chain", fullRun: "fr2", status: "cancelled", startedAt: 0, endedAt: 9000 }) +
+        rec({ id: "j6", task: "parts", input: "be-int-legacy-4", fullRun: "fr2", status: "ok", startedAt: 0, endedAt: 27000 }));
+    assert.deepEqual(timesFromJournal("parts", jf), { "be-int-cpa-2": 100, "be-int-legacy-4": 27 });
+});
+
 test("история полного прогона чистится кнопкой; идущий прогон не трогается", async () => {
     const file = path.join(dir, "full-run.json");
-    const write = (runs) => fs.writeFileSync(file, JSON.stringify({ runs }));
+    const write = (runs, times) => fs.writeFileSync(file, JSON.stringify({ runs, ...(times ? { times } : {}) }));
     const run = (id, status) => ({ id, status, startedAt: 1, sha: "abcdef1234567", parts: {}, order: [] });
-    write([run("fr1", "done"), run("fr2", "cancelled")]);
+    write([run("fr1", "done"), run("fr2", "cancelled")], { "be-int-cpa-2": 1528 });
     const fr = createFullRun({}, { cfg: null, file, tickMs: 0 });
     assert.match((await fr.start({ prepOnly: true })).error, /не настроен/, "без fullRun готовить нечего");
     assert.deepEqual(await fr.forget(), { ok: true, count: 2 });
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).runs, []);
+    const after = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(after.runs, []);
+    assert.deepEqual(after.times, { "be-int-cpa-2": 1528 }, "замеры частей переживают очистку истории: по ним порядок «долгие вперёд»");
     write([run("fr3", "running")]);
     const fr2 = createFullRun({}, { cfg: null, file, tickMs: 0 });
     const r = await fr2.forget();

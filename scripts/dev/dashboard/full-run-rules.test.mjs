@@ -2,7 +2,7 @@
 //   node --test scripts/dev/dashboard/full-run-rules.test.mjs
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { failedFilesOf, lastDurations, orderParts, parseCatalog, partState, redParts, retryPlan, runView, summarize } from "./full-run-rules.mjs";
+import { failedFilesOf, lastDurations, mergeTimes, orderParts, parseCatalog, partState, redParts, retryPlan, runView, summarize, timesForOrder } from "./full-run-rules.mjs";
 
 const RE = "^  ([a-z][a-z0-9]*(?:-[a-z0-9]+)+)(?:\\s|$)";
 const CATALOG = [
@@ -39,6 +39,14 @@ describe("orderParts", () => {
     test("lastDurations — только ok/fail с началом и концом", () => {
         const run = runOf([{ id: "a", jobs: ["j1"] }, { id: "b", jobs: ["j2"] }, { id: "c", jobs: [] }]);
         assert.deepEqual(lastDurations(run, mapOf(J("j1", "ok"), J("j2", "cancelled"))), { a: 60 });
+    });
+    test("времена для порядка: свежие поверх накопленных, накопленные не теряются", () => {
+        assert.deepEqual(timesForOrder({ a: 300, b: 20 }, { a: 400 }), { a: 400, b: 20 }, "историю почистили — замеры остались");
+        const times = { x: 100 };
+        assert.equal(mergeTimes(times, runOf([{ id: "x", jobs: ["j9"] }, { id: "y", jobs: ["j1"] }]), mapOf(J("j1", "ok"))), true);
+        assert.deepEqual(times, { x: 100, y: 60 }, "слишком старые/чужие части не трогаем, законченные — записываем");
+        assert.equal(mergeTimes(times, runOf([{ id: "y", jobs: ["j1"] }]), mapOf(J("j1", "ok"))), false, "то же значение — не изменение");
+        assert.deepEqual(orderParts(["a", "b", "c"], timesForOrder({ c: 300, a: 20 }, {})), ["c", "a", "b"], "долгие вперёд и после очистки истории");
     });
 });
 

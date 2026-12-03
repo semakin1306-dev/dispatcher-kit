@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { MAIN, PROJECT, WT } from "../slots.mjs";
-import { DATA, logEvent, logPath } from "./config.mjs";
+import { DATA, RUNS_JSONL, logEvent, logPath } from "./config.mjs";
 import { git } from "./git.mjs";
 import { jobList } from "./jobs.mjs";
 import { envFailInLog } from "./regress.mjs";
@@ -18,7 +18,7 @@ import { PROJECT_HOOKS, TASKS, stepOfTask } from "./tasks.mjs";
 import { bucketize } from "./split-rules.mjs";
 import { timesOf } from "./split.mjs";
 import { matchAny } from "./tasks.mjs";
-import { failedFilesOf, lastDurations, orderParts, parseCatalog, redParts, retryPlan, runView, summarize } from "./full-run-rules.mjs";
+import { failedFilesOf, lastDurations, mergeTimes, orderParts, parseCatalog, redParts, retryPlan, runView, summarize, timesForOrder } from "./full-run-rules.mjs";
 
 export const FULL_RUN_FILE = path.join(DATA, "full-run.json");
 const KEEP = 10, TREE = "orchestrator-staging", JOB_ID_RE = /^j\d{1,7}$/;
@@ -184,12 +184,56 @@ async function cancelJob(j, slotCancel) {
 }
 
 /**
+ * Замеры частей из журнала прогонов на диске (runs.jsonl): память держит последние KEEP_JOBS, а замеры нужны и после
+ * перезапуска, и после кнопки «Очистить» — по ним части ставятся долгими вперёд. Берём полные части: ввод без «::»
+ * (перепрогон красных меряет только упавшие файлы и для порядка обманет) — по последнему замеру каждой части.
+ */
+export function timesFromJournal(taskId, file = RUNS_JSONL) {
+    if (!taskId)
+        return {};
+    let text = "";
+    try {
+        text = fs.readFileSync(file, "utf8");
+    }
+    catch {
+        return {};
+    }
+    const byJob = new Map();
+    for (const line of text.split("\n")) {
+        if (!line || !line.includes('"fullRun"'))
+            continue;
+        try {
+            const j = JSON.parse(line);
+            if (j && j.id)
+                byJob.set(j.id, j);
+        }
+        catch { /* обрыв строки при записи — пропускаем */ }
+    }
+    const out = {}, at = {};
+    for (const j of byJob.values()) {
+        const input = String(j.input || "");
+        if (j.task !== taskId || !input || input.includes("::") || j.startedAt == null || j.endedAt == null || !["ok", "fail"].includes(j.status))
+            continue;
+        if (at[input] && at[input] > j.endedAt)
+            continue;
+        at[input] = j.endedAt;
+        out[input] = Math.round((j.endedAt - j.startedAt) / 1000);
+    }
+    return out;
+}
+
+/**
  * Реализация полного прогона поверх машин. base — текущая реализация shardApi() (машины): её pub/machineLabel/slotCancel
  * берутся как есть. → объект с методами, которые ставятся в shardApi() вместо заглушек «полного прогона нет».
  */
 export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FILE, tickMs = 5000 } = {}) {
-    const st = { runs: (readJson(file, { runs: [] }) || { runs: [] }).runs || [] };
-    const persist = () => saveJson(file, { runs: st.runs.slice(-KEEP) });
+    const saved = readJson(file, { runs: [], times: {} }) || { runs: [] };
+    // Времена частей живут отдельно от истории: историю чистят кнопкой, а порядок «долгие вперёд» без замеров
+    // падает в каталог, и хвост прогона растягивается (проверка 03.12: «Очистить» перед прогоном).
+    const st = { runs: saved.runs || [], times: { ...timesFromJournal(cfg && cfg.task), ...(saved.times || {}) } };
+    const persist = () => saveJson(file, { runs: st.runs.slice(-KEEP), times: st.times });
+    for (const r of st.runs)
+        mergeTimes(st.times, r, byId());
     const active = () => {
         const r = st.runs[st.runs.length - 1];
         return r && r.status === "running" ? r : null;
@@ -327,7 +371,7 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
                 logEvent("fullrun.balance", { from: balanced.from.join(","), buckets: Object.keys(balanced.inputs).length, secs: balanced.secs.join(",") });
             }
         }
-        const order = orderParts(ids, prev ? lastDurations(prev, jobs) : {});
+        const order = orderParts(ids, timesForOrder(st.times, prev ? lastDurations(prev, jobs) : {}));
         let runDir = null;
         if (cfg.runDir !== false) {
             const d = await ensureRunDirOnce(head.out);
@@ -377,6 +421,7 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
             }
         run.status = "cancelled";
         run.endedAt = Date.now();
+        mergeTimes(st.times, run, jobs);
         persist();
         save();
         kick(50);
@@ -406,6 +451,7 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
                 run.endedAt = Date.now();
                 logEvent("fullrun.done", { id: run.id, ok: sm.ok, fail: sm.fail, skipped: sm.skipped, notrun: sm.notrun, total: sm.total });
             }
+            mergeTimes(st.times, run, jobs);
             persist();
         }
         finally {

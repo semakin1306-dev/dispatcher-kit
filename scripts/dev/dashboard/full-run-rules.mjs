@@ -54,6 +54,23 @@ export function lastDurations(run, jobsById) {
     return out;
 }
 
+/**
+ * Времена частей для порядка: свежие замеры последнего прогона поверх накопленных. Накопленные не чистятся вместе с
+ * историей: без них кнопка «Очистить» роняла порядок в каталог, и долгие части уезжали в хвост (проверка 03.12).
+ */
+export const timesForOrder = (times = {}, last = {}) => ({ ...times, ...last });
+
+/** Слить замеры законченных частей прогона в накопленные. → true, если что-то изменилось. */
+export function mergeTimes(times, run, jobsById) {
+    let changed = false;
+    for (const [id, s] of Object.entries(lastDurations(run, jobsById)))
+        if (times[id] !== s) {
+            times[id] = s;
+            changed = true;
+        }
+    return changed;
+}
+
 /** Последний прогон части и её итог. Пропущенная (неприменимо) — не провал. */
 export function partState(p, jobsById) {
     const id = p.jobs[p.jobs.length - 1], j = id ? jobsById.get(id) : null;

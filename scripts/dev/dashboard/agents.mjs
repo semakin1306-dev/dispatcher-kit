@@ -790,6 +790,7 @@ export async function sendUserText(key, text, { by = "", owner = true, model = "
   let a = agents.get(key)
   if (!a || a.dead) a = await ensureAgent(key, model)
   a = await rotateOrchIfDue(a)
+  a = await rotateSlotIfDue(a)
   deliver(a, text, owner ? "owner" : "user", { owner, by })
   return a
 }
@@ -933,6 +934,53 @@ export const agentPublic = (key) => {
 
 // Контекст оркестратора растёт, и каждый ход перечитывает его целиком. Перешёл порог ORCH_ROTATE_TOKENS — перед следующим
 // сообщением старая сессия закрывается (она сохранена), новая получает вводную: память — файлы плана эпика, плюс факты диспетчерской о слотах и слове владельца.
+/** Порог контекста слота, после которого сессию меняем (флаг `DASH_SLOT_ROTATE=1` или `settings.slotRotate`). */
+export const SLOT_ROTATE_TOKENS = Number(process.env.DASH_SLOT_ROTATE_K || 200) * 1000;
+
+/**
+ * Пора ли слоту начать новую сессию: контекст перерос порог, агент свободен, и с прошлой ротации прошло не меньше
+ * получаса. Правило чистое — отдельно от агента, чтобы было чем проверить. По умолчанию выключено: включение — слово
+ * владельца (`DASH_SLOT_ROTATE=1`), потому что ротация стоит слоту памяти о ходе.
+ */
+export function rotateSlotDue({ isOrchKey = false, ctxTok = 0, busy = false, on = false, rotatedAt = 0, now = Date.now(), tokens = SLOT_ROTATE_TOKENS, minGapMs = 30 * 60e3 } = {}) {
+  if (!on || isOrchKey || busy)
+    return false;
+  if (!(ctxTok > tokens))
+    return false;
+  return now - rotatedAt > minGapMs;
+}
+
+/** Включена ли ротация сессий слотов: переменная окружения или переключатель настроек. */
+export const slotRotateOn = () => process.env.DASH_SLOT_ROTATE === "1" || settings.slotRotate === true;
+
+/**
+ * Перед сообщением слоту: контекст перерос порог — закрываем сессию и начинаем новую. Память новой — файлы (план волны,
+ * ветка, итоги прогонов), а не пересказ; вводную слота кладём сразу, чтобы он не потерял задачу.
+ */
+export async function rotateSlotIfDue(a) {
+  if (DRY || !a || !rotateSlotDue({ isOrchKey: isOrch(a.key), ctxTok: a.ctxTok, busy: a.busy, on: slotRotateOn(), rotatedAt: a.rotatedAt || 0 }))
+    return a;
+  const key = a.key, prevId = a.sessionId, ctx = a.ctxTok, model = a.model;
+  stopAgent(a, "ротация контекста " + Math.round((ctx || 0) / 1000) + " тыс. токенов");
+  for (let i = 0; i < 50 && !a.dead; i++) await sleep(100);
+  if (!a.dead) return a; // не остановился — продолжаем старую сессию, попробуем на следующем пороге
+  const b = await startAgent(key, { resume: false, model });
+  b.ctxTok = 0; b.rotatedAt = Date.now();
+  logEvent("slot.rotate", { key, ctxTok: ctx || 0, prevId: prevId || null });
+  push(b, {
+    id: "rotd-" + b.rev,
+    t: "status",
+    text:
+      "Новая сессия вместо " + String(prevId || "?").slice(0, 8) + " (" + Math.round((ctx || 0) / 1000) +
+      " тыс. токенов): состояние — в файлах (план волны, ветка, итоги прогонов), пересказа из прошлой сессии нет.",
+  });
+  let brief = "";
+  try { brief = genSlotPrompt(key) || ""; } catch { brief = ""; }
+  if (brief)
+    deliver(b, brief, "slot-rotate");
+  return b;
+}
+
 export async function rotateOrchIfDue(a) {
   if (DRY || !a || !isOrch(a.key) || !a.rotateDue || a.busy) return a
   const key = a.key, prevId = a.sessionId, ctx = a.ctxTok, model = a.model

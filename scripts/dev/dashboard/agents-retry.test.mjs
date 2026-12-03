@@ -49,3 +49,14 @@ test("подсказка повтора существует и не пуста�
     assert.match(text, /ECONNRESET/);
     assert.match(text, /ЖДУ/, "агент должен уметь ответить «ЖДУ», чтобы его не ждали молча");
 });
+
+test("блок «Попутно» не разрастается: последние 12 сведений, каждое до 300 знаков", () => {
+    const items = Array.from({ length: 20 }, (_, i) => ({ at: 1700000000000 + i * 60000, text: "сведение " + i + " " + "x".repeat(400) }));
+    const text = A.heldDigest(items, () => "10:00");
+    const lines = text.split("\n");
+    assert.equal(lines.length, 13, "12 сведений + строка про остаток");
+    assert.match(text, /сведение 19/, "берём самые новые");
+    assert.doesNotMatch(text, /сведение 7 /, "старые не тащим");
+    assert.match(text, /ещё 8 сведений/);
+    assert.ok(lines[0].length < 320, "строка обрезана: " + lines[0].length);
+});

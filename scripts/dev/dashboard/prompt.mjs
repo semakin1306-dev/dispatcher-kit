@@ -59,7 +59,7 @@ export const REVIEW_RULES = prompt("review-rules")
 export function reviewPrompt({ br, plan = "", prev = "", diff = null }) {
   // Дифф даём готовым: ревьюер, ходивший по файлам сам, тратил ~95 шагов и 13 млн токенов на ревью (разбор 02.12.2026).
   const d = diff && (diff.stat || diff.patch)
-    ? "ДИФФ ВЕТКИ ПРОТИВ STAGING (готовый; по файлам сам не ходи):\n" + [diff.stat, "", diff.patch].filter(Boolean).join("\n")
+    ? "ДИФФ " + String(diff.what || "ветки против staging").toUpperCase() + " (готовый; по файлам сам не ходи):\n" + [diff.stat, "", diff.patch].filter(Boolean).join("\n")
     : "Диффа не нашлось: суди по файлам и правилам.";
   return [REVIEW_RULES, "ВЕТКА: " + br,
     plan ? "ПЛАН ВОЛНЫ:\n" + plan : "Плана волны не нашлось: суди по диффу и правилам.",

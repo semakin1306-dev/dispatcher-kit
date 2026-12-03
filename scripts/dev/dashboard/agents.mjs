@@ -249,8 +249,24 @@ function takeHeld(key, slotOf = heldSlotOf) {
   const { keep, drop } = heldLive(all, slotOf)
   if (drop.length) logEvent("orch.held.drop", { key, n: drop.length, trees: [...new Set(drop.map((x) => x.tree))].join(",") })
   if (!keep.length) return ""
-  const hhmm = (at) => new Date(at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
-  return "── Попутно: сведения диспетчерской, накопленные без отдельного хода (решения не требовали) ──\n" + keep.map((x) => "- " + hhmm(x.at) + " " + x.text.replace(/\n+/g, " ")).join("\n")
+  return "── Попутно: сведения диспетчерской, накопленные без отдельного хода (решения не требовали) ──\n" + heldDigest(keep)
+}
+
+/** Сколько сведений и знаков кладём в блок «Попутно»: за день таких блоков 33 по 13 КБ — это 430 КБ контекста. */
+export const HELD_KEEP = 12;
+export const HELD_CHARS = 300;
+
+/**
+ * Текст блока «Попутно»: последние HELD_KEEP сведений, каждое до HELD_CHARS знаков. Остальное — счётчиком: сведения
+ * «решения не требовали», и самые новые всегда важнее старых. Чистая функция — отдельно, чтобы было чем проверить.
+ */
+export function heldDigest(items = [], hhmm = (at) => new Date(at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })) {
+  const keep = items.slice(-HELD_KEEP), cut = items.length - keep.length;
+  const line = (x) => {
+    const text = String(x.text || "").replace(/\n+/g, " ").trim();
+    return "- " + hhmm(x.at) + " " + (text.length > HELD_CHARS ? text.slice(0, HELD_CHARS) + "…" : text);
+  };
+  return keep.map(line).join("\n") + (cut > 0 ? "\n(ещё " + cut + " сведений — спроси, если нужно)" : "");
 }
 
 export const agentSession = (key) => sessions()[key]

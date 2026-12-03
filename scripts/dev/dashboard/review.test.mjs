@@ -74,3 +74,28 @@ test("быстрая смерть ревьюера — не вердикт: по
     assert.equal(R.reviewFastRetryDue("t", 20_000), false, "второй сразу — нельзя");
     assert.equal(R.reviewFastRetryDue("t", 10_000 + 31 * 60e3), true, "через полчаса — снова можно");
 });
+
+test("дифф ревьюеру сужается до вагона: чужие вагоны в патч не попадают", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "rev-diff-"));
+    const g = (...a) => execFileSync("git", a, { cwd: repo, stdio: "pipe" });
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+    fs.writeFileSync(path.join(repo, "a.txt"), "база\n");
+    g("add", "-A"); g("commit", "-q", "-m", "base");
+    g("branch", "staging");                       // база — как staging в папке слота
+    g("checkout", "-q", "-b", "dev/wv-0001-x");   // работа идёт в ветке волны
+    fs.writeFileSync(path.join(repo, "w1.txt"), "первый вагон\n");
+    g("add", "-A"); g("commit", "-q", "-m", "feat: первый\n\nWave: WV-0001");
+    fs.writeFileSync(path.join(repo, "w2.txt"), "второй вагон\n");
+    g("add", "-A"); g("commit", "-q", "-m", "feat: второй\n\nWave: WV-0002");
+
+    const all = await R.reviewDiff(repo, {});
+    assert.match(all.patch, /w1\.txt/, "без вагона — вся ветка против staging");
+    assert.match(all.patch, /w2\.txt/);
+
+    const w2 = await R.reviewDiff(repo, { wave: "WV-0002" });
+    assert.match(w2.what, /WV-0002/, "в задании видно, что это дифф вагона");
+    assert.match(w2.patch, /w2\.txt/);
+    assert.doesNotMatch(w2.patch, /w1\.txt/, "чужой вагон в патч не попадает");
+    fs.rmSync(repo, { recursive: true, force: true });
+});

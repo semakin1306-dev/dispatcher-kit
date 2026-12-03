@@ -69,14 +69,25 @@ export const REVIEW_DIFF_MAX = 12000;
  * Дифф ветки против staging для ревьюера: стат целиком (по нему видно состав правки) + патч в пределах REVIEW_DIFF_MAX.
  * Ревьюер, которому дают готовый дифф, не обходит дерево сам: ~95 шагов и 13 млн токенов на ревью (разбор 02.12.2026).
  */
-export async function reviewDiff(cwd, max = REVIEW_DIFF_MAX) {
-    const stat = String((await git(cwd, ["diff", "--stat", "staging...HEAD"])).out || "").trim();
+export async function reviewDiff(cwd, { max = REVIEW_DIFF_MAX, wave = "" } = {}) {
+    // У поезда ветка общая на все вагоны: дифф «ветка против staging» — это работа всех вагонов сразу, и ревьюер тонет
+    // в чужих правках. Сужаем до вагона: от его первого коммита (строка «Wave: WV-…») до головы ветки.
+    let range = "staging...HEAD", what = "ветки против staging";
+    if (wave) {
+        const log = await git(cwd, ["log", "--format=%H", "-E", "--grep=" + String(wave), "staging..HEAD"]);
+        const ids = String(log.out || "").split("\n").map((x) => x.trim()).filter(Boolean);
+        if (ids.length) {
+            range = ids[ids.length - 1] + "^..HEAD";
+            what = "вагона " + wave + " (от его первого коммита до головы ветки)";
+        }
+    }
+    const stat = String((await git(cwd, ["diff", "--stat", range])).out || "").trim();
     const un = String((await git(cwd, ["diff", "--stat", "HEAD"])).out || "").trim();
-    let patch = String((await git(cwd, ["diff", "-U2", "staging...HEAD"])).out || "");
+    let patch = String((await git(cwd, ["diff", "-U2", range])).out || "");
     if (!patch.trim() && un)
         patch = String((await git(cwd, ["diff", "-U2", "HEAD"])).out || "");
     const truncated = patch.length > max;
-    return { stat: [stat, un ? "незакоммиченное:\n" + un : ""].filter(Boolean).join("\n"), patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
+    return { what, stat: [stat, un ? "незакоммиченное:\n" + un : ""].filter(Boolean).join("\n"), patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
 }
 
 export function reviewContext(t) {
@@ -160,7 +171,7 @@ export async function startReviewNow(key, force) {
     }
     const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out;
     const ctx = reviewContext(t);
-    const diff = await reviewDiff(t.path).catch(() => null);
+    const diff = await reviewDiff(t.path, { wave: t.wagon || "" }).catch(() => null);
     const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
     const model = REVIEW_MODEL(), who = "ревьюер" + (model ? " " + model : "");
     logEvent("review.start", { tree: key, force: !!force });

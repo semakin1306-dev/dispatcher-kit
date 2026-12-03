@@ -52,12 +52,15 @@ export const WAIT_HUMAN_RE = /владел|при[её]мк|руками|вер�
  * очереди или в работе (и влив), lastJobEnd — когда кончилась последняя задача ветки, tried — что уже пробовали
  * («<fp>|chain», «<fp>|orch»).
  */
-export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = false, lastJobEnd = 0, tried = "", now = Date.now(), quietMs = WAIT_STUCK_MS }) {
+export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = false, lastJobEnd = 0, tried = "", now = Date.now(), quietMs = WAIT_STUCK_MS, silentOk = false }) {
     if (!t || t.kind !== "slot" || !t.exists || t.readOnly || !t.hasCode || (t.verdict && t.verdict.merged))
         return { act: "", why: "не ветка волны с невлитым кодом" };
-    if (!dec || !WAIT_WORDS.has(dec.word) || !t.fp || dec.fp !== t.fp)
+    const declared = !!(dec && WAIT_WORDS.has(dec.word) && t.fp && dec.fp === t.fp);
+    // Объявленного «ЖДУ» может и не быть: агент замолчал (обрыв хода, потерянный отчёт) — тупик тот же, если по ветке
+    // ничего не идёт. Раньше такой слот выпадал из всех проверок, и молчание никто не замечал (Т6, 02.12.2026).
+    if (!declared && !silentOk)
         return { act: "", why: "агент не ждёт на нынешнем коде" };
-    if (dec.word === "ЖДУ" && WAIT_HUMAN_RE.test(dec.detail || ""))
+    if (declared && dec.word === "ЖДУ" && WAIT_HUMAN_RE.test(dec.detail || ""))
         return { act: "", why: "агент ждёт человека: " + dec.detail };
     if (ownerQ)
         return { act: "", why: "вопрос владельцу открыт" };
@@ -65,12 +68,13 @@ export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = fals
         return { act: "", why: "агент занят ходом" };
     if (live)
         return { act: "", why: "по ветке идут или стоят в очереди задачи — ждать есть чего" };
-    const quiet = now - Math.max(dec.at || 0, lastJobEnd || 0);
+    const quiet = now - Math.max((dec && dec.at) || 0, lastJobEnd || 0);
     if (quiet < quietMs)
         return { act: "", why: "тихо меньше " + Math.round(quietMs / 60000) + " мин" };
     if (tried === t.fp + "|orch")
         return { act: "", why: "оркестратор уже разбужен по этому коду" };
-    const why = "агент ждёт («" + (dec.detail || dec.word) + "»), а задач по ветке нет " + Math.round(quiet / 60000) + " мин";
+    const said = dec && (dec.detail || dec.word) ? "ждёт «" + (dec.detail || dec.word) + "»" : "молчит";
+    const why = "агент " + said + ", а задач по ветке нет " + Math.round(quiet / 60000) + " мин";
     return tried === t.fp + "|chain" ? { act: "orch", why } : { act: "chain", why };
 }
 

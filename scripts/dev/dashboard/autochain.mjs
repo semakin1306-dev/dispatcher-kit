@@ -731,6 +731,8 @@ export function waitWatch(now = Date.now()) {
             ownerQ: inboxCards().some((c) => c.kind === "ownerq" && c.tree === x.slot),
             lastJobEnd: Math.max(0, ...mine.map((j) => j.endedAt || 0)),
             tried: waitTried.get(x.slot) || "",
+            // Молчащего агента (без объявленного «ЖДУ») тоже считаем тупиком: иначе обрыв хода никто не заметит.
+            silentOk: true,
         });
         if (!d.act)
             continue;

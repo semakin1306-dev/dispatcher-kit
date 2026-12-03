@@ -1,4 +1,4 @@
-import { test, describe } from "node:test";
+import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
 import cp from "node:child_process";
 import path from "node:path";
@@ -267,9 +267,17 @@ describe("ворота на ssh (ssh-gate.mjs)", async () => {
     const { createSshGate } = await import("./ssh-gate.mjs");
     const fs = await import("node:fs"), os = await import("node:os");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dash-sshgate-")), FAKE = path.join(dir, process.platform === "win32" ? "ssh.exe" : "ssh");
-    fs.copyFileSync(process.execPath, FAKE);
-    if (process.platform !== "win32")
+    // Фикстура — не копия node: 122 МБ на прогон, копии копились в /tmp (tmpfs 16 ГБ) и забивали его — сюита падала
+    // на «Unknown system error -122» уже не из-за кода. На POSIX хватает скрипта, который передаёт аргументы node.
+    if (process.platform === "win32") {
+        fs.copyFileSync(process.execPath, FAKE);
         fs.chmodSync(FAKE, 0o755);
+    }
+    else {
+        fs.writeFileSync(FAKE, "#!/bin/sh\nexec " + JSON.stringify(process.execPath) + " \"$@\"\n");
+        fs.chmodSync(FAKE, 0o755);
+    }
+    after(() => fs.rmSync(dir, { recursive: true, force: true }));
     test("имя ssh распознаётся с путём Windows и без него; sshd и чужие — нет", () => {
         for (const f of ["ssh", "ssh.exe", String.raw `C:\Windows\System32\OpenSSH\ssh.exe`, "/usr/bin/ssh", "C:/x/ssh"])
             assert.equal(isSshCommand(f), true, f);

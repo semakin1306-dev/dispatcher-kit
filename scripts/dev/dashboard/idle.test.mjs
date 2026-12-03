@@ -142,6 +142,14 @@ describe("тупик «агент ждёт, а ждать нечего» (Т3 01
         assert.equal(act({ lastJobEnd: NOW - 60000 }), "", "задача кончилась минуту назад — автопоезд ещё решает");
         assert.equal(act({ t: T({ verdict: { merged: true } }) }), "");
     });
+    test("молчащий агент — тот же тупик, если по ветке ничего не идёт (Т6)", () => {
+        assert.equal(act({ dec: null }), "", "без silentOk молчание не тупик — как раньше");
+        assert.equal(act({ dec: null, silentOk: true }), "chain", "с silentOk автопоезд ставит недостающие станции");
+        assert.equal(act({ dec: dec({ word: "ГОТОВО" }), silentOk: true }), "chain", "доклад был, но станции не закрыты — тоже");
+        assert.equal(act({ dec: null, silentOk: true, live: true }), "", "идут прогоны — ждать есть чего");
+        assert.equal(act({ dec: null, silentOk: true, ownerQ: true }), "", "открыт вопрос владельцу");
+        assert.equal(act({ dec: null, silentOk: true, t: T({ hasCode: false }) }), "", "кода нет — не наш случай");
+    });
     test("письмо оркестратору: что не пройдено, конфликт, что делать", () => {
         const m = waitStuckText({ tag: "Т3", key: "tr-3", why: "агент ждёт", open: [{ label: "Тесты", hint: "нет прогона" }], conflict: ["a.ts"] });
         assert.match(m, /Тупик ожидания: Т3/);

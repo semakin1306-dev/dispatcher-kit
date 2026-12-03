@@ -556,6 +556,17 @@ function turnEnded(a, ev) {
   // не узнает — агент просто замолчит (02.12.2026, Т6: 3,4 ч тишины на ECONNRESET). Повторяем сами с паузой, после
   // исчерпания попыток — тревога оркестратору.
   if (!ev.ok) {
+    // Отменённый ход (прервали сами: ротация контекста, остановка агента, слово владельца) — не сбой рантайма:
+    // повторять нечего, и тревога тут была бы ложной (03.12.2026: ротация оркестратора дала «cancelled»).
+    const why = String(ev.why || "");
+    if (a.stopping || /cancel|interrupt|abort|отмен|прерв|останов/i.test(why)) {
+      a.turnFails = 0
+      try { logEvent("agent.turn.cancelled", { key: a.key, why: why.slice(0, 120) }) } catch { /* журнал */ }
+    }
+    // Один и тот же итог хода рантайм может прислать дважды (прерывание + отмена): считаем его один раз.
+    else if (Date.now() - (a.lastFailAt || 0) < 2000) { /* тот же ход */ }
+    else {
+    a.lastFailAt = Date.now()
     a.turnFails = (a.turnFails || 0) + 1
     const plan = turnFailPlan(a.turnFails)
     try { logEvent("agent.turn.failed", { key: a.key, why: String(ev.why || "").slice(0, 200), attempt: plan.try }) } catch { /* журнал */ }
@@ -575,6 +586,7 @@ function turnEnded(a, ev) {
       }, plan.retryIn)
     }
     else turnFailEscalate(a, ev)
+    }
   }
   else a.turnFails = 0
   try { // итог хода — в журнал эпика: токены и (у оркестратора) было ли в ходе действие

@@ -18,7 +18,7 @@ import { PROJECT_HOOKS, TASKS, stepOfTask } from "./tasks.mjs";
 import { bucketize } from "./split-rules.mjs";
 import { timesOf } from "./split.mjs";
 import { matchAny } from "./tasks.mjs";
-import { failedFilesOf, lastDurations, mergeTimes, orderParts, parseCatalog, redParts, retryPlan, runView, summarize, timesForOrder } from "./full-run-rules.mjs";
+import { bucketTimes, failedFilesOf, lastDurations, mergeTimes, orderParts, parseCatalog, redParts, retryPlan, runView, summarize, timesForOrder } from "./full-run-rules.mjs";
 
 export const FULL_RUN_FILE = path.join(DATA, "full-run.json");
 const KEEP = 10, TREE = "orchestrator-staging", JOB_ID_RE = /^j\d{1,7}$/;
@@ -371,7 +371,8 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
                 logEvent("fullrun.balance", { from: balanced.from.join(","), buckets: Object.keys(balanced.inputs).length, secs: balanced.secs.join(",") });
             }
         }
-        const order = orderParts(ids, timesForOrder(st.times, prev ? lastDurations(prev, jobs) : {}));
+        // Замеры корзин — из плана деления: иначе orderParts увёл бы самые большие куски в конец (у них ещё нет истории).
+        const order = orderParts(ids, timesForOrder(st.times, { ...(prev ? lastDurations(prev, jobs) : {}), ...bucketTimes(balanced) }));
         let runDir = null;
         if (cfg.runDir !== false) {
             const d = await ensureRunDirOnce(head.out);
@@ -476,7 +477,15 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
         summary: () => summarize(last(), byId()),
         pub: () => {
             const b = base.pub ? base.pub() : {};
-            return { ...b, configured: !!(cfg && task), run: runView(last(), byId(), { label }), history: st.runs.slice(-KEEP).reverse().map((r) => summarize(r, byId())), prep: prepView() };
+            return {
+                ...b,
+                configured: !!(cfg && task),
+                run: runView(last(), byId(), { label }),
+                history: st.runs.slice(-KEEP).reverse().map((r) => summarize(r, byId())),
+                prep: prepView(),
+                // сколько частей знают свой замер: по нему порядок «долгие вперёд» — видно в ответе /api/shard
+                timesKnown: Object.keys(st.times).length,
+            };
         },
         log: async (f) => {
             const id = String(f || "");

@@ -2,7 +2,10 @@
 //   node --test scripts/dev/dashboard/full-run-rules.test.mjs
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { failedFilesOf, lastDurations, mergeTimes, orderParts, parseCatalog, partState, redParts, retryPlan, runView, summarize, timesForOrder } from "./full-run-rules.mjs";
+import {
+    bucketTimes, failedFilesOf, lastDurations, mergeTimes, orderParts, parseCatalog,
+    partState, redParts, retryPlan, runView, summarize, timesForOrder,
+} from "./full-run-rules.mjs";
 
 const RE = "^  ([a-z][a-z0-9]*(?:-[a-z0-9]+)+)(?:\\s|$)";
 const CATALOG = [

@@ -60,6 +60,14 @@ export function lastDurations(run, jobsById) {
  */
 export const timesForOrder = (times = {}, last = {}) => ({ ...times, ...last });
 
+/**
+ * Времена корзин равной длительности из плана деления: «balanced-N» → ожидаемые секунды. Без них orderParts увёл бы
+ * самые большие куски в конец (у них ещё нет своей истории), и хвост прогона вырос бы на всю корзину.
+ */
+export const bucketTimes = (plan) => (plan && Array.isArray(plan.secs)
+    ? Object.fromEntries(plan.secs.map((s, i) => ["balanced-" + (i + 1), s]))
+    : {});
+
 /** Слить замеры законченных частей прогона в накопленные. → true, если что-то изменилось. */
 export function mergeTimes(times, run, jobsById) {
     let changed = false;

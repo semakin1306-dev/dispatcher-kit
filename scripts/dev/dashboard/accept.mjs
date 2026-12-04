@@ -629,7 +629,8 @@ export function settleShards() {
 export async function acceptRunJob(keys, headed, item, only, { shard = true, batch = "", record = false, onlyRed = false } = {}) {
     // По умолчанию приёмка идёт шардами: по прогону на волну. Волны разбираются параллельно (машины/дорожки),
     // а не одной длинной командой. Один пункт или повтор красных — всегда одна волна, шардинг не нужен.
-    if (shard && !item && !only) {
+    // Шардим и «только красные»: каждая волна со своими красными пунктами — отдельный шард.
+    if (shard && !item && (!only || onlyRed)) {
         const many = accWaves().filter((t) => !keys || keys.includes(t.key));
         if (many.length > 1)
             return acceptRunSharded(keys, { record, onlyRed });

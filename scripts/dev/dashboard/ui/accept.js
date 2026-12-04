@@ -206,8 +206,10 @@ function waveHTML(A, w, c) {
     const tag = waveNo(w) && w.tag ? `<span class="chip" title="метка слота в эпике «${esc(w.epicTitle || w.epic || "")}»">${esc(w.tag)}</span>` : "";
     // Колёсико — только у волны, чей шард реально идёт на машине сейчас.
     const spins = ((A.progress && A.progress.currents) || []).some((c) => String(c.wave || "").includes(waveLabel(w)));
+    const recs = ((S.accept && S.accept.records) || {})[waveLabel(w)] || [];
+    const recLink = recs.length ? `<a class="lnk acc-recall" target="_blank" rel="noopener" href="/api/accept-rec?t=${encodeURIComponent(TOKEN)}&wave=${encodeURIComponent(waveLabel(w))}" title="Открыть все записи этой волны: видео, скриншоты, трассы">▶ записи ${recs.length}</a>` : "";
     return `<div class="acc-w ${open ? "open" : ""}" data-acckey="${esc(w.key)}" style="--c:${esc(w.color || "var(--line)")}">
-    <div class="acc-wh" data-act="accfold" data-key="${esc(w.key)}"><span class="acc-car">${open ? "▾" : "▸"}</span>${spins ? SPIN : ""}<b class="acc-n">${w.emoji ? esc(w.emoji) + " " : ""}${esc(waveLabel(w))}</b>${tag}<span class="acc-t" title="${esc(w.title || "")}">${esc(shortTitle(w))}</span><span class="sp"></span>${auto}${man}${w.onStand ? "" : '<span class="chip queued" title="ещё не выкачено на стенд">не на стенде</span>'}${vchip}${sent}${quick}</div>
+    <div class="acc-wh" data-act="accfold" data-key="${esc(w.key)}"><span class="acc-car">${open ? "▾" : "▸"}</span>${spins ? SPIN : ""}<b class="acc-n">${w.emoji ? esc(w.emoji) + " " : ""}${esc(waveLabel(w))}</b>${tag}${recLink}<span class="acc-t" title="${esc(w.title || "")}">${esc(shortTitle(w))}</span><span class="sp"></span>${auto}${man}${w.onStand ? "" : '<span class="chip queued" title="ещё не выкачено на стенд">не на стенде</span>'}${vchip}${sent}${quick}</div>
     ${open ? waveBody(A, w, c) : ""}</div>`;
 }
 function emptyHTML(list) {

@@ -343,6 +343,33 @@ export async function api(req, res, url) {
         if (String(url.searchParams.get("t") || "") !== TOKEN)
             return send(res, 403, { error: "нет токена" });
         const rel = String(url.searchParams.get("p") || ""), base = path.join(DATA, "accept-rec");
+        // Без p, но с wave — страница просмотра всех записей волны: видео, скриншоты, трассы.
+        const wave = String(url.searchParams.get("wave") || "");
+        if (!rel && wave) {
+            const dir = path.join(base, wave.replace(/[^\w.-]+/g, "_"));
+            const files = [];
+            const walk = (d, r) => {
+                let ent = [];
+                try {
+                    ent = fs.readdirSync(d, { withFileTypes: true });
+                }
+                catch {
+                    return;
+                }
+                for (const e of ent) {
+                    const r2 = r ? r + "/" + e.name : e.name;
+                    if (e.isDirectory()) walk(path.join(d, e.name), r2);
+                    else if (/\.(webm|mp4|png|zip)$/i.test(e.name)) files.push(r2);
+                }
+            };
+            walk(dir, wave.replace(/[^\w.-]+/g, "_"));
+            const q = (p2) => "/api/accept-rec?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(p2);
+            const body = files
+                .map((f) => (/\.(webm|mp4)$/i.test(f) ? `<figure><figcaption>${f.split("/").pop()}</figcaption><video controls preload="metadata" src="${q(f)}"></video></figure>` : /\.png$/i.test(f) ? `<figure><figcaption>${f.split("/").pop()}</figcaption><a href="${q(f)}" target="_blank"><img src="${q(f)}" alt=""></a></figure>` : `<p><a href="${q(f)}" target="_blank">${f}</a></p>`))
+                .join("\n");
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+            return res.end("<!doctype html><meta charset=utf-8><title>Записи " + wave + "</title><style>body{background:#14161a;color:#e6e8eb;font:14px system-ui;padding:16px}figure{margin:14px 0}video,img{max-width:100%;border-radius:8px;background:#000}figcaption{color:#9aa3ad;font-size:12px;margin-bottom:4px}</style><h3>" + wave + ": записей " + files.length + "</h3>" + (body || "<p>Записей нет</p>"));
+        }
         const full = path.resolve(base, rel);
         if (!full.startsWith(path.resolve(base) + path.sep))
             return send(res, 403, { error: "путь вне записей" });

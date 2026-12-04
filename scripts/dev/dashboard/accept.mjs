@@ -514,10 +514,10 @@ export function remoteAcceptCmd(cmd = PROJECT.accept.run) {
 /** Папка записей приёмки: видео/скриншоты/трассы, которые владелец отсматривает после прогона. */
 export const ACCEPT_REC = path.join(DATA, "accept-rec");
 
-/** Записи по волнам: путь относительно ACCEPT_REC, метка пункта [iN], вид (video/screenshot/trace). */
+/** Записи по волнам: верхняя папка — волна, внутри — папки тестов (видео/скриншот/трасса). */
 export function acceptRecordings() {
     const out = {};
-    const walk = (dir, rel) => {
+    const walk = (dir, wave, rel, id) => {
         let ent = [];
         try {
             ent = fs.readdirSync(dir, { withFileTypes: true });
@@ -527,12 +527,17 @@ export function acceptRecordings() {
         }
         for (const e of ent) {
             const p2 = path.join(dir, e.name), r2 = rel ? rel + "/" + e.name : e.name;
-            if (e.isDirectory()) walk(p2, r2);
+            // Метка пункта: [iN] в имени папки теста или отдельный токен iN — иначе пункт не привязать.
+            const m = /\[i(\d{1,3})[a-z]?\]/i.exec(e.name) || /(?:^|[^a-z0-9])i(\d{1,3})(?:[^0-9]|$)/i.exec(e.name);
+            if (e.isDirectory()) walk(p2, wave, r2, m ? "i" + m[1] : id);
             else {
                 const ext = path.extname(e.name).toLowerCase();
-                if (![".webm", ".mp4", ".png", ".zip", ".json"].includes(ext)) continue;
-                const m = /i(\d{1,3})/i.exec(r2);
-                (out[rel] = out[rel] || []).push({ rel: r2, id: m ? "i" + m[1] : "", kind: ext === ".webm" || ext === ".mp4" ? "video" : ext === ".png" ? "screenshot" : ext === ".zip" ? "trace" : "meta" });
+                if (![".webm", ".mp4", ".png", ".zip"].includes(ext)) continue;
+                (out[wave] = out[wave] || []).push({
+                    rel: r2,
+                    id: m ? "i" + m[1] : id || "",
+                    kind: ext === ".webm" || ext === ".mp4" ? "video" : ext === ".png" ? "screenshot" : "trace",
+                });
             }
         }
     };
@@ -543,7 +548,7 @@ export function acceptRecordings() {
     catch {
         return out;
     }
-    for (const w of waves) walk(path.join(ACCEPT_REC, w), w);
+    for (const w of waves) walk(path.join(ACCEPT_REC, w), w, w, "");
     return out;
 }
 

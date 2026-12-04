@@ -859,6 +859,22 @@ export function acceptProgress(epic = "") {
 }
 
 /** Краткая приёмка для /api/state: счётчики (полная картина — acceptPublic, /api/accept-state). */
+/** Сбросить все вердикты приёмки: волны снова «ждут решения», авто-отметки остаются до нового прогона. */
+export function acceptResetAll() {
+    let n = 0;
+    for (const e of Object.values(S.acc || {})) {
+        if (!e) continue;
+        if (e.verdict || e.sentAt || e.autoClosed || e.reopened) n++;
+        delete e.verdict;
+        delete e.sentAt;
+        delete e.autoClosed;
+        delete e.reopened;
+    }
+    saveAcc();
+    logEvent("accept.reset.all", { epic: STAGING_TREE, waves: n });
+    return { ok: true, waves: n };
+}
+
 export function acceptBrief(epic = "") {
     settleShards();
     autoCloseTick();
@@ -1000,6 +1016,10 @@ export async function acceptOp(b) {
                     : "Спрашивать некого: у всех волн чек-лист уже есть (повторно — по кнопке у волны)",
             },
         };
+    }
+    if (op === "resetall") {
+        const r = acceptResetAll();
+        return { code: 200, body: { ok: true, ...r, message: "Вердикты сброшены: " + r.waves + " волн(ы) снова ждут приёмки" } };
     }
     if (op === "send") {
         const r = acceptSend();

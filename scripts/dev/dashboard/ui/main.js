@@ -1181,6 +1181,11 @@ document.addEventListener("click", async (e) => {
                 press("sync|" + k, () => call("/api/slot-sync", { tree: k }), (r) => r.message);
             }
         }
+        else if (a === "accresetall") {
+            if (!confirm("Сбросить ВСЕ вердикты приёмки? Волны снова станут «ждут решения», отметки пунктов останутся.\n\nДальше можно перезаказать спеки («Спеки всем») и запустить шардами."))
+                return;
+            press("accresetall", () => call("/api/accept", { op: "resetall" }), (r) => r.message);
+        }
         else if (a === "accaskspec")
             press("accaskspec|" + el.dataset.key, () => call("/api/accept", { op: "askspec", key: el.dataset.key }), (r) => r.message);
         else if (a === "accrun1")

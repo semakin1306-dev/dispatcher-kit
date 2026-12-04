@@ -52,7 +52,7 @@ import { issueWagon, markLanded } from "./trains.mjs";
 import { isTrain, normWave } from "./train-rules.mjs";
 import { SENSITIVE, branchChanges, fileDiff, graphCaches, graphData, safeRel, withTrailer, workChanges } from "./changes.mjs";
 import { ANSI, DATA, DRY, FINAL, HERE, PORT, SETTINGS_FILE, TOKEN, logEvent, logPath, settings } from "./config.mjs";
-import { spawn as spawnChild } from "node:child_process";
+import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { restartSpawnArgs } from "./restart-rules.mjs";
 import { brief } from "./epic-journal.mjs";
 import { autoOwnerToggle, autoOwnerUntil } from "./auto-owner.mjs";
@@ -373,7 +373,8 @@ export async function api(req, res, url) {
             }
             const row = (f) => {
                 const name = f.split("/").pop(), kind = /\.(webm|mp4)$/i.test(name) ? "▶ видео" : /\.png$/i.test(name) ? "🖼 скриншот" : "⬇ трасса";
-                return `<a class="rec" href="${q(f)}" target="_blank" rel="noopener">${kind} <small>${name}</small></a>`;
+                const film = /\.zip$/i.test(name) ? `<a class="rec" href="/api/accept-trace?t=${encodeURIComponent(TOKEN)}&p=${encodeURIComponent(f)}" target="_blank" rel="noopener">🎞 кадры действий <small>без ожидания загрузки</small></a>` : "";
+                return `<a class="rec" href="${q(f)}" target="_blank" rel="noopener">${kind} <small>${name}</small></a>` + film;
             };
             const body = [...byTest.entries()]
                 .map(([test, fs2]) => `<section><h4>${test}</h4>${fs2.map(row).join("")}</section>`)
@@ -393,6 +394,66 @@ export async function api(req, res, url) {
         const ext = path.extname(full).toLowerCase(), type = ext === ".webm" ? "video/webm" : ext === ".mp4" ? "video/mp4" : ext === ".png" ? "image/png" : ext === ".zip" ? "application/zip" : "application/octet-stream";
         res.writeHead(200, { "content-type": type, "content-length": buf.length, "cache-control": "private, max-age=60" });
         return res.end(buf);
+    }
+    // Кадр из трассы Playwright: без загрузки страницы, только экшены — видно клики и открытия.
+    if (req.method === "GET" && url.pathname === "/api/accept-frame") {
+        if (String(url.searchParams.get("t") || "") !== TOKEN)
+            return send(res, 403, { error: "нет токена" });
+        const z = String(url.searchParams.get("z") || ""), f = String(url.searchParams.get("f") || "");
+        const base = path.resolve(DATA, "accept-rec"), zip = path.resolve(base, z);
+        if (!zip.startsWith(base + path.sep) || !/^resources\/page@[\w-]+\.jpeg$/.test(f) || !fs.existsSync(zip))
+            return send(res, 404, { error: "нет кадра" });
+        const r = spawnSync("unzip", ["-p", zip, f], { maxBuffer: 8 * 1024 * 1024 });
+        if (r.status !== 0 || !r.stdout || !r.stdout.length)
+            return send(res, 404, { error: "нет кадра" });
+        res.writeHead(200, { "content-type": "image/jpeg", "content-length": r.stdout.length, "cache-control": "private, max-age=600" });
+        return res.end(r.stdout);
+    }
+    // Кинолента трассы: кадры экшенов (клики, открытия) без ожидания загрузки.
+    if (req.method === "GET" && url.pathname === "/api/accept-trace") {
+        if (String(url.searchParams.get("t") || "") !== TOKEN)
+            return send(res, 403, { error: "нет токена" });
+        const z = String(url.searchParams.get("p") || ""), base = path.resolve(DATA, "accept-rec"), zip = path.resolve(base, z);
+        if (!zip.startsWith(base + path.sep) || !zip.endsWith("trace.zip") || !fs.existsSync(zip))
+            return send(res, 404, { error: "нет трассы" });
+        const list = spawnSync("unzip", ["-l", zip], { encoding: "utf8" }).stdout || "";
+        const frames = [...list.matchAll(/resources\/(page@[\w-]+\.jpeg)/g)].map((m) => m[1]).sort((a, b) => Number((a.match(/-(\d+)\.jpeg$/) || [])[1] || 0) - Number((b.match(/-(\d+)\.jpeg$/) || [])[1] || 0));
+        const trace = spawnSync("unzip", ["-p", zip, "test.trace"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }).stdout || "";
+        const acts = [];
+        let wall0 = 0, mono0 = 0;
+        for (const line of trace.split("\n")) {
+            let j;
+            try {
+                j = JSON.parse(line);
+            }
+            catch {
+                continue;
+            }
+            if (j.type === "context-options" && j.wallTime && j.monotonicTime) {
+                wall0 = j.wallTime;
+                mono0 = j.monotonicTime;
+            }
+            if (j.type === "before" && typeof j.startTime === "number" && j.title && !/^(Before|After) Hooks|Fixture/.test(j.title))
+                acts.push({ at: wall0 + (j.startTime - mono0), title: j.title });
+        }
+        acts.sort((a, b) => a.at - b.at);
+        const first = acts.length ? acts[0].at : 0;
+        let prev = "";
+        const items = [];
+        for (const f of frames) {
+            const at = Number((f.match(/-(\d+)\.jpeg$/) || [])[1] || 0);
+            if (at < first) continue; // загрузка страницы — не показываем
+            let cap = "";
+            for (const a of acts) if (a.at <= at) cap = a.title;
+            if (cap && cap === prev) continue; // одна и та же сцена подряд — без повторов
+            prev = cap;
+            items.push({ f, cap: cap || "экран" });
+            if (items.length >= 120) break;
+        }
+        const q = (f) => "/api/accept-frame?t=" + encodeURIComponent(TOKEN) + "&z=" + encodeURIComponent(z) + "&f=" + encodeURIComponent(f);
+        const body = items.map((x, i) => `<figure><figcaption>${i + 1}. ${x.cap.replace(/[<>&]/g, "")}</figcaption><a href="${q(x.f)}" target="_blank"><img loading="lazy" src="${q(x.f)}"></a></figure>`).join("\n");
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        return res.end("<!doctype html><meta charset=utf-8><title>Кадры " + z + "</title><style>body{background:#14161a;color:#e6e8eb;font:13px system-ui;padding:14px}figure{margin:12px 0}img{max-width:100%;border-radius:8px;border:1px solid #2a2f36}figcaption{color:#9aa3ad;margin-bottom:4px}</style><h3>Кадры действий: " + items.length + "</h3>" + (body || "<p>Кадров нет</p>"));
     }
     if (req.method === "GET" && url.pathname === "/api/shard")
         return send(res, 200, shardApi().pub());

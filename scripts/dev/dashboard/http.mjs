@@ -364,11 +364,21 @@ export async function api(req, res, url) {
             };
             walk(dir, wave.replace(/[^\w.-]+/g, "_"));
             const q = (p2) => "/api/accept-rec?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(p2);
-            const body = files
-                .map((f) => (/\.(webm|mp4)$/i.test(f) ? `<figure><figcaption>${f.split("/").pop()}</figcaption><video controls preload="metadata" src="${q(f)}"></video></figure>` : /\.png$/i.test(f) ? `<figure><figcaption>${f.split("/").pop()}</figcaption><a href="${q(f)}" target="_blank"><img src="${q(f)}" alt=""></a></figure>` : `<p><a href="${q(f)}" target="_blank">${f}</a></p>`))
+            // Не встраиваем все видео разом: список записей, каждая открывается отдельно.
+            const byTest = new Map();
+            for (const f of files) {
+                const parts = f.split("/"), test = parts.length > 1 ? parts[1] : "общее";
+                if (!byTest.has(test)) byTest.set(test, []);
+                byTest.get(test).push(f);
+            }
+            const row = (f) => {
+                const name = f.split("/").pop(), kind = /\.(webm|mp4)$/i.test(name) ? "▶ видео" : /\.png$/i.test(name) ? "🖼 скриншот" : "⬇ трасса";
+                return `<a class="rec" href="${q(f)}" target="_blank" rel="noopener">${kind} <small>${name}</small></a>`;
+            };
+            const body = [...byTest.entries()]
+                .map(([test, fs2]) => `<section><h4>${test}</h4>${fs2.map(row).join("")}</section>`)
                 .join("\n");
-            res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-            return res.end("<!doctype html><meta charset=utf-8><title>Записи " + wave + "</title><style>body{background:#14161a;color:#e6e8eb;font:14px system-ui;padding:16px}figure{margin:14px 0}video,img{max-width:100%;border-radius:8px;background:#000}figcaption{color:#9aa3ad;font-size:12px;margin-bottom:4px}</style><h3>" + wave + ": записей " + files.length + "</h3>" + (body || "<p>Записей нет</p>"));
+            return res.end("<!doctype html><meta charset=utf-8><title>Записи " + wave + "</title><style>body{background:#14161a;color:#e6e8eb;font:14px system-ui;padding:16px}figure{margin:14px 0}section{margin:12px 0;padding:8px 10px;border:1px solid #2a2f36;border-radius:8px}h4{margin:4px 0 8px;font-size:13px;color:#c9ced6}.rec{display:block;color:#8ab4ff;text-decoration:none;padding:3px 0}.rec small{color:#8b929c}figcaption{color:#9aa3ad;font-size:12px;margin-bottom:4px}</style><h3>" + wave + ": записей " + files.length + "</h3>" + (body || "<p>Записей нет</p>"));
         }
         const full = path.resolve(base, rel);
         if (!full.startsWith(path.resolve(base) + path.sep))

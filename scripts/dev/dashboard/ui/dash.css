@@ -1081,3 +1081,6 @@
 .acc-sw input::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:#fff;transition:left .15s}
 .acc-sw input:checked::after{left:14px}
 .acc-sw.on{color:var(--good);border-color:var(--good)}
+
+/* Ссылка «▶ записи N» в строке волны — одной строкой, не сжимается и не разваливается. */
+.acc-wh>.acc-recall{flex:0 0 auto;white-space:nowrap}

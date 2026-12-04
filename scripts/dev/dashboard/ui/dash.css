@@ -1073,3 +1073,11 @@
 .acc-wh>.chip,.acc-wh>.acc-c,.acc-wh>.acc-auto-sum,.acc-wh>.acc-q,.acc-wh>.acc-n{flex:0 0 auto;white-space:nowrap}
 .acc-auto-sum{display:inline-flex;align-items:center;gap:3px;font-size:11px}
 .acc-auto-sum .acc-c{padding:0 3px}
+
+/* Свитчер «с записью» в тулбаре приёмки: включён — зелёный, выключен — обычный. */
+.acc-sw{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--line);border-radius:999px;cursor:pointer;font-size:12px;white-space:nowrap;user-select:none}
+.acc-sw input{appearance:none;width:26px;height:14px;border-radius:999px;background:var(--rail);position:relative;cursor:pointer;transition:background .15s;margin:0}
+.acc-sw input:checked{background:var(--good)}
+.acc-sw input::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:#fff;transition:left .15s}
+.acc-sw input:checked::after{left:14px}
+.acc-sw.on{color:var(--good);border-color:var(--good)}

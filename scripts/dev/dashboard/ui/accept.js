@@ -12,6 +12,16 @@ import { renderSide } from "./side.js";
 import { FILTERS, acceptTotals, acceptView, itemShown, isManual, quickVerdict, waveNo } from "./accept-view.js";
 import { progBar } from "./tasks.js";
 
+// Свитчер «с записью»: включён — все прогоны приёмки пишут видео/скриншоты/трассы, выключен — обычный прогон.
+export const accRec = () => {
+    try {
+        return localStorage.getItem("dash.accrec") === "1";
+    }
+    catch {
+        return false;
+    }
+};
+
 // Адрес стенда — из конфига приёмки (accept.standUrl); путь в пункте чек-листа открывается на нём.
 const standBase = () => String((S && S.accept && S.accept.standUrl) || "").replace(/\/+$/, "");
 const accHref = (w) => {
@@ -96,7 +106,7 @@ function toolsHTML(A) {
     const stand = `<div class="acc-tl"><b>🖥 Стенд</b><span class="sub" title="${esc(st ? "выкат " + st.job : "")}">${st ? "выкачен " + fmt(st.at) : "не выкатывали из дашборда"}${sm ? " · полный прогон: " + (sm.status === "done" && !sm.fail && !sm.notrun ? "✓ зелёный" : sm.status === "running" ? "идёт" : "✗ " + sm.fail + " красных") : ""}</span><span class="sp"></span>
     <button class="sm ${PENDING.has("accask") ? "busy" : ""}" data-act="accask" title="Попросить чек-листы у агентов всех волн, у которых его ещё нет. После выката на стенд это происходит само">${PENDING.has("accask") ? SPIN : "📋"} Опросить</button><button class="sm ${PENDING.has("accspecall") ? "busy" : ""}" data-act="accspecall" title="Всем волнам, которые ждут вердикта и у которых есть чек-лист: агент волны заново пишет спеку приёмки. Ветки без своих коммитов перематываются на staging">🧪 Спеки всем</button><button class="sm ${PENDING.has("accsend") ? "busy" : ""}" data-act="accsend" title="Отправить вердикты: «не принято» — агенту его пункты на доделку, «принято» — короткое подтверждение; оркестратору — сводка">${PENDING.has("accsend") ? SPIN : "📨"} Итоги</button></div>`;
     const auto = `<div class="acc-tl"><b>🤖 Автоприёмка</b><span class="sub" title="${esc(A.runnable ? "команда приёмки из конфига" + (A.specGlob ? " · спеки " + A.specGlob : "") + (A.standUrl ? " · против " + A.standUrl : "") : "команда приёмки не задана (accept.run) — пункты проверяются руками")}">${live(rn) ? SPIN + " " + (rn.live ? "тест " + rn.live.n + " из " + rn.live.of + " · " + esc(rn.live.wave || "") + (rn.live.title ? " · " + esc(rn.live.title) : "") : "готовлю прогон…") : A.runnable ? "команда из конфига" + (A.standUrl ? " · " + esc(A.standUrl) : "") : "команда не задана (accept.run)"}</span><span class="sp"></span>
-    <button class="sm ${live(rn) || PENDING.has("accrun|") ? "busy" : ""}" data-act="accrun" ${A.runnable ? "" : "disabled"} title="Прогнать приёмку всех ждущих волн. Итог ляжет на пункты чек-листа как «авто ✓/✗» по меткам [iN]; вердикт — ваш">${live(rn) ? SPIN : "🖧"} Прогнать шардами</button><button class="sm" data-act="accrun" data-onlyred="1" ${A.runnable ? "" : "disabled"} title="Перезапустить только красные авто-пункты — по волнам, последовательно (как ретрай красного), чтобы шум стенда не мешал">🎯 Только красные</button><button class="sm" data-act="accrun" data-record="1" ${A.runnable ? "" : "disabled"} title="Прогнать приёмку с записью: видео, скриншоты и трассы складываются в папку записей — потом можно отсмотреть каждый пункт">⏺ С записью</button><span class="acc-logslot">${rn ? `<button class="sm ghost" data-act="log" data-id="${esc(rn.id)}" title="${esc(rn.summary || "")}">${rn.status === "ok" ? "✓" : rn.status === "fail" ? "✗" : "…"} ${fmt(rn.at)}</button>` : ""}</span></div>`;
+    <button class="sm ${live(rn) || PENDING.has("accrun|") ? "busy" : ""}" data-act="accrun" ${A.runnable ? "" : "disabled"} title="Прогнать приёмку всех ждущих волн. Итог ляжет на пункты чек-листа как «авто ✓/✗» по меткам [iN]; вердикт — ваш">${live(rn) ? SPIN : "🖧"} Прогнать шардами</button><button class="sm" data-act="accrun" data-onlyred="1" ${A.runnable ? "" : "disabled"} title="Перезапустить только красные авто-пункты — по волнам, последовательно (как ретрай красного), чтобы шум стенда не мешал">🎯 Только красные</button><label class="acc-sw ${accRec() ? "on" : ""}" title="Запись приёмки: видео, скриншоты и трассы. Включено — каждый прогон (и общий, и один тест) пишет запись; выключено — обычный прогон"><input type="checkbox" data-accrec ${accRec() ? "checked" : ""}><span>⏺ запись</span></label><span class="acc-logslot">${rn ? `<button class="sm ghost" data-act="log" data-id="${esc(rn.id)}" title="${esc(rn.summary || "")}">${rn.status === "ok" ? "✓" : rn.status === "fail" ? "✗" : "…"} ${fmt(rn.at)}</button>` : ""}</span></div>`;
     // Полоса прогресса приёмки — как у прогонов по машинам: сколько пунктов/тестов уже прошло и сколько осталось.
     // Полоса как на /shard: сегменты «зелёно / красное / идёт / пропущено» и машины с текущим тестом.
     const cur = live(rn) && rn.live ? `<div class="acc-cur">сейчас: ${esc(rn.live.wave || "")}${rn.live.of ? " · " + rn.live.n + " из " + rn.live.of : ""}</div>` : "";
@@ -128,7 +138,10 @@ function barHTML(ws) {
 
 // Итог автоприёмки по пункту: метка [iN] в выводе команды приёмки → ✓/✗.
 function accAuto(a, w, x) {
-    const one = w && x && (w.specs || []).length ? `<button class="lnk" data-act="accrun1" data-key="${esc(w.key)}" data-id="${esc(x.id)}" title="Перепрогнать только этот пункт (${esc(x.id)}) — тест [${esc(x.id)}] спеки волны">↻ ${esc(x.id)}</button>` : "";
+    const one = w && x && (w.specs || []).length
+        ? `<button class="lnk" data-act="accrun1" data-key="${esc(w.key)}" data-id="${esc(x.id)}" title="Перепрогнать только этот пункт (${esc(x.id)}) — тест [${esc(x.id)}] спеки волны">↻ ${esc(x.id)}</button>` +
+          `<button class="lnk" data-act="accrun1" data-key="${esc(w.key)}" data-id="${esc(x.id)}" data-record="1" title="Запустить только этот тест с видеозаписью — потом можно открыть запись">⏺</button>`
+        : "";
     if (!a) return one && x.how === "auto" ? `<div class="acc-auto">${one}</div>` : "";
     const chip = a.st === "ok" ? '<span class="chip ok">авто ✓</span>' : a.st === "skip" ? '<span class="chip">авто: пропущен</span>' : a.st === "flaky" ? '<span class="chip queued" title="со второй попытки">авто ✓²</span>' : '<span class="chip fail">авто ✗</span>';
     return `<div class="acc-auto">${chip}<span class="mute">${esc(a.job || "")}${a.ms ? " · " + (a.ms / 1000).toFixed(1) + " с" : ""}</span>${one}${a.err ? `<div class="err">${esc(a.err)}</div>` : ""}</div>`;

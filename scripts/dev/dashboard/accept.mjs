@@ -663,7 +663,8 @@ export async function acceptRunJob(keys, headed, item, only, { shard = true, bat
                 : "волн, которые ждут приёмки, нет",
         );
     const ids = item ? [item] : only ? Object.values(only).flat() : [];
-    const env = acceptEnv(ws, { items: ids.length ? itemsGrep(ids) : "" });
+    const recDir = record ? path.join(ACCEPT_REC, String(ws[0].wave || ws[0].branch || ws[0].key).replace(/[^\w.-]+/g, "_")) : "";
+    const env = { ...acceptEnv(ws, { items: ids.length ? itemsGrep(ids) : "" }), ...(recDir ? { RECCA_ACCEPT_OUTPUT: recDir } : {}) };
     const accKeys = Object.fromEntries(ws.map((t) => [waveNum(t), accKey(t)]));
     for (const t of ws)
         accEnsure(t);
@@ -677,12 +678,13 @@ export async function acceptRunJob(keys, headed, item, only, { shard = true, bat
             (item ? " · только " + item : "") +
             (only ? " · только красные пункты (" + ids.length + ")" : ""),
         taskId: "accept-run",
-        lane: "accept",
+        lane: record ? "local" : "accept",
         profile: "eco",
         extra: {
             pipeline: true,
             accWaves: ws.map((t) => t.key),
             ...(batch ? { accBatch: batch } : {}),
+            ...(recDir ? { accRecord: recDir } : {}),
             accKeys,
             ...(item ? { accItem: item } : {}),
             ...(only ? { accOnly: only } : {}),

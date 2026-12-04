@@ -8,7 +8,7 @@ import { mountCraneFx } from "./crane-fx.js";
 import { GFOLD, linesList, renderKanban, runRegress, slotGroup, stgTasks } from "./lines.js";
 import { agentCommit, DISM, failedUnresolved, openNewEpic, renderTasks, runGuards } from "./tasks.js";
 import { actBtn, applyPm, bnavBadges, ICONS, openKeyHelp, PM_Q, RAILM, railList, renderSide, setPv, setRail } from "./side.js";
-import { ACC_ACTS, accAct, accJump, accSearch } from "./accept.js"; // колонка «Приёмка»: фильтры, поиск, эпики, свёртка волн
+import { ACC_ACTS, accAct, accJump, accRec, accSearch } from "./accept.js"; // колонка «Приёмка»: фильтры, поиск, эпики, свёртка волн
 import { chatAction, CHATS, collapseAll, fitAll, fitInput, focusChat, pickSlot, pollChats, RELAY_SEEN, relayScene, relaySentMark, setSidebar, setSideChat, sideChatTrees, stepSideChat, SIDEBAR } from "./chat.js";
 import { MONOPEN, renderMon } from "./monitor.js";
 import { oqCollect, oqPick } from "./oqform.js";
@@ -69,6 +69,17 @@ new MutationObserver(() => {
 }).observe(document.documentElement, { childList: true, subtree: true });
 
 ICONS.accept = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 12.75 11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.75 3.75 0 0 1-1.043 3.296 3.75 3.75 0 0 1-3.296 1.043A3.74 3.74 0 0 1 12 21c-1.268 0-2.39-.63-3.068-1.593a3.75 3.75 0 0 1-3.296-1.043 3.75 3.75 0 0 1-1.043-3.296A3.75 3.75 0 0 1 3 12c0-1.268.63-2.39 1.593-3.068a3.75 3.75 0 0 1 1.043-3.296 3.75 3.75 0 0 1 3.296-1.043A3.75 3.75 0 0 1 12 3c1.268 0 2.39.63 3.068 1.593a3.75 3.75 0 0 1 3.296 1.043 3.75 3.75 0 0 1 1.043 3.296A3.75 3.75 0 0 1 21 12Z"/></svg>';
+
+document.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches("input[data-accrec]")) return;
+    try {
+        localStorage.setItem("dash.accrec", t.checked ? "1" : "0");
+    } catch {
+        /* приватный режим */
+    }
+    toast(t.checked ? "Запись приёмки включена: прогоны будут с видео и скриншотами" : "Запись приёмки выключена", true);
+});
 
 document.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || !S)
@@ -330,6 +341,17 @@ $("stn").addEventListener("click", (e) => {
         closeStation();
 });
 
+document.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches("input[data-accrec]")) return;
+    try {
+        localStorage.setItem("dash.accrec", t.checked ? "1" : "0");
+    } catch {
+        /* приватный режим */
+    }
+    toast(t.checked ? "Запись приёмки включена: прогоны будут с видео и скриншотами" : "Запись приёмки выключена", true);
+});
+
 document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && STN.tree)
         closeStation();
@@ -456,6 +478,17 @@ document.addEventListener("click", async (e) => {
 $("chg").addEventListener("click", (e) => {
     if (e.target.id === "chg")
         closeChanges();
+});
+
+document.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches("input[data-accrec]")) return;
+    try {
+        localStorage.setItem("dash.accrec", t.checked ? "1" : "0");
+    } catch {
+        /* приватный режим */
+    }
+    toast(t.checked ? "Запись приёмки включена: прогоны будут с видео и скриншотами" : "Запись приёмки выключена", true);
 });
 
 document.addEventListener("keydown", (e) => {
@@ -615,6 +648,17 @@ window.addEventListener("click", (e) => {
     e.stopImmediatePropagation();
     toast("Уже зелёный на этом коде — повторять незачем. Перепрогнать всё равно: Shift+клик.", true);
 }, true);
+
+document.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches("input[data-accrec]")) return;
+    try {
+        localStorage.setItem("dash.accrec", t.checked ? "1" : "0");
+    } catch {
+        /* приватный режим */
+    }
+    toast(t.checked ? "Запись приёмки включена: прогоны будут с видео и скриншотами" : "Запись приёмки выключена", true);
+});
 
 document.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.tagName === "TEXTAREA" && e.target.closest(".ch-in")) {
@@ -1124,7 +1168,7 @@ document.addEventListener("click", async (e) => {
         else if (a === "accask")
             press("accask", () => call("/api/accept", { op: "ask" }), (r) => r.message);
         else if (a === "accrun")
-            press("accrun|" + (el.dataset.key || "") + (el.dataset.shard || "") + (el.dataset.record || "") + (el.dataset.onlyred || ""), () => call("/api/accept", { op: "run", keys: el.dataset.key ? [el.dataset.key] : null, record: !!el.dataset.record, onlyRed: !!el.dataset.onlyred }), (r) => r.message);
+            press("accrun|" + (el.dataset.key || "") + (el.dataset.onlyred || ""), () => call("/api/accept", { op: "run", keys: el.dataset.key ? [el.dataset.key] : null, record: accRec(), onlyRed: !!el.dataset.onlyred }), (r) => r.message);
         else if (a === "mwcancel") {
             const k = el.dataset.tree;
             if (confirm("Снять ожидание ВЛИТЬ у " + ((treeOf(k) || {}).tag || k) + "? Диспетчерская не вольёт сама, слово владельца по этому слоту погаснет."))
@@ -1140,7 +1184,7 @@ document.addEventListener("click", async (e) => {
         else if (a === "accaskspec")
             press("accaskspec|" + el.dataset.key, () => call("/api/accept", { op: "askspec", key: el.dataset.key }), (r) => r.message);
         else if (a === "accrun1")
-            press("accrun1|" + el.dataset.key + el.dataset.id, () => call("/api/accept", { op: "run", keys: [el.dataset.key], item: el.dataset.id }), (r) => r.message);
+            press("accrun1|" + el.dataset.key + el.dataset.id + (el.dataset.record || ""), () => call("/api/accept", { op: "run", keys: [el.dataset.key], item: el.dataset.id, record: !!el.dataset.record || accRec() }), (r) => r.message);
         else if (a === "accaskone") {
             const key = el.dataset.key;
             press("accask1|" + key, async () => {
@@ -1280,6 +1324,17 @@ document.addEventListener("change", async (e) => {
     }
 });
 
+document.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches("input[data-accrec]")) return;
+    try {
+        localStorage.setItem("dash.accrec", t.checked ? "1" : "0");
+    } catch {
+        /* приватный режим */
+    }
+    toast(t.checked ? "Запись приёмки включена: прогоны будут с видео и скриншотами" : "Запись приёмки выключена", true);
+});
+
 document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
         $("modal").classList.remove("on");
@@ -1380,6 +1435,17 @@ bindOrderDnd({ press, call, refresh });
         });
     });
 }
+
+document.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches("input[data-accrec]")) return;
+    try {
+        localStorage.setItem("dash.accrec", t.checked ? "1" : "0");
+    } catch {
+        /* приватный режим */
+    }
+    toast(t.checked ? "Запись приёмки включена: прогоны будут с видео и скриншотами" : "Запись приёмки выключена", true);
+});
 
 document.addEventListener("keydown", (e) => {
     if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && SIDEBAR && RAILM === "orch") {

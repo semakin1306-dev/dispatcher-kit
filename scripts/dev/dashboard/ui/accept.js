@@ -166,27 +166,28 @@ function waveBody(A, w, c) {
     ${vcOpen ? `<textarea class="acc-vc" data-accvc="${esc(w.key)}" rows="2" placeholder="Общий комментарий по волне">${esc(w.comment || "")}</textarea>` : ""}
     <div class="acc-acts">${items.length ? `<button class="sm" data-annot="checklist" data-tree="${esc(w.key)}" title="Разметить чек-лист по пунктам: замечания агенту волны одним сообщением">✎ Разметить</button>` : ""}<button class="sm ${w.verdict === "accepted" ? "good" : ""}" data-act="accverdict" data-key="${esc(w.key)}" data-v="accepted">✓ Принято</button><button class="sm ${w.verdict === "rejected" ? "badb" : ""}" data-act="accverdict" data-key="${esc(w.key)}" data-v="rejected">✗ Не принято</button>${vcOpen ? "" : `<button class="sm ghost" data-act="acccmo" data-k="${esc(w.key + "|__vc")}" title="Общий комментарий по волне">💬</button>`}${items.length ? `<button class="sm ghost" data-act="accaskone" data-key="${esc(w.key)}" title="Спросить чек-лист заново (отметки сбросятся)">↻ чек-лист заново</button>` : ""}${w.sendNote ? `<span class="sub">${esc(w.sendNote)}</span>` : ""}</div></div>`;
 }
+/** Сумма авто-пунктов по группе волн: ✓/✗/? — одна строка на поезд/эпик. */
+function sumOf(list) {
+    let ok = 0, bad = 0, none = 0;
+    for (const x of list) for (const it of x.items || []) {
+        if (it.how !== "auto") continue;
+        const st = (it.auto || {}).st;
+        if (st === "ok" || st === "flaky") ok++;
+        else if (st === "bad") bad++;
+        else if (!st) none++;
+    }
+    return { ok, bad, none };
+}
+
 function waveHTML(A, w, c) {
     const open = ACC_OPEN.has(w.key);
     const vchip = w.verdict === "accepted" ? `<span class="chip ok" ${w.autoClosed ? `title="${esc(w.autoClosed)}"` : ""}>${w.autoClosed ? "🤖 принято" : "принято"}</span>` : w.verdict === "rejected" ? '<span class="chip fail">не принято</span>' : w.reopened ? `<span class="chip queued" title="${esc(accReopenText(w.reopened))}">на разборе</span>` : "";
-    const sent = w.autoClosed ? "" : w.sentAt ? '<span class="chip" title="итог отправлен агенту">📨</span>' : w.verdict ? '<span class="chip queued" title="итог ещё не отправлен агенту — «Итоги» сверху">не отправлено</span>' : "";
+    const sent = w.autoClosed ? "" : w.sentAt ? '<span class="chip" title="итог отправлен агенту">📨</span>' : w.verdict ? '<span class="chip queued" title="итог ещё не отправлен агенту — «Итоги» сверху">📨?</span>' : "";
     // Построчно и раздельно: сколько зелёных, сколько красных, сколько не проверено — без склейки в одну цифру.
     const auto = c.auto
         ? `<span class="acc-auto-sum">🤖<span class="acc-c ok" title="авто-пунктов зелёных">✓${c.autoOk}</span>${c.autoBad ? `<span class="acc-c bad" title="авто-пунктов красных">✗${c.autoBad}</span>` : ""}${c.autoNone ? `<span class="acc-c" title="авто-пункты, которых прогон не проверил (нет метки [iN] в выводе)">?${c.autoNone}</span>` : ""}</span>`
         : "";
-    // Итоги по группе (поезду/эпику): сумма ✓/✗/? по всем вагонам, чтобы видеть картину сверху.
-    const sumOf = (list) => {
-        let ok = 0, bad = 0, none = 0;
-        for (const x of list) for (const it of x.items || []) {
-            const st = (it.auto || {}).st;
-            if (it.how !== "auto") continue;
-            if (st === "ok" || st === "flaky") ok++;
-            else if (st === "bad") bad++;
-            else if (!st) none++;
-        }
-        return { ok, bad, none };
-    };
-    const man = c.manual ? `<span class="acc-c ${c.manualDone === c.manual ? "ok" : "todo"}" title="ручных пунктов: отмечено / всего">✋ ${c.manualDone}/${c.manual}</span>` : "";
+    const man = c.manual ? `<span class="acc-c ${c.manualDone === c.manual ? "ok" : "todo"}" title="ручных пунктов: отмечено / всего">✋${c.manualDone}/${c.manual}</span>` : "";
     // вердикт прямо из строки, когда раскрывать незачем: красного нет, авто зелёные (ручные владелец смотрит на стенде сам)
     const quick = !w.verdict && quickVerdict(w, c) ? `<span class="acc-q"><button class="sm" data-act="accverdict" data-key="${esc(w.key)}" data-v="accepted" title="Принять волну (авто зелёные${c.manual ? ", ручные " + c.manualDone + "/" + c.manual : ""})">✓</button><button class="sm" data-act="accverdict" data-key="${esc(w.key)}" data-v="rejected" title="Не принять волну">✗</button></span>` : "";
     const tag = waveNo(w) && w.tag ? `<span class="chip" title="метка слота в эпике «${esc(w.epicTitle || w.epic || "")}»">${esc(w.tag)}</span>` : "";

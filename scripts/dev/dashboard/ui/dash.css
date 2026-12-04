@@ -1066,3 +1066,10 @@
 .acc-tools .acc-tl>.sp{flex:0 0 auto}
 .acc-tools .acc-tl>button,.acc-tools .acc-tl>.acc-logslot{flex:none}
 .acc-logslot{display:inline-block;width:104px;min-height:26px;flex:none}
+
+/* Строка волны в приёмке — всегда одна строка: счётчики не переносятся, название усекается. */
+.acc-wh{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;min-width:0;overflow:hidden}
+.acc-wh .acc-t{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acc-wh>.chip,.acc-wh>.acc-c,.acc-wh>.acc-auto-sum,.acc-wh>.acc-q,.acc-wh>.acc-n{flex:0 0 auto;white-space:nowrap}
+.acc-auto-sum{display:inline-flex;align-items:center;gap:3px;font-size:11px}
+.acc-auto-sum .acc-c{padding:0 3px}

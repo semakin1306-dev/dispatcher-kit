@@ -29,7 +29,7 @@ export function waveCounts(w) {
         c.auto++;
         const st = x.auto && x.auto.st;
         if (x.state === "ok" || AUTO_OK.has(st)) c.autoOk++;
-        else if (x.state === "bad" || st === "fail") c.autoBad++;
+        else if (x.state === "bad" || st === "fail" || st === "bad") c.autoBad++;
         else c.autoNone++;
     }
     return c;

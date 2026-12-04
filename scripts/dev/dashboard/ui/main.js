@@ -1181,6 +1181,8 @@ document.addEventListener("click", async (e) => {
                 press("sync|" + k, () => call("/api/slot-sync", { tree: k }), (r) => r.message);
             }
         }
+        else if (a === "accui")
+            press("accui|" + el.dataset.key, () => call("/api/accept", { op: "uiaudit", key: el.dataset.key }), (r) => r.message);
         else if (a === "accresetall") {
             if (!confirm("Сбросить ВСЕ вердикты приёмки? Волны снова станут «ждут решения», отметки пунктов останутся.\n\nДальше можно перезаказать спеки («Спеки всем») и запустить шардами."))
                 return;

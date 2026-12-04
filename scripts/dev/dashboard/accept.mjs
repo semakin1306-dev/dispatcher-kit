@@ -18,6 +18,8 @@ import { readJson, saveJson } from "./store.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { ANSI, DATA, FINAL, logEvent, readLog } from "./config.mjs";
+import { parseVisual, runVisual } from "./visual.mjs";
+import { runWithFallback } from "./balancer.mjs";
 import { bumpVer } from "./events.mjs";
 import { snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
@@ -514,6 +516,77 @@ export function remoteAcceptCmd(cmd = PROJECT.accept.run) {
 /** Папка записей приёмки: видео/скриншоты/трассы, которые владелец отсматривает после прогона. */
 export const ACCEPT_REC = path.join(DATA, "accept-rec");
 
+// ───────────────────────────── UI-аудит скриншотов ─────────────────────────────
+/** Промпт UI-приёмщика: только базовые дефекты вёрстки по скриншотам, без придирок к тексту. */
+export const UI_AUDIT_PROMPT = [
+    "Ты UI-приёмщик. Ниже скриншоты страниц приёмки (сняты после действий теста).",
+    "Найди ТОЛЬКО видимые дефекты вёрстки:",
+    "- наложение/наезд элементов, текст поверх текста;",
+    "- кривые таблицы: обрезанные колонки, строки вне сетки, пустые ячейки там, где ждали данные;",
+    "- уехавшая вёрстка: блоки разной ширины, разрывы, горизонтальный скролл у тела;",
+    "- нечитаемый контраст, обрезанный текст, кнопки без подписи;",
+    "- пустой экран или «загружаем…» вместо содержимого.",
+    "Не считай дефектом: деловые тексты, отсутствие данных (пустое состояние), плотность интерфейса.",
+    "Ответ: первая строка «ВЕРДИКТ: ЗА|ВОПРОСЫ|ПРОТИВ», ниже 1–5 пунктов с тем, что видно и на каком скриншоте.",
+].join("\n");
+
+/** Скриншоты волны для UI-аудита: итоговые кадры каждого теста (не более limit). */
+export function uiShots(wave, limit = 6) {
+    const dir = path.join(ACCEPT_REC, String(wave).replace(/[^\w.-]+/g, "_")), out = [];
+    const walk = (d) => {
+        let ent = [];
+        try {
+            ent = fs.readdirSync(d, { withFileTypes: true });
+        }
+        catch {
+            return;
+        }
+        for (const e of ent) {
+            const p2 = path.join(d, e.name);
+            if (e.isDirectory()) walk(p2);
+            else if (/\.png$/i.test(e.name) && out.length < limit) out.push(p2);
+        }
+    };
+    walk(dir);
+    return out;
+}
+
+const uiInflight = new Set();
+/** Прогнать UI-аудит скриншотов волны (бесплатная vision-модель, резерв — платная) и записать в запись приёмки. */
+export function uiAuditWave(key, wave) {
+    if (!wave || uiInflight.has(key)) return;
+    const shots = uiShots(wave);
+    if (!shots.length) return;
+    uiInflight.add(key);
+    const epic = {};
+    const primary = (PROJECT.agent.models || {}).visual || "";
+    if (!primary) {
+        uiInflight.delete(key);
+        return;
+    }
+    runWithFallback({
+        role: "visual",
+        primary,
+        epic,
+        run: (m) => runVisual({ model: m, cwd: MAIN, prompt: UI_AUDIT_PROMPT, shots: shots.map((f) => ({ file: f })) }).catch((e) => ({ ok: false, text: "", err: e.message })),
+    })
+        .then((picked) => {
+            const verdict = parseVisual(picked.result && picked.result.text);
+            const e = S.acc[key] || (S.acc[key] = { key: String(key).split("|")[0] });
+            e.ui = {
+                verdict: verdict || "НЕТ",
+                text: String((picked.result && picked.result.text) || "").slice(0, 4000),
+                shots: shots.length,
+                model: picked.model,
+                at: Date.now(),
+            };
+            saveAcc();
+            logEvent("accept.ui", { id: key, epic: STAGING_TREE, verdict: e.ui.verdict, shots: shots.length, model: picked.model });
+        })
+        .catch(() => {})
+        .finally(() => uiInflight.delete(key));
+}
+
 /** Записи по волнам: верхняя папка — волна, внутри — папки тестов (видео/скриншот/трасса). */
 export function acceptRecordings() {
     const out = {};
@@ -648,6 +721,9 @@ export function settleShards() {
         const sum = applyAcceptRun(j, results, j.accKeys || {});
         j.accApplied = { at: Date.now(), ...sum };
         logEvent("accept.shard.applied", { id: j.id, epic: STAGING_TREE, ...sum });
+        // С записью — сразу UI-аудит скриншотов: вёрстку смотрит vision-модель (бесплатная, резерв платный).
+        if (j.accRecord && (j.accWaveNames || [])[0])
+            for (const k of Object.values(j.accKeys || {})) uiAuditWave(k, j.accWaveNames[0]);
         done++;
     }
     return done;
@@ -880,7 +956,7 @@ export function acceptBrief(epic = "") {
     autoCloseTick();
     const ws = accWaves().map((t) => {
         const e = S.acc[accKey(t)] || {};
-        return { key: t.key, tag: t.tag, epic: t.epic || null, verdict: e.verdict || null, itemsN: (e.items || []).length, autoClosed: !!e.autoClosed };
+        return { key: t.key, tag: t.tag, epic: t.epic || null, verdict: e.verdict || null, itemsN: (e.items || []).length, autoClosed: !!e.autoClosed, ui: e.ui || null };
     });
     const run = lastRun();
     return {
@@ -939,6 +1015,7 @@ export function acceptPublic(epic = "") {
             specAskedAt: e.specAskedAt || null,
             autoRun: e.autoRun || null,
             autoStray: e.autoStray || [],
+            ui: e.ui || null,
         };
     });
     const run = lastRun();
@@ -1016,6 +1093,12 @@ export async function acceptOp(b) {
                     : "Спрашивать некого: у всех волн чек-лист уже есть (повторно — по кнопке у волны)",
             },
         };
+    }
+    if (op === "uiaudit") {
+        const t = accWaves().find((x) => x.key === String(b.key || ""));
+        if (!t) return { code: 404, body: { error: "нет такой волны" } };
+        uiAuditWave(accKey(t), t.wave || t.branch || t.key);
+        return { code: 200, body: { ok: true, message: "UI-аудит запущен по скриншотам волны" } };
     }
     if (op === "resetall") {
         const r = acceptResetAll();

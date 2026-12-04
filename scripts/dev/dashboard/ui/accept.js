@@ -75,11 +75,20 @@ const waveLabel = (w) => waveNo(w) || w.tag || w.key;
 function accBar(p) {
     // В тулбаре — только машины: сколько прошло, сколько упало, сколько идёт. Текущий тест показывается
     // колёсиком у своей волны ниже, а не пилюлями здесь.
-    const chips = Object.entries(p.machines || {})
-        .map(([, m]) => `<span class="chip ${m.fail ? "fail" : m.running ? "queued" : "ok"}">${esc(m.label)}: ✓ ${m.done}${m.fail ? " ✗ " + m.fail : ""}${m.running ? " · идёт " + m.running : ""}</span>`)
+    // Машины берём и из среза прогресса, и из живых задач: пакет шардов мог смениться, а «кто идёт сейчас» важно.
+    const live = ((S && S.jobs) || []).filter((j) => (j.task === "accept-shard" || j.task === "accept-run") && ["queued", "waiting", "running"].includes(j.status));
+    const mm = {};
+    for (const [k, m] of Object.entries(p.machines || {})) mm[k] = { ...m };
+    for (const j of live) {
+        const k = j.runOn || "local", m = (mm[k] = mm[k] || { label: k === "local" ? "эта машина" : k, done: 0, fail: 0, running: 0 });
+        if (j.status === "running") m.running = (m.running || 0) + 1;
+    }
+    const chips = Object.entries(mm)
+        .map(([, m]) => `<span class="chip ${m.fail ? "fail" : m.running ? "queued" : "ok"}">${esc(m.label)}: ✓ ${m.done || 0}${m.fail ? " ✗ " + m.fail : ""}${m.running ? " · идёт " + m.running : ""}</span>`)
         .join(" ");
+    const runNow = Math.max(p.running || 0, live.filter((j) => j.status === "running").length);
     const w = (n) => (p.total ? (n * 100) / p.total : 0).toFixed(2) + "%";
-    return `<div class="acc-prog"><div class="acc-bar2"><i style="width:${w(p.ok)};background:var(--good)"></i><i style="width:${w(p.fail)};background:var(--bad)"></i><i style="width:${w(p.running)};background:var(--run)"></i><i style="width:${w(p.skipped)};background:var(--rail)"></i><i class="nr" style="flex:1"></i></div><div class="sub" style="font-size:11px">✓ ${p.ok} · ✗ ${p.fail} · идёт ${p.running} · пропущено ${p.skipped} · всего ${p.total}</div><div class="chips acc-currow acc-machrow">${chips}</div></div>`;
+    return `<div class="acc-prog"><div class="acc-bar2"><i style="width:${w(p.ok)};background:var(--good)"></i><i style="width:${w(p.fail)};background:var(--bad)"></i><i style="width:${w(p.running)};background:var(--run)"></i><i style="width:${w(p.skipped)};background:var(--rail)"></i><i class="nr" style="flex:1"></i></div><div class="sub" style="font-size:11px">✓ ${p.ok} · ✗ ${p.fail} · идёт ${runNow} · пропущено ${p.skipped} · всего ${p.total}</div><div class="chips acc-currow acc-machrow">${chips}</div></div>`;
 }
 
 function toolsHTML(A) {
@@ -87,7 +96,7 @@ function toolsHTML(A) {
     const stand = `<div class="acc-tl"><b>🖥 Стенд</b><span class="sub" title="${esc(st ? "выкат " + st.job : "")}">${st ? "выкачен " + fmt(st.at) : "не выкатывали из дашборда"}${sm ? " · полный прогон: " + (sm.status === "done" && !sm.fail && !sm.notrun ? "✓ зелёный" : sm.status === "running" ? "идёт" : "✗ " + sm.fail + " красных") : ""}</span><span class="sp"></span>
     <button class="sm ${PENDING.has("accask") ? "busy" : ""}" data-act="accask" title="Попросить чек-листы у агентов всех волн, у которых его ещё нет. После выката на стенд это происходит само">${PENDING.has("accask") ? SPIN : "📋"} Опросить</button><button class="sm ${PENDING.has("accspecall") ? "busy" : ""}" data-act="accspecall" title="Всем волнам, которые ждут вердикта и у которых есть чек-лист: агент волны заново пишет спеку приёмки. Ветки без своих коммитов перематываются на staging">🧪 Спеки всем</button><button class="sm ${PENDING.has("accsend") ? "busy" : ""}" data-act="accsend" title="Отправить вердикты: «не принято» — агенту его пункты на доделку, «принято» — короткое подтверждение; оркестратору — сводка">${PENDING.has("accsend") ? SPIN : "📨"} Итоги</button></div>`;
     const auto = `<div class="acc-tl"><b>🤖 Автоприёмка</b><span class="sub" title="${esc(A.runnable ? "команда приёмки из конфига" + (A.specGlob ? " · спеки " + A.specGlob : "") + (A.standUrl ? " · против " + A.standUrl : "") : "команда приёмки не задана (accept.run) — пункты проверяются руками")}">${live(rn) ? SPIN + " " + (rn.live ? "тест " + rn.live.n + " из " + rn.live.of + " · " + esc(rn.live.wave || "") + (rn.live.title ? " · " + esc(rn.live.title) : "") : "готовлю прогон…") : A.runnable ? "команда из конфига" + (A.standUrl ? " · " + esc(A.standUrl) : "") : "команда не задана (accept.run)"}</span><span class="sp"></span>
-    <button class="sm ${live(rn) || PENDING.has("accrun|") ? "busy" : ""}" data-act="accrun" ${A.runnable ? "" : "disabled"} title="Прогнать приёмку всех ждущих волн. Итог ляжет на пункты чек-листа как «авто ✓/✗» по меткам [iN]; вердикт — ваш">${live(rn) ? SPIN : "🖧"} Прогнать шардами</button>${rn ? `<button class="sm ghost" data-act="log" data-id="${esc(rn.id)}" title="${esc(rn.summary || "")}">${rn.status === "ok" ? "✓" : rn.status === "fail" ? "✗" : "…"} ${fmt(rn.at)}</button>` : ""}</div>`;
+    <button class="sm ${live(rn) || PENDING.has("accrun|") ? "busy" : ""}" data-act="accrun" ${A.runnable ? "" : "disabled"} title="Прогнать приёмку всех ждущих волн. Итог ляжет на пункты чек-листа как «авто ✓/✗» по меткам [iN]; вердикт — ваш">${live(rn) ? SPIN : "🖧"} Прогнать шардами</button><span class="acc-logslot">${rn ? `<button class="sm ghost" data-act="log" data-id="${esc(rn.id)}" title="${esc(rn.summary || "")}">${rn.status === "ok" ? "✓" : rn.status === "fail" ? "✗" : "…"} ${fmt(rn.at)}</button>` : ""}</span></div>`;
     // Полоса прогресса приёмки — как у прогонов по машинам: сколько пунктов/тестов уже прошло и сколько осталось.
     // Полоса как на /shard: сегменты «зелёно / красное / идёт / пропущено» и машины с текущим тестом.
     const cur = live(rn) && rn.live ? `<div class="acc-cur">сейчас: ${esc(rn.live.wave || "")}${rn.live.of ? " · " + rn.live.n + " из " + rn.live.of : ""}</div>` : "";

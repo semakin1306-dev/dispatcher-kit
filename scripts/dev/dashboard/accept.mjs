@@ -729,16 +729,20 @@ export function shardPhase(job) {
 }
 
 export function acceptProgress() {
-    const jobs = jobList(), batch = [...jobs].reverse().find((j) => j && j.accBatch)?.accBatch;
-    if (!batch)
+    const jobs = jobList();
+    // Итоги берём по последнему пакету шардов, а «кто идёт сейчас» — по всем живым задачам приёмки:
+    // автоприёмка может запускать пакеты чаще, и прогресс не должен отставать от машин.
+    const withBatch = jobs.filter((j) => j && j.accBatch);
+    const batch = withBatch.length ? withBatch.reduce((a, b) => (Number(b.queuedAt || 0) >= Number(a.queuedAt || 0) ? b : a)).accBatch : "";
+    const mine = withBatch.filter((j) => j.accBatch === batch);
+    const live = jobs.filter((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status));
+    if (!mine.length && !live.length)
         return null;
-    const mine = jobs.filter((j) => (j.task === "accept-run" || j.task === "accept-shard") && j.accBatch === batch);
-    if (!mine.length)
-        return null;
-    const machines = {}, currents = [];
-    let total = 0, ok = 0, fail = 0, skipped = 0, running = 0;
-    for (const j of mine) {
-        const mkey = j.runOn || "local", m = (machines[mkey] = machines[mkey] || { label: mkey === "local" ? "эта машина" : mkey, done: 0, fail: 0, running: 0, current: "" });
+    const machines = {};
+    let total = 0, ok = 0, fail = 0, skipped = 0;
+    const touch = (mkey) => (machines[mkey] = machines[mkey] || { label: mkey === "local" ? "эта машина" : mkey, done: 0, fail: 0, running: 0, current: "" });
+    for (const j of mine.length ? mine : live) {
+        const m = touch(j.runOn || "local");
         let mOk = 0, mFail = 0;
         for (const k of Object.values(j.accKeys || {})) {
             const e = S.acc[k];
@@ -752,14 +756,19 @@ export function acceptProgress() {
         }
         m.done += mOk + mFail;
         m.fail += mFail;
-        if (j.status === "running") {
-            running++;
-            m.running++;
-            // У командного шарда нет prog.phase: берём последний тест из лога машины, иначе — волну.
-            const ph = j.task === "accept-shard" ? shardPhase(j) : { test: "", n: 0, of: 0 };
-            m.current = ph.test || (j.accWaveNames || [])[0] || "";
-            currents.push({ wave: (j.accWaveNames || [])[0] || (j.accWaves || [])[0] || "", test: ph.test, n: ph.n, of: ph.of });
-        }
+    }
+    let running = 0;
+    const currents = [];
+    for (const j of live) {
+        const m = touch(j.runOn || "local");
+        if (j.status !== "running")
+            continue;
+        running++;
+        m.running++;
+        // У командного шарда нет prog.phase: берём последний тест из лога машины, иначе — волну.
+        const ph = j.task === "accept-shard" ? shardPhase(j) : { test: "", n: 0, of: 0 };
+        m.current = ph.test || (j.accWaveNames || [])[0] || "";
+        currents.push({ wave: (j.accWaveNames || [])[0] || (j.accWaves || [])[0] || "", test: ph.test, n: ph.n, of: ph.of });
     }
     return { batch, total, ok, fail, skipped, running, currents, notrun: Math.max(0, total - ok - fail - skipped), machines };
 }

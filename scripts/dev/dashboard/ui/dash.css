@@ -1057,3 +1057,12 @@
 .acc-tools{flex-wrap:wrap;overflow:hidden}
 .acc-tools .acc-tl{flex-wrap:wrap;min-width:0}
 .acc-tools .acc-tl>*{max-width:100%}
+
+/* Тулбар приёмки не прыгает между тиками: строки фиксированной высоты, текст обрезается, кнопка лога занимает
+   своё место всегда (раньше она появлялась/исчезала и строка переносилась — блок «выката стенда» уезжал). */
+.acc-tools .acc-tl{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;min-height:30px;height:30px;overflow:hidden}
+.acc-tools .acc-tl>b{flex:none;white-space:nowrap}
+.acc-tools .acc-tl>.sub{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acc-tools .acc-tl>.sp{flex:0 0 auto}
+.acc-tools .acc-tl>button,.acc-tools .acc-tl>.acc-logslot{flex:none}
+.acc-logslot{display:inline-block;width:104px;min-height:26px;flex:none}

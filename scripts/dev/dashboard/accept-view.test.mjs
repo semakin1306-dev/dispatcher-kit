@@ -134,3 +134,13 @@ test("порядок поездов и итог шапки", () => {
     const t = acceptTotals([W("1", [A("ok"), M()]), W("2", [A("fail")], { verdict: "rejected" }), W("3", [], {}), W("4", [M()], { verdict: "accepted" })]);
     assert.deepEqual(t, { waves: 4, accepted: 1, rejected: 1, need: 1, red: 1, empty: 1 });
 });
+
+test("UI-аудит: «ПРОТИВ» красит волну красным и запрещает быстрое «принять», «ВОПРОСЫ» — только предупреждение", () => {
+    const items = [{ id: "i1", how: "auto", state: "ok", auto: { st: "ok" } }];
+    const base = { key: "s#WV-1", items };
+    assert.equal(waveRed({ ...base, ui: { verdict: "ПРОТИВ" } }), true);
+    assert.equal(waveRed({ ...base, ui: { verdict: "ВОПРОСЫ" } }), false, "вопросы не краснят");
+    assert.equal(waveRed({ ...base }), false);
+    assert.equal(quickVerdict({ ...base, ui: { verdict: "ПРОТИВ" } }), false, "автоприёмка не закрывает");
+    assert.equal(quickVerdict({ ...base }), true);
+});

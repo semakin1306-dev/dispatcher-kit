@@ -241,6 +241,9 @@ export async function acceptAutoClose() {
         if (!accAutoCloseDue(e, shas, (s) => prodFilesCache.get(s)))
             continue;
         const x = e || accEnsure(t);
+        // UI-аудит сказал «ПРОТИВ» — волну не закрываем автоматически, пусть смотрит владелец.
+        if (x.ui && x.ui.verdict === "ПРОТИВ")
+            continue;
         Object.assign(x, { verdict: "accepted", autoClosed: AUTO_CLOSE_TEXT, sentAt: Date.now(), sendNote: "закрыто автоматически, агенту не отправлялось" });
         n++;
     }
@@ -573,6 +576,13 @@ export function uiAuditWave(key, wave) {
         .then((picked) => {
             const verdict = parseVisual(picked.result && picked.result.text);
             const e = S.acc[key] || (S.acc[key] = { key: String(key).split("|")[0] });
+            // Строгий режим: «ПРОТИВ» красит волну красным и снимает уже выданное «принято».
+            if (verdict === "ПРОТИВ" && e.verdict) {
+                e.reopened = { why: "UI-аудит по скриншотам: ПРОТИВ", prev: e.verdict, at: Date.now() };
+                delete e.verdict;
+                delete e.autoClosed;
+                delete e.sentAt;
+            }
             e.ui = {
                 verdict: verdict || "НЕТ",
                 text: String((picked.result && picked.result.text) || "").slice(0, 4000),

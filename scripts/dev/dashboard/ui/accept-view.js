@@ -37,9 +37,11 @@ export function waveCounts(w) {
 /** Волна ждёт владельца: есть пункты, вердикта нет (закрытые сами — «без кода продукта» — не ждут). */
 export const waveNeedsMe = (w, c = waveCounts(w)) => c.items > 0 && !w.verdict && !w.autoClosed;
 /** Красная: авто ✗, отметка «не работает» или вердикт «не принято». */
-export const waveRed = (w, c = waveCounts(w)) => c.autoBad > 0 || c.marksBad > 0 || w.verdict === "rejected";
+export const waveRed = (w, c = waveCounts(w)) =>
+    c.autoBad > 0 || c.marksBad > 0 || w.verdict === "rejected" || !!(w.ui && w.ui.verdict === "ПРОТИВ");
 /** Вердикт можно ставить прямо из строки волны: пункты есть, красного нет, все авто-пункты зелёные. */
-export const quickVerdict = (w, c = waveCounts(w)) => c.items > 0 && !w.autoClosed && c.autoBad === 0 && c.autoNone === 0 && c.marksBad === 0;
+export const quickVerdict = (w, c = waveCounts(w)) =>
+    c.items > 0 && !w.autoClosed && c.autoBad === 0 && c.autoNone === 0 && c.marksBad === 0 && !(w.ui && w.ui.verdict === "ПРОТИВ");
 /** Насколько волна требует действия (меньше — выше в списке): красная → ждёт меня → прочее → принятая. */
 export const waveRank = (w, c = waveCounts(w)) => (waveRed(w, c) ? 0 : waveNeedsMe(w, c) ? 1 : w.verdict === "accepted" ? 3 : 2);
 

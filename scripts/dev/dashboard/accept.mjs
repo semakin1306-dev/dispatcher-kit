@@ -548,7 +548,29 @@ export function acceptRecordings() {
     catch {
         return out;
     }
-    for (const w of waves) walk(path.join(ACCEPT_REC, w), w, w, "");
+    for (const w of waves) {
+        walk(path.join(ACCEPT_REC, w), w, w, "");
+        // JSON-отчёт Playwright: привязка записей к пунктам по метке [iN] в имени теста (папка часто обрезана).
+        const rep = path.join(ACCEPT_REC, w, "report.json"), byName = {};
+        try {
+            const rj = JSON.parse(fs.readFileSync(rep, "utf8"));
+            const visit = (suite) => {
+                for (const spec of suite.specs || []) {
+                    const m = /\[i(\d{1,3})[a-z]?\]/i.exec(String(spec.title || ""));
+                    const id = m ? "i" + m[1] : "";
+                    for (const t2 of spec.tests || [])
+                        for (const res of t2.results || [])
+                            for (const a of res.attachments || []) if (a.path) byName[path.basename(a.path)] = id;
+                }
+                for (const s2 of suite.suites || []) visit(s2);
+            };
+            for (const s2 of rj.suites || []) visit(s2);
+        }
+        catch {
+            /* отчёта нет — id из имён папок */
+        }
+        for (const rec of out[w] || []) if (byName[path.basename(rec.rel)]) rec.id = byName[path.basename(rec.rel)];
+    }
     return out;
 }
 

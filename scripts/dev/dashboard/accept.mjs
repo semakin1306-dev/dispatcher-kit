@@ -466,6 +466,10 @@ export function applyAcceptRun(job, results, keys, onlyMap = null) {
     }
     for (const [n, k] of Object.entries(keys)) {
         const e = S.acc[k] || (S.acc[k] = { key: k.split("|")[0] });
+        // Полный прогон волны (шард, не один пункт и не повтор красных) сбрасывает прошлые авто-отметки:
+        // иначе «зелёное» из старого прогона остаётся на пунктах, которых новый прогон не проверял.
+        if (job.accShard && !job.accItem && !onlyMap)
+            for (const it of e.items || []) if (it.how === "auto") { delete it.auto; }
         const s = applyResults(e, byWave.get(n) || [], { job: job.id, only: job.accItem ? [job.accItem] : onlyMap ? onlyMap[n] || [] : null });
         for (const x of Object.keys(s))
             sum[x] += s[x];
@@ -507,20 +511,58 @@ export function remoteAcceptCmd(cmd = PROJECT.accept.run) {
     }
 }
 
-export async function acceptRunSharded(keys) {
+/** Папка записей приёмки: видео/скриншоты/трассы, которые владелец отсматривает после прогона. */
+export const ACCEPT_REC = path.join(DATA, "accept-rec");
+
+/** Записи по волнам: путь относительно ACCEPT_REC, метка пункта [iN], вид (video/screenshot/trace). */
+export function acceptRecordings() {
+    const out = {};
+    const walk = (dir, rel) => {
+        let ent = [];
+        try {
+            ent = fs.readdirSync(dir, { withFileTypes: true });
+        }
+        catch {
+            return;
+        }
+        for (const e of ent) {
+            const p2 = path.join(dir, e.name), r2 = rel ? rel + "/" + e.name : e.name;
+            if (e.isDirectory()) walk(p2, r2);
+            else {
+                const ext = path.extname(e.name).toLowerCase();
+                if (![".webm", ".mp4", ".png", ".zip", ".json"].includes(ext)) continue;
+                const m = /i(\d{1,3})/i.exec(r2);
+                (out[rel] = out[rel] || []).push({ rel: r2, id: m ? "i" + m[1] : "", kind: ext === ".webm" || ext === ".mp4" ? "video" : ext === ".png" ? "screenshot" : ext === ".zip" ? "trace" : "meta" });
+            }
+        }
+    };
+    let waves = [];
+    try {
+        waves = fs.readdirSync(ACCEPT_REC, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+    }
+    catch {
+        return out;
+    }
+    for (const w of waves) walk(path.join(ACCEPT_REC, w), w);
+    return out;
+}
+
+export async function acceptRunSharded(keys, { record = false } = {}) {
     const list = accWaves().filter((t) => !keys || keys.includes(t.key));
     const out = [], batch = "b" + Date.now().toString(36);
     for (const t of list) {
         try {
             // Шард — обычная команда приёмки с окружением этой волны: её выполняет та машина, которой досталось место.
             const wave = t.wave || t.branch || t.key;
+            const recDir = record ? path.join(ACCEPT_REC, String(wave).replace(/[^\w.-]+/g, "_")) : "";
             out.push(
                 await enqueue({
                     treeKey: STAGING_TREE,
                     cwd: MAIN,
                     label: "Приёмка: " + t.tag,
                     taskId: "accept-shard",
-                    lane: "main",
+                    // запись — только на этой машине: артефакты должны остаться там, откуда их отдаёт диспетчер
+                    lane: record ? "local" : "main",
                     profile: "eco",
                     steps: [
                         {
@@ -528,7 +570,7 @@ export async function acceptRunSharded(keys) {
                             args: ["-lc", PROJECT.accept.run],
                             show: PROJECT.accept.run + " · " + (wave || t.tag),
                             cwd: MAIN,
-                            env: acceptEnv([t]),
+                            env: { ...acceptEnv([t]), ...(recDir ? { RECCA_ACCEPT_OUTPUT: recDir } : {}) },
                         },
                     ],
                     extra: {
@@ -538,6 +580,7 @@ export async function acceptRunSharded(keys) {
                         accKeys: { [normWave(wave).replace(/^WV-/, "") || waveNum(t)]: accKey(t) },
                         accBatch: batch,
                         accShard: true,
+                        ...(recDir ? { accRecord: recDir } : {}),
                         // удалённая машина выполняет ту же команду приёмки со своим окружением волны
                         env: acceptEnv([t]),
                         remoteCmd: remoteAcceptCmd() || PROJECT.accept.run,
@@ -575,13 +618,13 @@ export function settleShards() {
     return done;
 }
 
-export async function acceptRunJob(keys, headed, item, only, { shard = true, batch = "" } = {}) {
+export async function acceptRunJob(keys, headed, item, only, { shard = true, batch = "", record = false } = {}) {
     // По умолчанию приёмка идёт шардами: по прогону на волну. Волны разбираются параллельно (машины/дорожки),
     // а не одной длинной командой. Один пункт или повтор красных — всегда одна волна, шардинг не нужен.
     if (shard && !item && !only) {
         const many = accWaves().filter((t) => !keys || keys.includes(t.key));
         if (many.length > 1)
-            return acceptRunSharded(keys);
+            return acceptRunSharded(keys, { record });
     }
     if (!PROJECT.accept.run)
         throw new Error("команда приёмки не задана (accept.run в dispatcher.project.json)");
@@ -789,6 +832,7 @@ export function acceptBrief() {
         waiting: ws.filter((w) => !w.verdict && w.itemsN).length,
         tiles: [],
         runs: liveRuns(),
+        records: acceptRecordings(),
         progress: acceptProgress(),
         run: run && !FINAL.includes(run.status)
             ? {
@@ -842,6 +886,7 @@ export function acceptPublic() {
     const run = lastRun();
     return { ...common(), waves, stand: dep ? { job: dep.id, at: dep.endedAt } : null, shard: null, tiles: [],
         runs: liveRuns(),
+        records: acceptRecordings(),
         progress: acceptProgress(),
         run: run
             ? {
@@ -946,7 +991,7 @@ export async function acceptOp(b) {
         try {
             // b.all — полная переприёмка: не только ждущие, но и уже принятые волны (вердикты снимаются прогоном).
             const chooser = b.all ? accWaves().map((t) => t.key) : keysOf();
-            const j = await acceptRunJob(chooser, false, b.item ? String(b.item) : null, only);
+            const j = await acceptRunJob(chooser, false, b.item ? String(b.item) : null, only, { record: !!b.record });
             if (Array.isArray(j))
                 return { code: 200, body: { ok: true, sharded: true, count: j.length, ids: j.filter((x) => x && x.id).map((x) => x.id), message: "Приёмка поставлена шардами по волнам: " + j.length + " прогонов" } };
             return { code: 200, body: { ok: true, id: j.id, message: "Приёмка в очереди" } };

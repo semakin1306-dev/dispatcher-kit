@@ -338,6 +338,25 @@ export async function api(req, res, url) {
         const text = await slotFacts(k, false);
         return send(res, 200, { text });
     }
+    // Записи приёмки (видео/скриншоты/трассы): отдаём по токену в query — <video src> не умеет заголовки.
+    if (req.method === "GET" && url.pathname === "/api/accept-rec") {
+        if (String(url.searchParams.get("t") || "") !== TOKEN)
+            return send(res, 403, { error: "нет токена" });
+        const rel = String(url.searchParams.get("p") || ""), base = path.join(DATA, "accept-rec");
+        const full = path.resolve(base, rel);
+        if (!full.startsWith(path.resolve(base) + path.sep))
+            return send(res, 403, { error: "путь вне записей" });
+        let buf;
+        try {
+            buf = fs.readFileSync(full);
+        }
+        catch {
+            return send(res, 404, { error: "нет такого файла" });
+        }
+        const ext = path.extname(full).toLowerCase(), type = ext === ".webm" ? "video/webm" : ext === ".mp4" ? "video/mp4" : ext === ".png" ? "image/png" : ext === ".zip" ? "application/zip" : "application/octet-stream";
+        res.writeHead(200, { "content-type": type, "content-length": buf.length, "cache-control": "private, max-age=60" });
+        return res.end(buf);
+    }
     if (req.method === "GET" && url.pathname === "/api/shard")
         return send(res, 200, shardApi().pub());
     if (req.method === "GET" && url.pathname === "/api/shard-log") {

@@ -547,13 +547,21 @@ export function acceptRecordings() {
     return out;
 }
 
-export async function acceptRunSharded(keys, { record = false } = {}) {
+/** Красные авто-пункты волны: их и перезапускаем кнопкой «только красные». */
+export function redItemsOf(t) {
+    const e = S.acc[accKey(t)] || {};
+    return (e.items || []).filter((x) => x.how === "auto" && (x.auto && (x.auto.st === "bad" || x.auto.st === "fail"))).map((x) => x.id);
+}
+
+export async function acceptRunSharded(keys, { record = false, onlyRed = false } = {}) {
     const list = accWaves().filter((t) => !keys || keys.includes(t.key));
     const out = [], batch = "b" + Date.now().toString(36);
     for (const t of list) {
         try {
             // Шард — обычная команда приёмки с окружением этой волны: её выполняет та машина, которой досталось место.
             const wave = t.wave || t.branch || t.key;
+            const reds = onlyRed ? redItemsOf(t) : [];
+            if (onlyRed && !reds.length) { out.push({ skipped: true, key: t.key }); continue; }
             const recDir = record ? path.join(ACCEPT_REC, String(wave).replace(/[^\w.-]+/g, "_")) : "";
             out.push(
                 await enqueue({
@@ -570,7 +578,7 @@ export async function acceptRunSharded(keys, { record = false } = {}) {
                             args: ["-lc", PROJECT.accept.run],
                             show: PROJECT.accept.run + " · " + (wave || t.tag),
                             cwd: MAIN,
-                            env: { ...acceptEnv([t]), ...(recDir ? { RECCA_ACCEPT_OUTPUT: recDir } : {}) },
+                            env: { ...acceptEnv([t], onlyRed ? { items: itemsGrep(reds) } : {}), ...(recDir ? { RECCA_ACCEPT_OUTPUT: recDir } : {}) },
                         },
                     ],
                     extra: {
@@ -618,13 +626,13 @@ export function settleShards() {
     return done;
 }
 
-export async function acceptRunJob(keys, headed, item, only, { shard = true, batch = "", record = false } = {}) {
+export async function acceptRunJob(keys, headed, item, only, { shard = true, batch = "", record = false, onlyRed = false } = {}) {
     // По умолчанию приёмка идёт шардами: по прогону на волну. Волны разбираются параллельно (машины/дорожки),
     // а не одной длинной командой. Один пункт или повтор красных — всегда одна волна, шардинг не нужен.
     if (shard && !item && !only) {
         const many = accWaves().filter((t) => !keys || keys.includes(t.key));
         if (many.length > 1)
-            return acceptRunSharded(keys, { record });
+            return acceptRunSharded(keys, { record, onlyRed });
     }
     if (!PROJECT.accept.run)
         throw new Error("команда приёмки не задана (accept.run в dispatcher.project.json)");
@@ -771,14 +779,17 @@ export function shardPhase(job) {
     return { test, n: ids.size, of };
 }
 
-export function acceptProgress() {
+export function acceptProgress(epic = "") {
     const jobs = jobList();
+    // В режиме «этот эпик» прогресс считаем только по его волнам: 242 — это все эпики, и полоса честно не заполнялась.
+    const epicKeys = epic ? new Set(accWaves().filter((t) => (t.epic || "") === epic).map((t) => t.key)) : null;
+    const mineWaves = (j) => (j.accWaves || []).filter((k) => !epicKeys || epicKeys.has(k));
     // Итоги берём по последнему пакету шардов, а «кто идёт сейчас» — по всем живым задачам приёмки:
     // автоприёмка может запускать пакеты чаще, и прогресс не должен отставать от машин.
     const withBatch = jobs.filter((j) => j && j.accBatch);
     const batch = withBatch.length ? withBatch.reduce((a, b) => (Number(b.queuedAt || 0) >= Number(a.queuedAt || 0) ? b : a)).accBatch : "";
-    const mine = withBatch.filter((j) => j.accBatch === batch);
-    const live = jobs.filter((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status));
+    const mine = withBatch.filter((j) => j.accBatch === batch && (!epicKeys || mineWaves(j).length));
+    const live = jobs.filter((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status) && (!epicKeys || mineWaves(j).length));
     if (!mine.length && !live.length)
         return null;
     const machines = {};
@@ -787,7 +798,8 @@ export function acceptProgress() {
     for (const j of mine.length ? mine : live) {
         const m = touch(j.runOn || "local");
         let mOk = 0, mFail = 0;
-        for (const k of Object.values(j.accKeys || {})) {
+        const keys = Object.entries(j.accKeys || {}).filter(([n, k]) => !epicKeys || mineWaves(j).includes(k) || epicKeys.has(k));
+        for (const [, k] of keys) {
             const e = S.acc[k];
             for (const it of (e && e.items) || []) {
                 total++;
@@ -817,7 +829,7 @@ export function acceptProgress() {
 }
 
 /** Краткая приёмка для /api/state: счётчики (полная картина — acceptPublic, /api/accept-state). */
-export function acceptBrief() {
+export function acceptBrief(epic = "") {
     settleShards();
     autoCloseTick();
     const ws = accWaves().map((t) => {
@@ -833,7 +845,7 @@ export function acceptBrief() {
         tiles: [],
         runs: liveRuns(),
         records: acceptRecordings(),
-        progress: acceptProgress(),
+        progress: acceptProgress(epic),
         run: run && !FINAL.includes(run.status)
             ? {
                   id: run.id,
@@ -847,7 +859,7 @@ export function acceptBrief() {
 }
 
 /** Полная приёмка для панели «Приёмка». */
-export function acceptPublic() {
+export function acceptPublic(epic = "") {
     settleShards();
     autoCloseTick();
     const dep = lastStand();
@@ -887,7 +899,7 @@ export function acceptPublic() {
     return { ...common(), waves, stand: dep ? { job: dep.id, at: dep.endedAt } : null, shard: null, tiles: [],
         runs: liveRuns(),
         records: acceptRecordings(),
-        progress: acceptProgress(),
+        progress: acceptProgress(epic),
         run: run
             ? {
                   id: run.id,
@@ -991,7 +1003,7 @@ export async function acceptOp(b) {
         try {
             // b.all — полная переприёмка: не только ждущие, но и уже принятые волны (вердикты снимаются прогоном).
             const chooser = b.all ? accWaves().map((t) => t.key) : keysOf();
-            const j = await acceptRunJob(chooser, false, b.item ? String(b.item) : null, only, { record: !!b.record });
+            const j = await acceptRunJob(chooser, false, b.item ? String(b.item) : null, only, { record: !!b.record, onlyRed: !!b.onlyRed });
             if (Array.isArray(j))
                 return { code: 200, body: { ok: true, sharded: true, count: j.length, ids: j.filter((x) => x && x.id).map((x) => x.id), message: "Приёмка поставлена шардами по волнам: " + j.length + " прогонов" } };
             return { code: 200, body: { ok: true, id: j.id, message: "Приёмка в очереди" } };

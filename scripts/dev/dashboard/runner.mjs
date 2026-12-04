@@ -151,7 +151,7 @@ export const procs = new Map();
 
 /** Служебные дорожки диспетчерской и их пределы. */
 // split — родители деления задачи по машинам (split.mjs): места не занимают, только ждут свои части.
-export const LANE_MAX = { ops: 1, prep: 1, review: 2, commit: 4, accept: 4, [SPLIT_LANE]: 16 };
+export const LANE_MAX = { ops: 1, prep: 1, review: 2, commit: 4, accept: 2, [SPLIT_LANE]: 16 };
 /** Предел дорожки: у подготовки и ревью он зависит от свободной памяти (см. slot-rules.mjs). */
 export const laneCap = (lane, freeGB) => (lane === "prep" ? prepCap(freeGB) : lane === "review" ? reviewCap(freeGB) : null);
 const LOCAL = PROJECT.machines.local;

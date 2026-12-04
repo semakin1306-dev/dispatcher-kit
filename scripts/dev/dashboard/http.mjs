@@ -426,7 +426,7 @@ export async function api(req, res, url) {
             stagingRed: stgRedMap(),
             accept: enabled("accept")
                 ? {
-                      ...acceptBrief(),
+                      ...acceptBrief(VIEW),
                       runnable: !!PROJECT.accept.run,
                       specGlob: PROJECT.accept.specGlob,
                       standUrl: PROJECT.accept.standUrl || PROJECT.release.stand.url,
@@ -498,7 +498,7 @@ export async function api(req, res, url) {
     if (req.method === "GET" && url.pathname === "/api/digest-stats")
         return send(res, 200, digestStats(settings));
     if (req.method === "GET" && url.pathname === "/api/accept-state")
-        return send(res, 200, acceptPublic());
+        return send(res, 200, acceptPublic(VIEW));
     if (req.method === "GET" && url.pathname.startsWith("/api/job/")) {
         const j = jobList().find((x) => x.id === url.pathname.split("/").pop());
         return j ? send(res, 200, publicJob(j, true)) : send(res, 404, { error: "нет такого запуска" });

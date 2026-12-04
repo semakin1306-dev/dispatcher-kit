@@ -71,16 +71,27 @@ const shortTitle = (w) => {
 const waveLabel = (w) => waveNo(w) || w.tag || w.key;
 
 // ── инструменты приёмки: строки со статусом и кнопками ──
+/** Полоса приёмки в образе полного прогона: доли зелёного/красного/идущего и машины с текущим тестом. */
+function accBar(p) {
+    // В тулбаре — только машины: сколько прошло, сколько упало, сколько идёт. Текущий тест показывается
+    // колёсиком у своей волны ниже, а не пилюлями здесь.
+    const chips = Object.entries(p.machines || {})
+        .map(([, m]) => `<span class="chip ${m.fail ? "fail" : m.running ? "queued" : "ok"}">${esc(m.label)}: ✓ ${m.done}${m.fail ? " ✗ " + m.fail : ""}${m.running ? " · идёт " + m.running : ""}</span>`)
+        .join(" ");
+    const w = (n) => (p.total ? (n * 100) / p.total : 0).toFixed(2) + "%";
+    return `<div class="acc-prog"><div class="acc-bar2"><i style="width:${w(p.ok)};background:var(--good)"></i><i style="width:${w(p.fail)};background:var(--bad)"></i><i style="width:${w(p.running)};background:var(--run)"></i><i style="width:${w(p.skipped)};background:var(--rail)"></i><i class="nr" style="flex:1"></i></div><div class="sub" style="font-size:11px">✓ ${p.ok} · ✗ ${p.fail} · идёт ${p.running} · пропущено ${p.skipped} · всего ${p.total}</div><div class="chips acc-currow acc-machrow">${chips}</div></div>`;
+}
+
 function toolsHTML(A) {
     const st = A.stand, sm = A.shard, rn = A.run;
     const stand = `<div class="acc-tl"><b>🖥 Стенд</b><span class="sub" title="${esc(st ? "выкат " + st.job : "")}">${st ? "выкачен " + fmt(st.at) : "не выкатывали из дашборда"}${sm ? " · полный прогон: " + (sm.status === "done" && !sm.fail && !sm.notrun ? "✓ зелёный" : sm.status === "running" ? "идёт" : "✗ " + sm.fail + " красных") : ""}</span><span class="sp"></span>
     <button class="sm ${PENDING.has("accask") ? "busy" : ""}" data-act="accask" title="Попросить чек-листы у агентов всех волн, у которых его ещё нет. После выката на стенд это происходит само">${PENDING.has("accask") ? SPIN : "📋"} Опросить</button><button class="sm ${PENDING.has("accspecall") ? "busy" : ""}" data-act="accspecall" title="Всем волнам, которые ждут вердикта и у которых есть чек-лист: агент волны заново пишет спеку приёмки. Ветки без своих коммитов перематываются на staging">🧪 Спеки всем</button><button class="sm ${PENDING.has("accsend") ? "busy" : ""}" data-act="accsend" title="Отправить вердикты: «не принято» — агенту его пункты на доделку, «принято» — короткое подтверждение; оркестратору — сводка">${PENDING.has("accsend") ? SPIN : "📨"} Итоги</button></div>`;
     const auto = `<div class="acc-tl"><b>🤖 Автоприёмка</b><span class="sub" title="${esc(A.runnable ? "команда приёмки из конфига" + (A.specGlob ? " · спеки " + A.specGlob : "") + (A.standUrl ? " · против " + A.standUrl : "") : "команда приёмки не задана (accept.run) — пункты проверяются руками")}">${live(rn) ? SPIN + " " + (rn.live ? "тест " + rn.live.n + " из " + rn.live.of + " · " + esc(rn.live.wave || "") + (rn.live.title ? " · " + esc(rn.live.title) : "") : "готовлю прогон…") : A.runnable ? "команда из конфига" + (A.standUrl ? " · " + esc(A.standUrl) : "") : "команда не задана (accept.run)"}</span><span class="sp"></span>
-    <button class="sm ${live(rn) || PENDING.has("accrun|") ? "busy" : ""}" data-act="accrun" ${A.runnable ? "" : "disabled"} title="Прогнать приёмку всех ждущих волн. Итог ляжет на пункты чек-листа как «авто ✓/✗» по меткам [iN]; вердикт — ваш">${live(rn) ? SPIN : "🤖"} Прогнать</button><button class="sm" data-act="accrun" data-shard="1" ${A.runnable ? "" : "disabled"} title="Разложить приёмку по волнам отдельными прогонами: машины разберут их параллельно, как части полного прогона">🖧 По машинам</button>${rn ? `<button class="sm ghost" data-act="log" data-id="${esc(rn.id)}" title="${esc(rn.summary || "")}">${rn.status === "ok" ? "✓" : rn.status === "fail" ? "✗" : "…"} ${fmt(rn.at)}</button>` : ""}</div>`;
+    <button class="sm ${live(rn) || PENDING.has("accrun|") ? "busy" : ""}" data-act="accrun" ${A.runnable ? "" : "disabled"} title="Прогнать приёмку всех ждущих волн. Итог ляжет на пункты чек-листа как «авто ✓/✗» по меткам [iN]; вердикт — ваш">${live(rn) ? SPIN : "🖧"} Прогнать шардами</button>${rn ? `<button class="sm ghost" data-act="log" data-id="${esc(rn.id)}" title="${esc(rn.summary || "")}">${rn.status === "ok" ? "✓" : rn.status === "fail" ? "✗" : "…"} ${fmt(rn.at)}</button>` : ""}</div>`;
     // Полоса прогресса приёмки — как у прогонов по машинам: сколько пунктов/тестов уже прошло и сколько осталось.
-    // Что именно принимается сейчас: волна и текущий тест, затем полоса прогресса.
-    const cur = live(rn) && rn.live ? `<div class="acc-cur">сейчас: ${esc(rn.live.wave || "")}${rn.live.of ? " · " + rn.live.n + " из " + rn.live.of : ""}${rn.waves && rn.waves.length ? " · волн в прогоне: " + rn.waves.length : ""}</div>` : "";
-    const bar = live(rn) ? `<div class="acc-prog">${cur}${progBar(rn)}</div>` : "";
+    // Полоса как на /shard: сегменты «зелёно / красное / идёт / пропущено» и машины с текущим тестом.
+    const cur = live(rn) && rn.live ? `<div class="acc-cur">сейчас: ${esc(rn.live.wave || "")}${rn.live.of ? " · " + rn.live.n + " из " + rn.live.of : ""}</div>` : "";
+    const bar = A.progress ? accBar(A.progress) : live(rn) ? `<div class="acc-prog">${cur}${progBar(rn)}</div>` : "";
     return `<div class="acc-tools">${stand}${auto}${bar}</div>`;
 }
 
@@ -112,9 +123,14 @@ function itemHTML(w, x) {
       ${cmOpen ? `<input type="text" class="acc-cm" data-acccm="${esc(ck)}" value="${esc(x.comment || "")}" placeholder="комментарий">` : ""}</div></div>`;
 }
 function waveBody(A, w, c) {
-    const items = w.items || [], mode = ACCF.mode, rr = A.run, running = rr && live(rr) && (rr.waves || []).includes(w.key);
+    const items = w.items || [], mode = ACCF.mode, rr = A.run;
+    // Колёсико — только у волны, которую прогон действительно проходит сейчас: при шардинге прогонов несколько.
+    const runs = A.runs && A.runs.length ? A.runs : rr && live(rr) ? [rr] : [];
+    const my = runs.filter((r) => (r.waves || []).includes(w.key));
+    const spinners = my.filter((r) => (r.live && r.live.wave ? String(r.live.wave).includes(waveLabel(w)) : true));
+    const running = spinners.length > 0;
     const spec = (w.specs || []).length
-        ? `<div class="acc-auto"><span class="chip queued" title="${w.specsLocal ? "Спека взята из папки слота: в staging её ещё нет или в слоте она изменена позже. Прогон возьмёт её оттуда; чтобы она жила как регрессия — коммит и влив." : "Спека в staging"}">🤖 ${esc(w.specs.join(", "))}${w.specsLocal ? " · из папки слота" : ""}</span>${w.autoRun ? `<span class="mute">прогон ${esc(w.autoRun.job || "")}</span>` : ""}${running ? `<span class="chip queued">${SPIN} идёт прогон ${esc(rr.id)}${rr.live && rr.live.n ? " · тест " + rr.live.n + "/" + rr.live.of : ""}</span>` : `<button class="sm" data-act="accrun" data-key="${esc(w.key)}" title="Прогнать спеку приёмки только этой волны">🤖 прогнать</button>`}</div>`
+        ? `<div class="acc-auto"><span class="chip queued" title="${w.specsLocal ? "Спека взята из папки слота: в staging её ещё нет или в слоте она изменена позже. Прогон возьмёт её оттуда; чтобы она жила как регрессия — коммит и влив." : "Спека в staging"}">🤖 ${esc(w.specs.join(", "))}${w.specsLocal ? " · из папки слота" : ""}</span>${w.autoRun ? `<span class="mute">прогон ${esc(w.autoRun.job || "")}</span>` : ""}${running ? `<span class="chip queued">${SPIN} идёт прогон ${esc(spinners[0].id)}${spinners[0].live && spinners[0].live.n ? " · тест " + spinners[0].live.n + "/" + spinners[0].live.of : ""}${my.length > 1 ? " · ещё " + (my.length - 1) : ""}</span>` : `<button class="sm" data-act="accrun" data-key="${esc(w.key)}" title="Прогнать спеку приёмки только этой волны">🤖 прогнать</button>`}</div>`
         : !w.autoClosed && items.length
           ? `<div class="acc-auto"><span class="mute">спеки приёмки нет${w.specAskedAt ? " · заказана " + fmt(w.specAskedAt) : ""}</span><button class="sm" data-act="accaskspec" data-key="${esc(w.key)}" title="Агент волны напишет спеку приёмки в своей ветке: тесты [iN] по пунктам этого чек-листа. После коммита и влива «🤖 прогнать» закроет «авто»-пункты">🧪 ${w.specAskedAt ? "заказать снова" : "заказать спеку"}</button></div>`
           : "";
@@ -140,8 +156,10 @@ function waveHTML(A, w, c) {
     // вердикт прямо из строки, когда раскрывать незачем: красного нет, авто зелёные (ручные владелец смотрит на стенде сам)
     const quick = !w.verdict && quickVerdict(w, c) ? `<span class="acc-q"><button class="sm" data-act="accverdict" data-key="${esc(w.key)}" data-v="accepted" title="Принять волну (авто зелёные${c.manual ? ", ручные " + c.manualDone + "/" + c.manual : ""})">✓</button><button class="sm" data-act="accverdict" data-key="${esc(w.key)}" data-v="rejected" title="Не принять волну">✗</button></span>` : "";
     const tag = waveNo(w) && w.tag ? `<span class="chip" title="метка слота в эпике «${esc(w.epicTitle || w.epic || "")}»">${esc(w.tag)}</span>` : "";
+    // Колёсико — только у волны, чей шард реально идёт на машине сейчас.
+    const spins = ((A.progress && A.progress.currents) || []).some((c) => String(c.wave || "").includes(waveLabel(w)));
     return `<div class="acc-w ${open ? "open" : ""}" data-acckey="${esc(w.key)}" style="--c:${esc(w.color || "var(--line)")}">
-    <div class="acc-wh" data-act="accfold" data-key="${esc(w.key)}"><span class="acc-car">${open ? "▾" : "▸"}</span><b class="acc-n">${w.emoji ? esc(w.emoji) + " " : ""}${esc(waveLabel(w))}</b>${tag}<span class="acc-t" title="${esc(w.title || "")}">${esc(shortTitle(w))}</span><span class="sp"></span>${auto}${man}${w.onStand ? "" : '<span class="chip queued" title="ещё не выкачено на стенд">не на стенде</span>'}${vchip}${sent}${quick}</div>
+    <div class="acc-wh" data-act="accfold" data-key="${esc(w.key)}"><span class="acc-car">${open ? "▾" : "▸"}</span>${spins ? SPIN : ""}<b class="acc-n">${w.emoji ? esc(w.emoji) + " " : ""}${esc(waveLabel(w))}</b>${tag}<span class="acc-t" title="${esc(w.title || "")}">${esc(shortTitle(w))}</span><span class="sp"></span>${auto}${man}${w.onStand ? "" : '<span class="chip queued" title="ещё не выкачено на стенд">не на стенде</span>'}${vchip}${sent}${quick}</div>
     ${open ? waveBody(A, w, c) : ""}</div>`;
 }
 function emptyHTML(list) {

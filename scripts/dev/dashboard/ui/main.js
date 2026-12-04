@@ -1124,7 +1124,7 @@ document.addEventListener("click", async (e) => {
         else if (a === "accask")
             press("accask", () => call("/api/accept", { op: "ask" }), (r) => r.message);
         else if (a === "accrun")
-            press("accrun|" + (el.dataset.key || "") + (el.dataset.shard || ""), () => call("/api/accept", { op: "run", keys: el.dataset.key ? [el.dataset.key] : null, shard: !!el.dataset.shard }), (r) => r.message);
+            press("accrun|" + (el.dataset.key || "") + (el.dataset.shard || ""), () => call("/api/accept", { op: "run", keys: el.dataset.key ? [el.dataset.key] : null }), (r) => r.message);
         else if (a === "mwcancel") {
             const k = el.dataset.tree;
             if (confirm("Снять ожидание ВЛИТЬ у " + ((treeOf(k) || {}).tag || k) + "? Диспетчерская не вольёт сама, слово владельца по этому слоту погаснет."))

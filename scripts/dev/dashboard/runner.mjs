@@ -151,7 +151,7 @@ export const procs = new Map();
 
 /** Служебные дорожки диспетчерской и их пределы. */
 // split — родители деления задачи по машинам (split.mjs): места не занимают, только ждут свои части.
-export const LANE_MAX = { ops: 1, prep: 1, review: 2, commit: 4, [SPLIT_LANE]: 16 };
+export const LANE_MAX = { ops: 1, prep: 1, review: 2, commit: 4, accept: 4, [SPLIT_LANE]: 16 };
 /** Предел дорожки: у подготовки и ревью он зависит от свободной памяти (см. slot-rules.mjs). */
 export const laneCap = (lane, freeGB) => (lane === "prep" ? prepCap(freeGB) : lane === "review" ? reviewCap(freeGB) : null);
 const LOCAL = PROJECT.machines.local;
@@ -402,6 +402,8 @@ export function remoteOn() {
 }
 /** Задачи проекта, которые можно ставить на машины: { <id>: { kind: дорожка, heavy } }. */
 export const REMOTE_TASKS = Object.fromEntries(Object.values(TASKS).map((t) => [t.id, { kind: t.lane, heavy: DIST_TASKS.has(t.id) || t.id === "build" }]));
+// Шард приёмки — команда с окружением, её можно отдать машинам прогонов, хотя задачи в конфиге проекта нет.
+REMOTE_TASKS["accept-shard"] = { kind: "main", heavy: false };
 /** Тяжёлые служебные прогоны: идут по одному (conflicted). Поезд гоняет проверки состава. */
 export const HEAVY = new Set(["train"]);
 /**
@@ -434,7 +436,8 @@ export const stepsFor = (job) => {
 // Кавычки sh: удалённая машина — всегда POSIX-оболочка, даже если сервер на Windows.
 const q = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 /** Команда для оболочки удалённой машины: хук проекта remoteCmd, иначе та же команда задачи (ввод в кавычках sh). */
-export function remoteCmdFor(taskId, input) {
+export function remoteCmdFor(taskId, input, custom = "") {
+    if (custom && String(custom).trim()) return String(custom).trim();
     const task = TASKS[taskId];
     if (!task)
         throw new Error("нет задачи «" + taskId + "»");
@@ -798,7 +801,7 @@ export async function runJob(job) {
                     jobId: job.id,
                     key: job.tree,
                     cwd: trPath,
-                    cmd: envPrefix(runEnv) + remoteCmdFor(job.task, job.input),
+                    cmd: envPrefix(runEnv) + remoteCmdFor(job.task, job.input, job.remoteCmd),
                     lane: job.lane,
                     heavy: !!REMOTE_TASKS[job.task].heavy,
                 },

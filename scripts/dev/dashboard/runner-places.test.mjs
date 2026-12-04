@@ -17,7 +17,7 @@ const { setShardApi } = await import("./shard.mjs");
 const { pickPlace, profilesOf, strain, SPILL_MS } = await import("./slot-places.mjs");
 
 test("задачи конфига — задачи мест; тяжёлые — задачи областей со сборкой", () => {
-    assert.deepEqual(Object.keys(REMOTE_TASKS).sort(), ["api-test", "lint", "typecheck", "web-test"]);
+    assert.deepEqual(Object.keys(REMOTE_TASKS).sort(), ["accept-shard", "api-test", "lint", "typecheck", "web-test"], "шард приёмки — тоже задача места");
     assert.equal(REMOTE_TASKS["api-test"].kind, "db", "дорожка задачи из конфига");
     assert.equal(REMOTE_TASKS["web-test"].kind, "main", "дорожка по умолчанию");
     const q = Date.now() - 90000;

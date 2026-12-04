@@ -11,13 +11,13 @@
 //   DISPATCHER_ACCEPT_ITEMS — при перепрогоне части пунктов: регулярка меток «\[i1\]|\[i3\]» (для --grep, -t, -k).
 // Изменяемое состояние — S.acc (записи приёмки), S.checklists (свободные чек-листы станции «На стенде»), S.reminders
 // (напоминания «ПОСЛЕ ВЫКАТА»); пишет их только этот модуль.
-import fs from "node:fs";
-import path from "node:path";
 import { MAIN, PROJECT } from "../slots.mjs";
 import { enabled } from "./modules.mjs";
 import { S } from "./state.mjs";
 import { readJson, saveJson } from "./store.mjs";
-import { DATA, FINAL, logEvent } from "./config.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { ANSI, DATA, FINAL, logEvent, readLog } from "./config.mjs";
 import { bumpVer } from "./events.mjs";
 import { snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
@@ -479,21 +479,110 @@ export function applyAcceptRun(job, results, keys, onlyMap = null) {
  * true (красные пункты прошлых прогонов). headed — из прежнего интерфейса, не используется.
  */
 /** Поставить приёмку по волнам отдельными прогонами: их разбирают машины параллельно, как части полного прогона. */
+/**
+ * Команда шарда для удалённой машины: скрипт приёмки лежит в репозитории диспетчерской, а машине достаётся только
+ * папка прогона. Поэтому скрипт едет вместе с командой (base64 → файл в папке прогона), а не по абсолютному пути.
+ */
+export function remoteAcceptCmd(cmd = PROJECT.accept.run) {
+    const m = /^node\s+(\S+)\s*$/.exec(String(cmd || "").trim());
+    if (!m) return "";
+    try {
+        const b64 = fs.readFileSync(m[1]).toString("base64");
+        // Секреты стенда (пароли персон, сертификаты) живут в данных диспетчерской: на машину их надо привезти,
+        // иначе приёмка падает на «нет паролей персон».
+        const secDir = path.join(DATA, "secrets"), files = [];
+        try {
+            for (const f of fs.readdirSync(secDir))
+                files.push({ name: f, b64: fs.readFileSync(path.join(secDir, f)).toString("base64") });
+        }
+        catch {
+            /* секретов нет — команда прежняя */
+        }
+        const unpack = files.map((f) => "printf %s " + f.b64 + " | base64 -d > \"$SEC/" + f.name + "\"").join(" && ");
+        const pre = files.length ? "mkdir -p \"$HOME/wt/_dashboard/secrets\" && SEC=\"$HOME/wt/_dashboard/secrets\" && " + unpack + " && " : "";
+        return pre + "printf %s " + b64 + " | base64 -d > .dash-accept-run.mjs && node .dash-accept-run.mjs";
+    }
+    catch {
+        return "";
+    }
+}
+
 export async function acceptRunSharded(keys) {
     const list = accWaves().filter((t) => !keys || keys.includes(t.key));
-    const out = [];
+    const out = [], batch = "b" + Date.now().toString(36);
     for (const t of list) {
         try {
-            out.push(await acceptRunJob([t.key], false, null, null));
+            // Шард — обычная команда приёмки с окружением этой волны: её выполняет та машина, которой досталось место.
+            const wave = t.wave || t.branch || t.key;
+            out.push(
+                await enqueue({
+                    treeKey: STAGING_TREE,
+                    cwd: MAIN,
+                    label: "Приёмка: " + t.tag,
+                    taskId: "accept-shard",
+                    lane: "main",
+                    profile: "eco",
+                    steps: [
+                        {
+                            cmd: "bash",
+                            args: ["-lc", PROJECT.accept.run],
+                            show: PROJECT.accept.run + " · " + (wave || t.tag),
+                            cwd: MAIN,
+                            env: acceptEnv([t]),
+                        },
+                    ],
+                    extra: {
+                        pipeline: true,
+                        accWaves: [t.key],
+                        accWaveNames: [wave],
+                        accKeys: { [normWave(wave).replace(/^WV-/, "") || waveNum(t)]: accKey(t) },
+                        accBatch: batch,
+                        accShard: true,
+                        // удалённая машина выполняет ту же команду приёмки со своим окружением волны
+                        env: acceptEnv([t]),
+                        remoteCmd: remoteAcceptCmd() || PROJECT.accept.run,
+                    },
+                }),
+            );
         }
         catch (e) {
             out.push({ error: e.message, key: t.key });
         }
     }
+    settleShards();
     return out;
 }
 
-export async function acceptRunJob(keys, headed, item, only) {
+/** Дособрать итоги шардов, которые уже закончились: разбор команды и запись на пункты чек-листа. */
+export function settleShards() {
+    let done = 0;
+    for (const j of jobList()) {
+        if (j.task !== "accept-shard" || j.accApplied || !["ok", "fail", "cancelled", "interrupted"].includes(j.status))
+            continue;
+        let out = "";
+        try {
+            out = readLog(j.id).replace(ANSI, "");
+        }
+        catch {
+            continue;
+        }
+        const results = parseAcceptOutput(out, j.accWaveNames || []);
+        const sum = applyAcceptRun(j, results, j.accKeys || {});
+        j.accApplied = { at: Date.now(), ...sum };
+        logEvent("accept.shard.applied", { id: j.id, epic: STAGING_TREE, ...sum });
+        done++;
+    }
+    return done;
+}
+
+export async function acceptRunJob(keys, headed, item, only, { shard = true, batch = "" } = {}) {
+    // По умолчанию приёмка идёт шардами: по прогону на волну. Волны разбираются параллельно (машины/дорожки),
+    // а не одной длинной командой. Один пункт или повтор красных — всегда одна волна, шардинг не нужен.
+    if (shard && !item && !only) {
+        const many = accWaves().filter((t) => !keys || keys.includes(t.key));
+        if (many.length > 1)
+            return acceptRunSharded(keys);
+    }
     if (!PROJECT.accept.run)
         throw new Error("команда приёмки не задана (accept.run в dispatcher.project.json)");
     if (item && !/^i\d{1,3}[a-z]?$/.test(item))
@@ -536,11 +625,12 @@ export async function acceptRunJob(keys, headed, item, only) {
             (item ? " · только " + item : "") +
             (only ? " · только красные пункты (" + ids.length + ")" : ""),
         taskId: "accept-run",
-        lane: "ops",
+        lane: "accept",
         profile: "eco",
         extra: {
             pipeline: true,
             accWaves: ws.map((t) => t.key),
+            ...(batch ? { accBatch: batch } : {}),
             accKeys,
             ...(item ? { accItem: item } : {}),
             ...(only ? { accOnly: only } : {}),
@@ -609,10 +699,74 @@ export async function acceptRunJob(keys, headed, item, only) {
 // ───────────────────────────── состояние для страницы ─────────────────────────────
 const lastStand = () => [...jobList()].reverse().find((j) => j.task === "deploy-staging" && j.status === "ok");
 const lastRun = () => [...jobList()].reverse().find((j) => j.task === "accept-run");
+/** Все живые прогоны приёмки: при шардинге по волнам их несколько, и спиннер должен быть только у своей волны. */
+const liveRuns = () =>
+    jobList()
+        .filter((j) => j.task === "accept-run" && ["queued", "waiting", "running"].includes(j.status))
+        .map((j) => ({ id: j.id, status: j.status, waves: j.accWaves || [], prog: j.prog || null, live: j.prog ? { n: j.prog.done, of: j.prog.total, wave: j.prog.phase || "" } : null }));
 const common = () => ({ syncing: accSyncing(), runnable: !!PROJECT.accept.run, specGlob: PROJECT.accept.specGlob, standUrl: STAND_URL });
+
+/**
+ * Сводка автоприёмки в духе полного прогона: полоса «зелёно / красное / идёт / пропущено» и кто на какой
+ * машине что проходит. Волны идут шардами, поэтому у каждого прогона своя машина и свой текущий тест.
+ */
+/** Что сейчас на машине внутри волны: последняя строка теста из лога шарда и сколько пунктов уже отмечено. */
+export function shardPhase(job) {
+    let out = "";
+    try {
+        out = readLog(job.id).replace(ANSI, "");
+    }
+    catch {
+        return { test: "", n: 0, of: 0 };
+    }
+    const lines = out.split(/\r?\n/).filter(Boolean);
+    const last = [...lines].reverse().find((l) => /\[i\d+[a-z]?\]/.test(l) || /›/.test(l));
+    let test = last ? String(last).replace(/^\s*[✓✗›·]+\s*/, "").trim() : "";
+    if (test.length > 90) test = test.slice(0, 89) + "…";
+    const ids = new Set([...out.matchAll(/\[i(\d{1,3})[a-z]?\]/g)].map((m) => m[1]));
+    const of = Object.keys(job.accKeys || {}).length ? Object.values(job.accKeys).reduce((n, k) => n + (((S.acc[k] || {}).items || []).length), 0) : 0;
+    return { test, n: ids.size, of };
+}
+
+export function acceptProgress() {
+    const jobs = jobList(), batch = [...jobs].reverse().find((j) => j && j.accBatch)?.accBatch;
+    if (!batch)
+        return null;
+    const mine = jobs.filter((j) => (j.task === "accept-run" || j.task === "accept-shard") && j.accBatch === batch);
+    if (!mine.length)
+        return null;
+    const machines = {}, currents = [];
+    let total = 0, ok = 0, fail = 0, skipped = 0, running = 0;
+    for (const j of mine) {
+        const mkey = j.runOn || "local", m = (machines[mkey] = machines[mkey] || { label: mkey === "local" ? "эта машина" : mkey, done: 0, fail: 0, running: 0, current: "" });
+        let mOk = 0, mFail = 0;
+        for (const k of Object.values(j.accKeys || {})) {
+            const e = S.acc[k];
+            for (const it of (e && e.items) || []) {
+                total++;
+                const st = it.auto && it.auto.st;
+                if (st === "ok" || st === "flaky") { ok++; mOk++; }
+                else if (st === "bad") { fail++; mFail++; }
+                else if (st === "skip") skipped++;
+            }
+        }
+        m.done += mOk + mFail;
+        m.fail += mFail;
+        if (j.status === "running") {
+            running++;
+            m.running++;
+            // У командного шарда нет prog.phase: берём последний тест из лога машины, иначе — волну.
+            const ph = j.task === "accept-shard" ? shardPhase(j) : { test: "", n: 0, of: 0 };
+            m.current = ph.test || (j.accWaveNames || [])[0] || "";
+            currents.push({ wave: (j.accWaveNames || [])[0] || (j.accWaves || [])[0] || "", test: ph.test, n: ph.n, of: ph.of });
+        }
+    }
+    return { batch, total, ok, fail, skipped, running, currents, notrun: Math.max(0, total - ok - fail - skipped), machines };
+}
 
 /** Краткая приёмка для /api/state: счётчики (полная картина — acceptPublic, /api/accept-state). */
 export function acceptBrief() {
+    settleShards();
     autoCloseTick();
     const ws = accWaves().map((t) => {
         const e = S.acc[accKey(t)] || {};
@@ -625,6 +779,8 @@ export function acceptBrief() {
         waves: ws,
         waiting: ws.filter((w) => !w.verdict && w.itemsN).length,
         tiles: [],
+        runs: liveRuns(),
+        progress: acceptProgress(),
         run: run && !FINAL.includes(run.status)
             ? {
                   id: run.id,
@@ -639,6 +795,7 @@ export function acceptBrief() {
 
 /** Полная приёмка для панели «Приёмка». */
 export function acceptPublic() {
+    settleShards();
     autoCloseTick();
     const dep = lastStand();
     const waves = accWaves().map((t) => {
@@ -675,6 +832,8 @@ export function acceptPublic() {
     });
     const run = lastRun();
     return { ...common(), waves, stand: dep ? { job: dep.id, at: dep.endedAt } : null, shard: null, tiles: [],
+        runs: liveRuns(),
+        progress: acceptProgress(),
         run: run
             ? {
                   id: run.id,
@@ -776,12 +935,11 @@ export async function acceptOp(b) {
                 )
               : null;
         try {
-            if (b.shard) {
-                const jobs = await acceptRunSharded(keysOf());
-                const ok = jobs.filter((j) => j && j.id);
-                return { code: 200, body: { ok: true, sharded: true, count: ok.length, ids: ok.map((j) => j.id), message: "Приёмка поставлена по волнам: " + ok.length + " прогонов" } };
-            }
-            const j = await acceptRunJob(keysOf(), false, b.item ? String(b.item) : null, only);
+            // b.all — полная переприёмка: не только ждущие, но и уже принятые волны (вердикты снимаются прогоном).
+            const chooser = b.all ? accWaves().map((t) => t.key) : keysOf();
+            const j = await acceptRunJob(chooser, false, b.item ? String(b.item) : null, only);
+            if (Array.isArray(j))
+                return { code: 200, body: { ok: true, sharded: true, count: j.length, ids: j.filter((x) => x && x.id).map((x) => x.id), message: "Приёмка поставлена шардами по волнам: " + j.length + " прогонов" } };
             return { code: 200, body: { ok: true, id: j.id, message: "Приёмка в очереди" } };
         }
         catch (e) {

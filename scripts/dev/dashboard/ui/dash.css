@@ -1038,3 +1038,22 @@
 
 /* Приёмка: текущий тест и полоса прогресса (как у прогонов по машинам). */
 .acc-cur{font-size:11.5px;color:var(--text-2);margin:2px 0 4px}
+
+/* Полоса автоприёмки в образе полного прогона: сегменты ✓/✗/идёт/пропущено. */
+.acc-bar2{display:flex;height:8px;border-radius:999px;overflow:hidden;background:var(--rail);margin:4px 0 3px}
+.acc-bar2 i{display:block;height:100%}
+
+/* Полоса приёмки: незаполненный хвост — «ещё не прогнано», чтобы полоса всегда доходила до конца. */
+.acc-bar2 i.nr{background:repeating-linear-gradient(135deg,var(--rail) 0 4px,transparent 4px 8px);opacity:.5;flex:1}
+/* Текущие тесты: длинное имя не растягивает карточку — обрезка с подсказкой. */
+.acc-prog .acc-ct{max-width:52ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:bottom}
+
+/* Полоса приёмки не «скачет»: у строк текущих тестов и машин фиксированная высота и одна строка без переносов. */
+.acc-currow{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;min-height:24px;height:24px;overflow:hidden;white-space:nowrap;margin-top:4px}
+.acc-currow>.chip{flex:0 1 auto;max-width:44ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acc-machrow>.chip{flex:0 0 auto}
+
+/* Тулбар приёмки: кнопки переносятся, полоса и машины не выезжают за карточку. */
+.acc-tools{flex-wrap:wrap;overflow:hidden}
+.acc-tools .acc-tl{flex-wrap:wrap;min-width:0}
+.acc-tools .acc-tl>*{max-width:100%}

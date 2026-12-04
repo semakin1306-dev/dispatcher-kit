@@ -38,6 +38,10 @@ export function profilesOf(machines) {
     return { tiers, profiles };
 }
 
+// Правило мест удалённых машин можно поправить конфигом: на мощных машинах разрешаем больше параллельных мест.
+const RULE_OVERRIDE = (PROJECT && PROJECT.remoteRule) || null;
+if (RULE_OVERRIDE)
+    Object.assign(REMOTE_RULE, Object.fromEntries(Object.entries(RULE_OVERRIDE).filter(([, v]) => typeof v === "number")));
 const fromConfig = profilesOf(PROJECT.machines);
 export const TIERS = fromConfig.tiers;
 export const PROFILES = fromConfig.profiles;

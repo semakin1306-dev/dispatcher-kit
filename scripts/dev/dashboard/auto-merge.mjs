@@ -7,6 +7,7 @@ import { agents, push, sendWhenFree } from "./agents.mjs";
 import { snapNow, rebuildOne } from "./snapshot.mjs";
 import { epicSlots, openEpics, treeByKey } from "./trees.mjs";
 import { drainState, syncReport, syncSlot } from "./epics.mjs";
+import { epicPaused } from "./epic-pause.mjs";
 import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { late } from "./late.mjs";
 import { askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, mergePin, silentDoneDue } from "./auto-merge-rules.mjs";
@@ -103,7 +104,8 @@ export async function autoMerge(key, why = "автопоезд") {
 export async function autoMergeReady(why = "проверка простоя") {
     if (DRY || !autoMergeOn() || !snapNow() || mergeLive())
         return;
-    const keys = new Set(epicSlots().filter((x) => !x.archived).map((x) => x.slot));
+    // 04.12: эпик на паузе — его ветки не вливаются сами (влив — работа эпика, а не общий фон)
+    const keys = new Set(epicSlots().filter((x) => !x.archived && !epicPaused(x.__epic)).map((x) => x.slot));
     for (const t of snapNow().trees.filter((x) => keys.has(x.key))) {
         if (autoMergeAct({ t: t.conflict == null ? { ...t, conflict: [] } : t, final: waveFinalOf(t), busy: busyOf(t.key), hold: holdReason(slotDecisionOf(t.key), t.fp) }).act !== "merge") {
             askDone(t);

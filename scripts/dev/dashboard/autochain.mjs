@@ -15,9 +15,10 @@
 //
 // Ворота перед прогоном (runTaskNow): красные спеки прошлых прогонов дописываются к набору, затем «волна закоммичена —
 // дальше проверяет поезд влива», затем runGate из loops.mjs (то же уже прошло или упало на этом коде).
-import { mergedBranches, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
+import { mergedBranches, stuckMark, stuckSteps, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
 import { NO_GATE, canonInput, carryRedSpecs, runGate } from "./loops.mjs";
 import { drainState } from "./epics.mjs";
+import { epicPaused } from "./epic-pause.mjs";
 import { jobList } from "./jobs.mjs";
 import { agents, push, sendWhenFree } from "./agents.mjs";
 import { issueWagon } from "./trains.mjs";
@@ -387,6 +388,18 @@ export async function autoChain(key, why, tries = 0) {
     if (!t.hasCode)
         return;
     const tag = t.tag || key;
+    // Тупик вместо тишины: шаг на этом же коде уже ставили, прогона нет, станция не закрылась. Один честный
+    // `chain.stuck` на код и станцию — и сторож перестаёт пинкать (04.12: 178 из 244 пинков не давали шага).
+    const noteStuck = (step, whyStuck) => {
+        const k = stuckMark(key, t.fp, step);
+        if (stuckTold.has(k))
+            return;
+        stuckTold.add(k);
+        if (stuckTold.size > 4000)
+            stuckTold.clear();
+        try { logEvent("chain.stuck", { tree: key, step, why: whyStuck, fp: t.fp }); } catch { /* журнал */ }
+        console.log("автопоезд", tag, "(" + why + "): тупик станции «" + step + "» — " + whyStuck);
+    };
     const v = t.verdict, once = (stage) => {
         const k = key + "|chain|" + t.fp + "|" + stage + presetSig(t, stage);
         if (autoRan.has(k)) {
@@ -394,6 +407,7 @@ export async function autoChain(key, why, tries = 0) {
                 chainQuiet.add(k);
                 console.log("автопоезд", tag, "(" + why + "): станцию «" + stage + "» на этом коде уже ставил — жду её итога");
                 logEvent("chain.skip", { tree: key, why, step: stage });
+                noteStuck(stage, "шаг уже пробовали на этом коде, итога нет");
             }
             return false;
         }
@@ -430,8 +444,10 @@ export async function autoChain(key, why, tries = 0) {
      */
     const runPlanned = async (task, input) => {
         const plan = SUITE_FAM[task] ? specsPlan(t, task, input, { cur: await curSnapOf(t).catch(() => null) }) : null;
-        if (plan && !plan.todo.length)
+        if (plan && !plan.todo.length) {
+            noteStuck(task, "все спеки этого набора уже зелёные на этом коде");
             return null;
+        }
         if (plan && plan.todo.length < plan.all.length) {
             const r = suiteRunArgs(SUITE_FAM[task], plan.todo);
             if (r)
@@ -502,6 +518,10 @@ export async function autoChain(key, why, tries = 0) {
             await runPlanned(p.task, p.input);
         return;
     }
+    // Тесты не ставятся, а станция «Тесты» не закрыта — это тупик, а не повод молчать: назвать причину один раз.
+    const tst = (t.stages || []).find((x) => x.id === "tests");
+    if (tst && !tst.done)
+        noteStuck("tests", v.tests === "green" ? "тесты на этом коде зелёные, но станция не отметилась" : "ставить нечего: пресетов нет или просьба без пунктов");
     const rv = (t.stages || []).find((x) => x.id === "review");
     if (rv && !rv.done) {
         // Свежее ревью на этом коде уже есть (вопросы ушли агенту) — новое не ставим, ждём правок.
@@ -615,6 +635,8 @@ async function trainStep(t, once, note) {
 }
 
 export const autoRan = new Set()
+/** «дерево|stuck|отпечаток|станция»: о тупике уже сказали один раз — пинки каждые 3 мин не повторяем. */
+export const stuckTold = new Set()
 /** «дерево|отпечаток|задача|ввод» → сколько раз ворота отклоняли этот прогон: повторный отказ не шумит событиями. */
 const gateBlockedSeen = new Map();
 const LIVE_ST = ["queued", "waiting", "running"];
@@ -679,6 +701,10 @@ export function kickStalled(why) {
     autoMergeReady(why).catch((e) => console.error("автовлив:", e.message));
     let i = 0;
     for (const x of epicSlots().filter((z) => !z.archived)) {
+        // 04.12: эпик на паузе — автопоезд его слотов не толкает вовсе (иначе каждые 3 мин в очередь падают
+        // прогоны, которые сторож паузы тут же снимает: шум в журнале и пустые карточки)
+        if (epicPaused(x.__epic))
+            continue;
         const t = snapNow().trees.find((z) => z.key === x.slot);
         if (t && t.exists && t.train && !t.hasCode) {
             const nx = trainNext(t);
@@ -699,6 +725,9 @@ export function kickStalled(why) {
         if (jobList().some((j) => j.tree === x.slot && ['running', 'queued', 'waiting'].includes(j.status)))
             continue;
         if ((agents.get(x.slot) || {}).busy)
+            continue;
+        // О тупике уже сказали (`chain.stuck`): пинок каждые 3 минуты ничего не меняет, только шумит.
+        if (stuckSteps(need, { key: x.slot, fp: t.fp, stuck: stuckTold }).length)
             continue;
         const commitTried = jobList().some((j) => j.tree === x.slot && j.task === 'commit' && FINAL.includes(j.status) && j.fpStart && j.fpStart === t.fp);
         if (!untriedSteps({ ...t, key: x.slot }, need.map((s) => s.id), autoRan, { presets: (PRESETS[x.slot] || []).length, commitTried }).length)
@@ -722,6 +751,10 @@ export function waitWatch(now = Date.now()) {
         return [];
     const out = [];
     for (const x of epicSlots().filter((z) => !z.archived)) {
+        // 04.12: на паузе молчание агента — не тупик, а норма: работа остановлена намеренно. Иначе сторож каждые
+        // несколько минут пишет «тупик ожидания» и зовёт оркестратора (тот тоже на паузе и не отвечает).
+        if (epicPaused(x.__epic))
+            continue;
         const t = snapNow().trees.find((z) => z.key === x.slot), a = agents.get(x.slot);
         const mine = jobList().filter((j) => j.tree === x.slot || (j.task === "merge" && j.slot === x.slot));
         const d = waitStuckAct({

@@ -818,6 +818,13 @@ document.addEventListener("click", async (e) => {
             });
             location.reload();
         }
+        else if (a === "epicpause") {
+            // 04.12: пауза/плей вкладки эпика. Пауза — с подтверждением: она останавливает уже идущую работу эпика.
+            const id = el.dataset.id, on = el.dataset.on === "1";
+            if (on && !confirm("Поставить эпик на паузу?\n\nОстановится всё по этому эпику: оркестратор и агенты слотов, прогоны (тесты, сборки, гарды), вливы, коммиты, спеки приёмки и подготовка папок.\n\nСнять паузу — кнопкой ▶ на той же вкладке."))
+                return;
+            press("epicpause|" + id, () => call("/api/epic", { op: on ? "pause" : "resume", id }), (r) => (r && r.message) || (on ? "Эпик на паузе" : "Эпик снова в работе"));
+        }
         else if (a === "epicnew")
             openNewEpic();
         else if (a === "epicarchive") {
@@ -1167,8 +1174,13 @@ document.addEventListener("click", async (e) => {
             press("remadd", () => call("/api/reminders", { op: "add", text: $("remText").value, cmd: $("remCmd").value, ...($("remProd") && $("remProd").checked ? { prod: true } : {}) }), (x) => x.message || "Напоминание добавлено");
         else if (a === "accask")
             press("accask", () => call("/api/accept", { op: "ask" }), (r) => r.message);
-        else if (a === "accrun")
-            press("accrun|" + (el.dataset.key || "") + (el.dataset.onlyred || ""), () => call("/api/accept", { op: "run", keys: el.dataset.key ? [el.dataset.key] : null, record: accRec(), onlyRed: !!el.dataset.onlyred }), (r) => r.message);
+        else if (a === "accrun") {
+            const snap = (S.accept && S.accept.stand) || {};
+            const stale = !!snap.stale;
+            if (stale && !confirm("Стенд отстал от staging: после последнего выката влито " + (snap.merges || 0) + ".\nПриёмка проверит не тот код. Всё равно запустить?"))
+                return;
+            press("accrun|" + (el.dataset.key || "") + (el.dataset.onlyred || ""), () => call("/api/accept", { op: "run", force: stale, keys: el.dataset.key ? [el.dataset.key] : null, record: accRec(), onlyRed: !!el.dataset.onlyred }), (r) => r.message);
+        }
         else if (a === "mwcancel") {
             const k = el.dataset.tree;
             if (confirm("Снять ожидание ВЛИТЬ у " + ((treeOf(k) || {}).tag || k) + "? Диспетчерская не вольёт сама, слово владельца по этому слоту погаснет."))

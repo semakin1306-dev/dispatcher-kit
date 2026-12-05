@@ -78,6 +78,15 @@ export function rebuild() {
     return _rebuildWith(buildSnap, SNAP_DEADLINE_MS);
 }
 
+// 04.12: сколько уже собирается снимок — страница показывает это честно («идёт 1 мин 20 с»), а не крутит подписи.
+// Модульная переменная, а не поле S: поле пришлось бы объявлять владельцем в state-owners, а это чистая телеметрия.
+let rebuildAt = 0, rebuildPhase = "";
+export const rebuildState = () => ({ running: !!S.rebuilding, since: rebuildAt, ms: rebuildAt ? Date.now() - rebuildAt : 0, phase: rebuildPhase });
+/** Фаза сборки — для подписи на экране запуска (кто вызывает, тот и знает: снимок, staging, станции). */
+export const setRebuildPhase = (p) => {
+    rebuildPhase = String(p || "");
+};
+
 export function _rebuildWith(build, ms) {
     if (S.rebuilding) {
         dirty = true;
@@ -85,6 +94,8 @@ export function _rebuildWith(build, ms) {
     }
     dirty = false;
     const t0 = Date.now();
+    rebuildAt = t0;
+    rebuildPhase = "git по папкам"; // другого этапа у снимка нет: он весь — чтение git по папкам слотов
     const work = build(t0).then((snap) => {
         if (!snap || (S.snap && (S.snap.t0 || 0) > t0))
             return;
@@ -93,6 +104,8 @@ export function _rebuildWith(build, ms) {
     });
     S.rebuilding = withDeadline(work, ms, "сборка снимка").catch((e) => console.error("снимок:", e.message)).finally(() => {
         S.rebuilding = null;
+        rebuildAt = 0;
+        rebuildPhase = "";
         if (dirty)
             kick(500);
     });

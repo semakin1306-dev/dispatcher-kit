@@ -25,9 +25,10 @@ import { syncMemo, syncTargets } from "./idle.mjs";
 import { late } from "./late.mjs";
 import { kick, markSyncing, rebuildOne, snapNow, unmarkSyncing } from "./snapshot.mjs";
 import { SAFE_GIT } from "./regress.mjs";
-import { applyEpics, epicById, epicSlots, openEpics, orchKey, setViewEpic, treeByKey, viewEpic } from "./trees.mjs";
+import { applyEpics, epicById, epicOfKey, epicSlots, openEpics, orchKey, setViewEpic, treeByKey, viewEpic } from "./trees.mjs";
 import { dirtyBlockers, parseSync, syncConflictText, syncDirtyText } from "./sync-rules.mjs";
 import { provisionArgs, provisionDue } from "./slot-rules.mjs";
+import { epicPaused } from "./epic-pause.mjs";
 
 // Очередь прогонов (runner.mjs) импортирует этот модуль — обратная ссылка поздней привязкой, без цикла импортов.
 const { enqueue } = late("runner.mjs", ["enqueue"]);
@@ -47,6 +48,10 @@ export const epicsPublic = (view) =>
         active: (view || (viewEpic() && viewEpic().id)) === e.id,
         slots: e.slots.length,
         orchBranch: e.orch.branch,
+        // 04.12: пауза — поле реестра; страница рисует ⏸/▶ на вкладке и не обещает работу у эпика на паузе
+        paused: !!e.pausedAt,
+        pausedAt: e.pausedAt || "",
+        pausedBy: e.pausedBy || "",
     }));
 
 /** Сделать эпик активным (вкладка страницы): запись в реестр и смена эпика, который сервер показывает. */
@@ -105,6 +110,8 @@ const liveProvision = (key) => jobList().find((j) => j.task === "slot-up" && j.t
  * liveProvision — прогон, который уже стоит в очереди или идёт.
  */
 export function enqueueProvision(x) {
+    if (x && x.__epic && epicPaused(x.__epic))
+        return Promise.reject(new Error("эпик на паузе: подготовка слота не запускается"));
     if (provLocks.has(x.slot))
         return provLocks.get(x.slot);
     const live = liveProvision(x.slot);
@@ -128,6 +135,9 @@ export function enqueueProvision(x) {
 export function provisionPlan(now = Date.now()) {
     const out = [];
     for (const x of epicSlots()) {
+        // 04.12: эпик на паузе — папки не готовятся (это установка пакетов, окна, git-операции — работа эпика)
+        if (epicPaused(x.__epic))
+            continue;
         const t = snapNow() && snapNow().trees.find((z) => z.key === x.slot);
         const d = provisionDue({
             archived: !!x.archived,
@@ -229,8 +239,11 @@ export function closeEpicOp(id, { force = false } = {}) {
 export async function orchFollow(why) {
     if (DRY)
         return;
-    for (const e of openEpics())
+    for (const e of openEpics()) {
+        if (epicPaused(e.id))
+            continue; // 04.12: папка эпика на паузе не подтягивается — это git-операция его ветки
         await orchFollowOne(orchKey(e.id), why).catch((er) => console.error("папка оркестратора", e.id, er.message));
+    }
 }
 
 /**
@@ -342,6 +355,10 @@ export async function syncSlotNow(t, opts) {
 // перемотка, со своими — влив (если не ffOnly). Неудачный влив откатывается сразу: агент получает чистую папку и
 // сообщение с файлами конфликта (syncReport), а не полувлитое дерево.
 async function syncSlotRaw(t, { ffOnly, why }) {
+    // 04.12: эпик на паузе — ветка слота не двигается (ни перемотка, ни влив staging). Один шов на все пути:
+    // кнопка, авто-перемотка, автовлив, выдача вагона.
+    if (epicPaused(epicOfKey(t.key)))
+        return { skip: "эпик на паузе — ветка не двигается" };
     const a = agents.get(t.key);
     if (a && !a.dead && (a.busy || a.pending.size))
         return { skip: "агент слота сейчас работает — подтяну, когда закончит" };
@@ -417,7 +434,8 @@ export function autoSyncSlots() {
         return (a && !a.dead && (a.busy || a.pending.size)) || jobList().some((j) => j.tree === t.key && !FINAL.includes(j.status));
     }).map((t) => t.key));
     // Все открытые эпики: ночью страница стояла на одном эпике, и ветки другого не подтягивались вовсе.
-    const eps = openEpics().map((e) => e.id), list = syncTargets({ trees: snapNow().trees, epic: eps, staging, done: syncDone, busy });
+    // 04.12: слоты эпика на паузе не перематываются: это git-правка его ветки, а пауза — полный запрет операций эпика
+    const eps = openEpics().filter((e) => !epicPaused(e.id)).map((e) => e.id), list = syncTargets({ trees: snapNow().trees, epic: eps, staging, done: syncDone, busy });
     if (!list.length)
         return Promise.resolve();
     S.autoSyncAt = Date.now();

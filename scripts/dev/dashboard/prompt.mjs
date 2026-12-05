@@ -107,12 +107,13 @@ export function slotStateLine(t, agent = "", extra = []) {
  * ожидания влива по слову владельца и сообщения владельца, на которые прошлая сессия не ответила, — целиком.
  * Ответов прошлой сессии здесь нет намеренно: их обрывки новая сессия читала как действующие решения.
  */
-export function orchPrimer({ ep, orchDir, prevId = "", ctx = 0, slots = [], questions = [], waits = [], owner = [] }) {
+export function orchPrimer({ ep, orchDir, prevId = "", ctx = 0, slots = [], questions = [], waits = [], owner = [], answers = [] }) {
   const list = (head, xs) => (xs.length ? head + "\n" + xs.join("\n") : "")
   return [prompt("orch-primer", { ep, orchDir }),
     list("Слоты эпика:", slots.map((x) => "- " + x)),
     list("Открытые вопросы владельцу (ещё без ответа):", questions.map((q) => "- " + q.who + ": " + q.text)),
     list("Слово владельца, ещё не исполненное:", waits.map((x) => "- " + x)),
+    list("Ответы владельца (помни их и не переспрашивай то же):", answers),
     list("Сообщения владельца, на которые прошлая сессия не ответила (целиком):", owner.map((x) => "— " + x)),
     "Прошлая сессия: " + String(prevId || "?").slice(0, 8) + ", " + Math.round((ctx || 0) / 1000) + " тыс. токенов контекста."].filter(Boolean).join("\n\n")
 }

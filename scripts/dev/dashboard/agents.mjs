@@ -29,7 +29,8 @@ import { ORCH_TRAINS_RULE, isTrain, normWave, trainCommitWaves } from "./train-r
 import { TREES, epicById, epicOfKey, isOrch, openEpics, orchOfKey, treeByKey, trainWaveOf } from "./trees.mjs"
 import { exists } from "./git.mjs"
 import { late } from "./late.mjs"
-import { addCard, ibId, inboxCards, saveInbox } from "./inbox.mjs"
+import { addCard, ibId, inboxCards, keepCards, saveInbox } from "./inbox.mjs"
+import { failKind, retryJitter, turnFailPlan } from "./turn-rules.mjs"
 import { kick, touchSnap } from "./snapshot.mjs"
 import { agentChanged, bumpVer } from "./events.mjs"
 import { noteFetch } from "./digest-ledger.mjs"
@@ -46,6 +47,7 @@ import { proxyEnv, runtime } from "../runtimes/index.mjs"
 import { installSlotHooks, writeSlotWave } from "../hooks/commit-msg.mjs"
 import { evictable, holdersText, releasePlace, takePlace } from "./agent-places.mjs"
 import { adoptLive } from "./restart-rules.mjs"
+import { guardEpic, pauseRefusalFor } from "./epic-pause.mjs"
 
 // Агенты — нижний слой: их импортируют почти все модули. Что агент зовёт наверх (перехват ответа, разбор хода, заметки ревью,
 // память машины, снимок) — поздней привязкой: те модули сами импортируют этот.
@@ -243,6 +245,7 @@ export async function resumeInterrupted(keys, { gapMs = 4000, idle = true } = {}
   const liveSlots = () => [...agents.values()].filter((x) => !x.dead && !x.stopping && slotAgentKey(x.key) && (x.rt || x.ready)).length
   for (const k of [...mid, ...rest]) {
     const isMid = mid.includes(k)
+    if (pauseRefusalFor(k, "возобновление агента")) { markLive(k, false); continue } // 04.12: эпик на паузе не возобновляется после перезапуска
     try {
       if (!isMid && slotAgentKey(k) && liveSlots() >= PROJECT.limits.slots) { markLive(k, false); continue }
       const a = await ensureAgent(k)
@@ -523,17 +526,11 @@ export function onAgentMsg(a, ev) {
  * разбор хода (inboxAfterTurn — передачи, команды) и строка итога в ленте. Каждый шаг в своём try: сбой одного не должен
  * оставить агента «занятым» или лишить ход разбора.
  */
-/** Пауза перед повтором оборванного хода (сеть, таймаут рантайма) и предел попыток: дальше — тревога оркестратору. */
-export const TURN_RETRY_PAUSE_MS = [30e3, 2 * 60e3];
-
 /**
- * Что делать после оборванного хода: повтор с номером попытки или тревога. Правило чистое — отдельно от агента,
- * чтобы было чем проверить (02.12.2026: ход Т6 оборвался ECONNRESET и никто этого не заметил — 3,4 ч тишины).
+ * Пауза перед повтором и класс ошибки — в turn-rules.mjs (02.12.2026: ход Т6 оборвался ECONNRESET и никто этого не
+ * заметил 3,4 ч; 03.12: 429/402 положили все слоты, потому что повторы не различали лимит и баланс).
  */
-export function turnFailPlan(fails) {
-  const n = Math.max(1, Number(fails) || 1);
-  return n <= TURN_RETRY_PAUSE_MS.length ? { try: n, retryIn: TURN_RETRY_PAUSE_MS[n - 1] } : { try: n, escalate: true };
-}
+export { turnFailPlan };
 
 /** Тревога после исчерпания повторов: слоту — оркестратору карточкой, оркестратору — владельцу дедлоком. */
 function turnFailEscalate(a, ev) {
@@ -599,6 +596,30 @@ function noteSelfRun(a, ev) {
   });
 }
 
+/**
+ * Провайдер моделей лёг (402 «нет баланса» и подобное): одна карточка владельцу на всю диспетчерскую, а не по слоту.
+ * Снимается первым же успешным ходом — тогда и телеграмма правится в «уже не ждёт» (boot: notices).
+ */
+function providerDown(a, why) {
+  try {
+    if (!inboxCards().some((c) => c.kind === "provider")) {
+      addCard({ id: ibId(), kind: "provider", tree: a.key, why: short(why || "нет баланса провайдера", 300), at: Date.now() })
+      saveInbox()
+    }
+    logEvent("provider.down", { key: a.key, why: short(why || "", 200) })
+  } catch (e) { console.error("карточка провайдера:", (e && e.message) || e) }
+}
+
+function providerUp(a) {
+  try {
+    if (!inboxCards().some((c) => c.kind === "provider"))
+      return
+    keepCards((c) => c.kind !== "provider")
+    saveInbox()
+    logEvent("provider.up", { key: a.key })
+  } catch { /* карточка не должна ронять ход */ }
+}
+
 function turnEnded(a, ev) {
   touchSnap(a.key); kick() // ход закончен — следующий снимок берёт слот заново
   a.busy = false; a.live = null; a.realEndAt = Date.now(); markMid(a.key, 0)
@@ -621,13 +642,19 @@ function turnEnded(a, ev) {
     else {
     a.lastFailAt = Date.now()
     a.turnFails = (a.turnFails || 0) + 1
-    const plan = turnFailPlan(a.turnFails)
-    try { logEvent("agent.turn.failed", { key: a.key, why: String(ev.why || "").slice(0, 200), attempt: plan.try }) } catch { /* журнал */ }
-    if (plan.retryIn) {
+    const kind = failKind(why), plan = turnFailPlan(a.turnFails, kind)
+    try { logEvent("agent.turn.failed", { key: a.key, why: String(ev.why || "").slice(0, 200), attempt: plan.try, kind }) } catch { /* журнал */ }
+    if (plan.pause) {
+      // Баланс провайдера: повтор — тот же отказ, а другие слоты продолжат шторм. Одна карточка владельцу, без повтора.
+      providerDown(a, why)
+      push(a, { id: "tfb-" + a.rev, t: "status", text: "Провайдер моделей не может ответить (" + short(why, 140) + "): повтор не ставлю — зову владельца.", bad: true })
+    }
+    else if (plan.retryIn) {
+      const wait = retryJitter(a.key, plan.retryIn)
       push(a, {
         id: "tf-" + a.rev,
         t: "status",
-        text: "Ход оборвался: " + short(ev.why || "ошибка рантайма", 160) + ". Повторю через " + Math.round(plan.retryIn / 1000) + " с (попытка " + plan.try + ").",
+        text: "Ход оборвался (" + kind + "): " + short(ev.why || "ошибка рантайма", 140) + ". Повторю через " + Math.round(wait / 1000) + " с (попытка " + plan.try + ").",
         bad: true,
       })
       const n = plan.try
@@ -636,12 +663,12 @@ function turnEnded(a, ev) {
           if (a.dead || a.busy || a.stopping || a.turnFails !== n) return
           deliver(a, prompt("turn-retry", { why: short(ev.why || "ошибка рантайма", 200) }), "turn-retry")
         } catch (e) { console.error("повтор оборванного хода", a.key, (e && e.message) || e) }
-      }, plan.retryIn)
+      }, wait)
     }
     else turnFailEscalate(a, ev)
     }
   }
-  else a.turnFails = 0
+  else { a.turnFails = 0; providerUp(a) }
   try { // итог хода — в журнал эпика: токены и (у оркестратора) было ли в ходе действие
     let text = ""; for (let i = a.items.length - 1; i >= 0; i--) { const x = a.items[i]; if (x.t === "user") break; if (x.t === "assistant" && x.text) { text = x.text; break } }
     const u = ev.usage || {}
@@ -743,6 +770,7 @@ function makeRoom(key) {
  */
 export async function startAgent(key, { resume = false, model = "" } = {}) {
   const old = agents.get(key); if (old && !old.dead && (old.rt || old.ready)) return old // живой или ещё запускается
+  guardEpic(key, "агент") // 04.12: эпик на паузе — ни один его агент не запускается, даже если его позвали из таймера
   if (DRY) throw new Error("сухой режим: агенты не запускаются")
   if (isBacklogKey(key)) await prepareBacklogTree() // дерево кода агента бэклога — до запуска
   const cwd = agentCwd(key); if (!cwd) throw new Error("у слота нет папки")
@@ -825,6 +853,7 @@ function swapToFallback(a) {
 
 /** Агент для ключа: живой — как есть; иначе поднять, продолжив сессию. Не продолжилась — новая сессия и строка об этом в чате. */
 export async function ensureAgent(key, model = "") {
+  guardEpic(key, "агент") // 04.12: пауза эпика — раньше проверки «жив ли»: поднять его нельзя ни при каких условиях
   if (DRY) throw new Error("сухой режим: агенты не запускаются")
   let a = agents.get(key)
   if (a && !a.dead) return a
@@ -856,6 +885,8 @@ export async function ensureAgent(key, model = "") {
  * Пока процесс запускается, сообщение ждёт в очереди; порядок сообщений сохраняется.
  */
 export function agentSend(a, text) {
+  // 04.12: пауза эпика — агенту не уходит ни слово (в том числе пинг автоподогрева). Сообщение — это ход, а ход и есть работа.
+  const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
   if (a.dead || (!a.rt && !a.ready)) throw new Error("агент не запущен")
   const now = Date.now(), t = String(text)
   a.turnAt = now; a.lastTurn = null; a.lastReal = now
@@ -1111,6 +1142,8 @@ export const withPrimer = (a, msg, slotOf = heldSlotOf) => {
 /** Метка слова владельца для агента слота (см. «СОБЕСЕДНИК» в slot-system.md). */
 export const OWNER_TAG = "[Владелец пишет тебе в чат слота — ответь ему, не оркестратору]\n"
 export function deliver(a, msg, kind = "msg", opt = {}) {
+  // 04.12: пауза эпика — сообщение не уходит и не появляется в ленте: «ход» и есть работа эпика
+  const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
   msg = withPrimer(a, msg)
   const by = opt.by !== undefined ? opt.by : opt.owner ? "auto-owner" : ""
   logEvent("agent.message", { key: a.key, kind, chars: msg.length, brief: brief(msg), ...(by ? { by } : {}) })
@@ -1127,12 +1160,15 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
  * about — предмет сведения ({ tree, what }) для копилки: по нему новое заменяет старое, а устаревшее не уезжает.
  */
 export function sendWhenFree(key, text, about = null) {
+  // 04.12: пауза эпика — сведение не копится и не уходит: после снятия паузы эпик должен получить свежее, а не стопку старого
+  if (pauseRefusalFor(key, "ход агента")) return
   if (isOrch(key) && !orchWake(text).wake) return holdForOrch(key, text, about || {})
   deliverWhenFree(key, text)
 }
 // Ждём освобождения опросом раз в 15 с, не дольше 480 попыток (~2 ч): занятый агент не теряет сообщение, а зависший
 // не копит таймеры бесконечно.
 function deliverWhenFree(key, text, tries = 0) {
+  if (pauseRefusalFor(key, "ход агента")) return // 04.12: пауза эпика — не копим таймеры на возобновление
   const a = agents.get(key)
   if (a && !a.dead && a.busy) { if (tries < 480) setTimeout(() => deliverWhenFree(key, text, tries + 1), 15000); return }
   ensureAgent(key).then((ag) => deliver(ag, text)).catch((e) => console.error("сообщение → " + key + ":", e.message))

@@ -22,16 +22,30 @@ before(async () => {
 });
 
 test("оборванный ход сначала повторяется с паузой, потом зовёт оркестратора", () => {
-    assert.deepEqual(A.turnFailPlan(1), { try: 1, retryIn: 30e3 });
-    assert.deepEqual(A.turnFailPlan(2), { try: 2, retryIn: 120e3 });
-    assert.deepEqual(A.turnFailPlan(3), { try: 3, escalate: true });
-    assert.deepEqual(A.turnFailPlan(9), { try: 9, escalate: true }, "дальше — только тревога");
+    assert.deepEqual(A.turnFailPlan(1), { try: 1, retryIn: 30e3, kind: "other" });
+    assert.deepEqual(A.turnFailPlan(2), { try: 2, retryIn: 120e3, kind: "other" });
+    assert.deepEqual(A.turnFailPlan(3), { try: 3, escalate: true, kind: "other" });
+    assert.deepEqual(A.turnFailPlan(9), { try: 9, escalate: true, kind: "other" }, "дальше — только тревога");
 });
 
 test("мусор на входе не ломает правило: считаем первой попыткой", () => {
-    assert.deepEqual(A.turnFailPlan(0), { try: 1, retryIn: 30e3 });
-    assert.deepEqual(A.turnFailPlan(undefined), { try: 1, retryIn: 30e3 });
+    assert.deepEqual(A.turnFailPlan(0), { try: 1, retryIn: 30e3, kind: "other" });
+    assert.deepEqual(A.turnFailPlan(undefined), { try: 1, retryIn: 30e3, kind: "other" });
     assert.equal(A.turnFailPlan("2").retryIn, 120e3);
+});
+
+test("429/402/сеть — разные паузы: баланс не повторяем, лимит ждём дольше сети", async () => {
+    const R = await import("./turn-rules.mjs");
+    assert.equal(R.failKind('ACP: Internal error: turn failed: 402: {"code":"INSUFFICIENT_BALANCE"}'), "balance");
+    assert.equal(R.failKind('429: {"type":"rate_limit_error"}'), "rate");
+    assert.equal(R.failKind("Your workspace has reached the concurrency limit for this model"), "rate");
+    assert.equal(R.failKind("Client network socket disconnected (ECONNRESET)"), "network");
+    assert.equal(R.failKind("cancelled"), "cancel");
+    assert.deepEqual(A.turnFailPlan(1, "rate"), { try: 1, retryIn: 60e3, kind: "rate" });
+    assert.deepEqual(A.turnFailPlan(3, "rate"), { try: 3, retryIn: 15 * 60e3, kind: "rate" });
+    assert.equal(A.turnFailPlan(1, "balance").pause, true, "баланс — не повторять");
+    const j = R.retryJitter("tr-backend6", 60e3, () => 0);
+    assert.ok(j >= 60e3 && j < 76e3, String(j));
 });
 
 test("детектор «агент гоняет задачу диспетчерской»", () => {

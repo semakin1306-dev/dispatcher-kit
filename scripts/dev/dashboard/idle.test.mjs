@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { SYNC_RETRY_MS, WAIT_STUCK_MS, mergedBranches, syncMemo, syncTargets, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
+import { SYNC_RETRY_MS, WAIT_STUCK_MS, mergedBranches, stuckMark, stuckSteps, syncMemo, syncTargets, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
 
 const WB = "epic-a", RP = "epic-b", STG = "46e748eac8", STG2 = "c0c90474b3";
 const tree = (key, o = {}) => ({ key, kind: "slot", epic: WB, exists: true, behind: 2, ahead: 0, dirtyTracked: 0, dirtyUntracked: 0, ...o });
@@ -57,6 +57,15 @@ describe("syncMemo — какой итог перемотки запоминат
         assert.equal(syncMemo({ skip: "у ветки свои коммиты — только кнопкой владельца" }), "skip");
         assert.equal(syncMemo({ conflict: ["a.ts"] }), "conflict");
         assert.equal(syncMemo({ fail: "на сервере: нет ответа" }), "fail");
+    });
+});
+
+describe("stuckSteps — о каком тупике уже сказали", () => {
+    test("шаг на этом коде отмечен тупиком — пинка больше нет; чужой отпечаток не глушит", () => {
+        const stuck = new Set([stuckMark("s", "fp1", "tests")]);
+        assert.deepEqual(stuckSteps(["tests", "guards"], { key: "s", fp: "fp1", stuck }), ["tests"]);
+        assert.deepEqual(stuckSteps(["tests"], { key: "s", fp: "fp2", stuck }), [], "новый код — новый шанс");
+        assert.deepEqual(stuckSteps(["tests"], { key: "s", fp: "fp1", stuck: new Set() }), [], "мутация: снять отметку — вернуть пинки");
     });
 });
 

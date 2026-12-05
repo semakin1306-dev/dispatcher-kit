@@ -38,8 +38,10 @@ import {
     accFresh,
     accRestray,
     acceptAskText,
+    carryManualMarks,
     acceptSpecAskText,
     applyResults,
+    askCapReached,
     checklistForWave,
     itemsGrep,
     parseAcceptOutput,
@@ -59,6 +61,7 @@ import {
     standReady,
     reminderLines,
     specsForWave,
+    standStale,
     summaryText,
     verdictText,
 } from "./accept-rules.mjs";
@@ -131,7 +134,8 @@ export function acceptGot(cap, txt) {
         return;
     }
     e.raw = (p.errors.length ? "Строки, которые не разобрались: " + p.errors.join("; ") + "\n\n" : "") + txt;
-    e.items = p.items;
+    // Повторный чек-лист не сбрасывает ручные отметки владельца по неизменённым пунктам (петля приёмки).
+    e.items = carryManualMarks(e.items || [], p.items);
     e.gotAt = Date.now();
     e.asking = false;
     accRestray(e);
@@ -300,6 +304,8 @@ export const specsOf = (t) => specsForWave(acceptSpecFiles(), t.wave || t.branch
 
 // ───────────────────────────── чек-лист у агента ─────────────────────────────
 const askLive = (t) => jobList().some((j) => (j.accFor || j.tree) === t.key && j.task === "accept-ask" && !FINAL.includes(j.status));
+/** Замок на время постановки: два вызова acceptAsk подряд успевали пройти askLive до появления задачи в очереди. */
+const askPending = new Set();
 
 /** Попросить чек-листы: keys — волны (null — все, у кого его ещё нет). Задача в очереди ждёт конца ответа агента. */
 export async function acceptAsk(keys) {
@@ -309,7 +315,8 @@ export async function acceptAsk(keys) {
     const list = accWaves().filter((t) => (!keys || keys.includes(t.key)) && (keys || !((S.acc[accKey(t)] || {}).items || []).length) && !(S.acc[accKey(t)] || {}).verdict);
     const out = [];
     for (const t of list) {
-        if (askLive(t))
+        const k = accKey(t);
+        if (askPending.has(k) || askLive(t))
             continue;
         // Три «спросить чек-лист» на одном отпечатке кода — четвёртый не ставим (BL-0056).
         const cap = askCapReached(jobList(), { tree: t.key, fp: (t.fp || (t.verdict && t.verdict.fp)) || "" });
@@ -325,7 +332,9 @@ export async function acceptAsk(keys) {
             saveAcc();
             continue;
         }
-        const k = accKey(t), text = acceptAskText(t, { specs: specsOf(t), standUrl: STAND_URL, runnable: !!PROJECT.accept.run });
+        const text = acceptAskText(t, { specs: specsOf(t), standUrl: STAND_URL, runnable: !!PROJECT.accept.run });
+        askPending.add(k);
+        try {
         out.push(
             await enqueue({
                 treeKey: ak,
@@ -374,6 +383,8 @@ export async function acceptAsk(keys) {
                 ],
             }),
         );
+        }
+        finally { askPending.delete(k); }
     }
     return out;
 }
@@ -454,6 +465,24 @@ export async function runAcceptCommand({ cmd = PROJECT.accept.run, cwd = MAIN, e
     const code = await run({ text: cmd, show: cmd, cwd, env }, w);
     return { code, out, results: parseAcceptOutput(out, waves) };
 }
+
+/**
+ * Какие пункты шард реально перезапустил: «номер волны → id» по его результатам. Шард «только красные» получает эту
+ * карту как only — иначе сброс стирал бы отметки пунктов, которых прогон не касался (дефект 04.12: у WV-1223 после
+ * «только красных» пропали шесть зелёных). Полный шард волны карты не получает — он стирает прошлые отметки, как раньше.
+ */
+export function onlyFromResults(results = []) {
+    const m = {};
+    for (const r of results) {
+        const n = String((r && r.wave) || "").slice(3);
+        if (n && r.id)
+            (m[n] = m[n] || []).push(r.id);
+    }
+    return m;
+}
+
+/** Карта only для шарда: у «только красные» — перезапущенные пункты, у полного прогона — null (сброс прежних отметок). */
+export const onlyMapForShard = (job, results = []) => (job && job.accOnlyRed ? onlyFromResults(results) : null);
 
 /** Итоги прогона → на пункты записей волн. keys — { "<номер волны>": ключ записи }, снятые при постановке прогона. */
 export function applyAcceptRun(job, results, keys, onlyMap = null) {
@@ -698,9 +727,12 @@ export async function acceptRunSharded(keys, { record = false, onlyRed = false }
                         accKeys: { [normWave(wave).replace(/^WV-/, "") || waveNum(t)]: accKey(t) },
                         accBatch: batch,
                         accShard: true,
+                        // «Только красные»: в settleShards отметки сбрасываются лишь у перезапущенных пунктов.
+                        accOnlyRed: onlyRed,
                         ...(recDir ? { accRecord: recDir } : {}),
-                        // удалённая машина выполняет ту же команду приёмки со своим окружением волны
-                        env: acceptEnv([t]),
+                        // удалённая машина выполняет ту же команду приёмки со своим окружением волны — фильтр пунктов
+                        // едет и туда: без него удалённая машина гоняла весь вагон вместо красных (дефект 04.12)
+                        env: acceptEnv([t], onlyRed ? { items: itemsGrep(reds) } : {}),
                         remoteCmd: remoteAcceptCmd() || PROJECT.accept.run,
                     },
                 }),
@@ -728,7 +760,8 @@ export function settleShards() {
             continue;
         }
         const results = parseAcceptOutput(out, j.accWaveNames || []);
-        const sum = applyAcceptRun(j, results, j.accKeys || {});
+        // «Только красные»: сбрасываем и переприменяем отметки лишь пунктов, которые шард реально прогнал.
+        const sum = applyAcceptRun(j, results, j.accKeys || {}, onlyMapForShard(j, results));
         j.accApplied = { at: Date.now(), ...sum };
         logEvent("accept.shard.applied", { id: j.id, epic: STAGING_TREE, ...sum });
         // С записью — сразу UI-аудит скриншотов: вёрстку смотрит vision-модель (бесплатная, резерв платный).
@@ -865,6 +898,12 @@ export async function acceptRunJob(keys, headed, item, only, { shard = true, bat
 
 // ───────────────────────────── состояние для страницы ─────────────────────────────
 const lastStand = () => [...jobList()].reverse().find((j) => j.task === "deploy-staging" && j.status === "ok");
+/** Стенд против staging: после выката были вливы — приёмка проверит не тот код. */
+export function standFreshness() {
+    const dep = lastStand();
+    const merges = jobList().filter((j) => j.task === "merge" && j.status === "ok").map((j) => j.endedAt || 0);
+    return standStale(dep ? dep.endedAt || 0 : 0, merges);
+}
 const lastRun = () => [...jobList()].reverse().find((j) => j.task === "accept-run");
 /** Все живые прогоны приёмки: при шардинге по волнам их несколько, и спиннер должен быть только у своей волны. */
 const liveRuns = () =>
@@ -1029,7 +1068,7 @@ export function acceptPublic(epic = "") {
         };
     });
     const run = lastRun();
-    return { ...common(), waves, stand: dep ? { job: dep.id, at: dep.endedAt } : null, shard: null, tiles: [],
+    return { ...common(), waves, stand: { ...(dep ? { job: dep.id, at: dep.endedAt } : {}), ...standFreshness() }, shard: null, tiles: [],
         runs: liveRuns(),
         records: acceptRecordings(),
         progress: acceptProgress(epic),
@@ -1133,6 +1172,16 @@ export async function acceptOp(b) {
         };
     }
     if (op === "run") {
+        // Приёмка на отставшем стенде проверяет не тот код: не пускаем без явного подтверждения (force).
+        const fresh = standFreshness();
+        if (fresh.stale && !b.force)
+            return {
+                code: 409,
+                body: {
+                    error: "стенд отстал от staging: после последнего выката влито " + fresh.merges + " — приёмка проверит не тот код. Сначала выкатите стенд.",
+                    stale: fresh,
+                },
+            };
         const only = b.onlyRed
             ? true
             : b.only && typeof b.only === "object"
@@ -1148,7 +1197,14 @@ export async function acceptOp(b) {
             const chooser = b.all ? accWaves().map((t) => t.key) : keysOf();
             const j = await acceptRunJob(chooser, false, b.item ? String(b.item) : null, only, { record: !!b.record, onlyRed: !!b.onlyRed });
             if (Array.isArray(j))
-                return { code: 200, body: { ok: true, sharded: true, count: j.length, ids: j.filter((x) => x && x.id).map((x) => x.id), message: "Приёмка поставлена шардами по волнам: " + j.length + " прогонов" } };
+                return {
+                    code: 200,
+                    body: {
+                        ok: true, sharded: true, count: j.length,
+                        ids: j.filter((x) => x && x.id).map((x) => x.id),
+                        message: "Приёмка поставлена шардами по волнам: " + j.length + " прогонов",
+                    },
+                };
             return { code: 200, body: { ok: true, id: j.id, message: "Приёмка в очереди" } };
         }
         catch (e) {

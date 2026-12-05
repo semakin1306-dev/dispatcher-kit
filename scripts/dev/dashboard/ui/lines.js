@@ -2,6 +2,7 @@
 // группу присылает сервер (view.mjs), здесь только показ.
 import { FOCUS, IN, OPEN, OPENCHAT, PENDING, S, SEL, SELK, setState } from "./state.js";
 import { stationFx } from "./station-fx.js";
+import { backText, stageGlyph, stageHint, stationMarks } from "./station-rules.js"; // 04.12: возврат вагона назад и снятые вручную станции
 import { $, branchLabel, commitBusy, agentIcon, agentState, dur, esc, gateTasks, hasMain, ICON, modOn, runWhen, smart, SPIN, testTasks, toast } from "./core.js";
 import { press } from "./render.js";
 import { manyMsg, runMany } from "./run.js";
@@ -368,11 +369,15 @@ function animateLocos() {
 }
 
 function track(t) {
-    const st = stagesOf(t), far = farOf(t), cur = far + 1;
+    const st0 = stagesOf(t), far = farOf(t), cur = far + 1;
+    // 04.12: вагон мог вернуться назад (правки после проверок) — станции после него помечаем «пройдено раньше»,
+    // снятые вручную — «снято вручную», иначе зелёная галочка на «Тестах» при вагоне на «Коде» читается как поломка
+    const marks = stationMarks(st0, cur), st = marks;
+    const back = backText(st0, cur), curLabel = (st[cur] || {}).label || "";
     const running = S.jobs.some((j) => j.tree === t.key && j.status === "running"), queued = !running && S.jobs.some((j) => j.tree === t.key && ["queued", "waiting"].includes(j.status));
     return `<div class="track" data-k="${esc(t.key)}" style="--c:${t.color}">${st.map((x, k) => {
-        const cls = [x.done ? "done" : "", x.q ? "q" : "", k === cur ? "cur" : "", !x.done && k < far ? "skip" : "", running && k === cur ? "run" : "", queued && k === cur ? "qd" : "", k === cur && far >= 0 ? "reach" : ""].join(" ");
-        const tip = `${x.label}: ${x.hint}\nКлик: ${x.source === "manual" ? "вернуть автоматическую отметку" : x.done ? "снять отметку вручную" : "отметить пройденной вручную"}`;
+        const cls = [x.done ? "done" : "", x.q ? "q" : "", k === cur ? "cur" : "", !x.done && k < far ? "skip" : "", x.behind ? "behind" : "", x.cancelled ? "cancel" : "", x.optional ? "na" : "", running && k === cur ? "run" : "", queued && k === cur ? "qd" : "", k === cur && far >= 0 ? "reach" : ""].join(" ");
+        const tip = `${x.label}: ${stageHint(x, curLabel)}\nКлик: ${x.source === "manual" ? "вернуть автоматическую отметку" : x.done ? "снять отметку вручную" : "отметить пройденной вручную"}`;
         // На станции стоит вагон волны, как в ленте «В staging»: тот же цветной вагон с колёсами, без паровоза.
         const busy = running || ((S.agents || {})[t.key] || {}).busy;
         const fx = stationFx(x.id), here = k === cur;
@@ -383,12 +388,13 @@ function track(t) {
         // Крайние станции: вагон и кран сдвигаем внутрь, иначе карточка с overflow:hidden обрезает их по краю.
         const edge = k === 0 ? " edge-l" : k === st.length - 1 ? " edge-r" : "";
         // Вагон стоит у станции: колёса крутятся только когда идёт процесс. Рядом кран: он и работает с вагоном.
+        const backMark = here && back ? `<span class="wagback" title="${esc(back)}">↩ назад</span>` : "";
         const wagon = here
-            ? `<span class="wagchip${busy ? " go" : ""}${edge}" style="--w:${t.color}" title="${esc(tag + (busy ? ": в работе" : ": ждёт действия"))}"><b>${esc(tag)}</b></span>` +
+            ? backMark + `<span class="wagchip${busy ? " go" : ""}${edge}" style="--w:${t.color}" title="${esc(tag + (busy ? ": в работе" : ": ждёт действия") + (back ? " · " + back : ""))}"><b>${esc(tag)}</b></span>` +
               `<span class="cranefx${busy ? " go" : ""}${edge}" data-fx="${fx.cls}" title="${esc(busy ? fx.what : "кран ждёт: процесс не идёт")}">${craneSvg()}</span>`
             : "";
         const dotCls = here && busy ? " fx-" + fx.cls : "";
-        return `<button class="st ${cls}" data-act="stage" data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${wagon}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d${dotCls}">${x.done ? "✓" : x.q ? "?" : ""}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !x.done && k < far ? " ?" : ""}</span></button>`;
+        return `<button class="st ${cls}" data-act="stage" data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${wagon}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d${dotCls}">${stageGlyph(x)}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !x.done && k < far && !x.cancelled ? " ?" : ""}</span></button>`;
     }).join("")}</div>`;
 }
 
@@ -431,7 +437,16 @@ function trainQueue(t) {
   </div></div>`;
 }
 
-export const wagonColor = (t, wave) => WAGON_COLORS[Math.max(0, ((t && t.wagonsView) || []).findIndex((x) => x.wave === wave)) % WAGON_COLORS.length];
+/**
+ * Цвет вагона — по его номеру, а не по месту в списке (04.12, владелец: «цвета вагонов отличаются»). Место в списке
+ * менялось при добавлении, снятии и перестановке вагонов, и один и тот же вагон перекрашивался; вдобавок первый вагон
+ * каждого поезда был одного цвета — в полосе staging пять разных вагонов выглядели одинаково.
+ * Номер не меняется никогда: WV-1210 всегда один и тот же цвет, и соседние номера — разные цвета.
+ */
+export const wagonColor = (t, wave) => {
+    const n = Number(String(wave || "").replace(/\D/g, ""));
+    return WAGON_COLORS[(Number.isFinite(n) ? n : 0) % WAGON_COLORS.length];
+};
 
 export function expandTrainWagons(list) {
     const out = [], seen = new Set(), trees = S.trees || [], add = (o) => {

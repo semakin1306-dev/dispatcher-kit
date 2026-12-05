@@ -111,7 +111,11 @@ function toolsHTML(A) {
     // Полоса как на /shard: сегменты «зелёно / красное / идёт / пропущено» и машины с текущим тестом.
     const cur = live(rn) && rn.live ? `<div class="acc-cur">сейчас: ${esc(rn.live.wave || "")}${rn.live.of ? " · " + rn.live.n + " из " + rn.live.of : ""}</div>` : "";
     const bar = A.progress ? accBar(A.progress) : live(rn) ? `<div class="acc-prog">${cur}${progBar(rn)}</div>` : "";
-    return `<div class="acc-tools">${stand}${auto}${bar}</div>`;
+    // Стенд отстал: после последнего выката были вливы — приёмка проверит не тот код (03.12 дала красные «не от кода»).
+    const stale = st && st.stale
+        ? `<div class="acc-tl"><span class="chip bad" title="сначала выкатите стенд: приёмка на нём проверит не тот код">⚠ стенд отстал: после выката влито ${st.merges}</span></div>`
+        : "";
+    return `<div class="acc-tools">${stand}${stale}${auto}${bar}</div>`;
 }
 
 /** Ссылка на запись приёмки по пункту: видео/скриншот, если прогон писал артефакты. */

@@ -80,6 +80,27 @@ test("перепрогон одного пункта: прежние итоги 
     assert.equal(e.items[0].auto.job, "j7");
 });
 
+test("шард «только красные»: сбрасываются отметки только перезапущенных пунктов (дефект 04.12)", () => {
+    const e = S.acc["wv0001-a|s1"];
+    const results = [{ wave: "WV-0001", id: "i2", st: "bad", title: "[i2] форма" }];
+    const only = A.onlyMapForShard({ id: "j9", accShard: true, accOnlyRed: true }, results);
+    assert.deepEqual(only, { "0001": ["i2"] }, "карта — только перезапущенные пункты");
+    A.applyAcceptRun({ id: "j9", accShard: true, accOnlyRed: true }, results, { "0001": "wv0001-a|s1" }, only);
+    assert.equal(e.items[1].auto.st, "bad", "перезапущенный пункт обновился");
+    assert.equal(e.items[1].auto.job, "j9");
+    assert.equal(e.items[0].auto.st, "ok", "пункт, который не перезапускали, остался зелёным");
+    assert.equal(e.items[0].auto.job, "j7");
+});
+
+test("полный шард волны по-прежнему сбрасывает прошлые авто-отметки", () => {
+    const e = S.acc["wv0001-a|s1"];
+    const results = [{ wave: "WV-0001", id: "i1", st: "ok", title: "[i1] список" }];
+    assert.equal(A.onlyMapForShard({ id: "j10", accShard: true }, results), null, "у полного прогона карты нет");
+    A.applyAcceptRun({ id: "j10", accShard: true }, results, { "0001": "wv0001-a|s1" }, null);
+    assert.equal(e.items[0].auto.st, "ok");
+    assert.equal(e.items[1].auto, undefined, "неперезапущенный пункт полного прогона теряет старую отметку");
+});
+
 test("окружение команды: адрес стенда, волны, метки пунктов; спеки — только когда задан accept.specGlob", () => {
     const ws = [{ key: "wv0001-a", wave: "WV-0001" }, { key: "tr-x#WV-0002", wave: "WV-0002" }];
     const env = A.acceptEnv(ws, { items: "\\[i2\\]", standUrl: "https://stand.example.com", specs: () => ["e2e/x.spec.ts"] });

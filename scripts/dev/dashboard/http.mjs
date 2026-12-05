@@ -60,6 +60,9 @@ import { epicJournalOp, epicProgressOp } from "./epic-progress.mjs";
 import { retroGet, retroStart } from "./retro.mjs";
 import { dispatcherState, dispatcherSend, dispatcherRunNow } from "./dispatcher-agent.mjs";
 import { activateEpic, closeEpicOp, drainState, enqueueProvision, epicsPublic, setDrain, setEpicStatus, slotMissing, syncReport, syncSlot, taskSpecMatches } from "./epics.mjs";
+import { pauseRefusalFor, setEpicPaused } from "./epic-pause.mjs";
+import { freezeEpic } from "./epic-freeze.mjs";
+import { freezeSummary } from "./epic-pause-rules.mjs";
 import { DIST_TASKS, codeFp, fpLast, jobFresh } from "./fingerprint.mjs";
 import { exists, git, pairs, pipelineState, treeState, withGitPriority } from "./git.mjs";
 import { releaseNotes } from "./release-notes.mjs";
@@ -104,7 +107,7 @@ import { catalog as agentSettingsCatalog, save as saveAgentSettings, setEpicAgen
 import { annotGet, annotPost, ownerAnswer } from "./annot.mjs";
 import { backlogHttp, retroTriageBrief } from "./backlog.mjs";
 import { enqueue, enqueueChecked, killTree, procs, publicJob, pumpAll, queues, save } from "./runner.mjs";
-import { dropSnap, kick, markMergedNow, rebuild, rebuildOne, rebuildingNow, snapNow, touchSnap } from "./snapshot.mjs";
+import { dropSnap, kick, markMergedNow, rebuild, rebuildOne, rebuildingNow, snapNow, touchSnap, rebuildState } from "./snapshot.mjs";
 import { bumpVer, sseClients, sseOpen, stateVerNow } from "./events.mjs";
 import { digestBrief, digestStats } from "./digest-ledger.mjs";
 import { sliceLog } from "./digest.mjs";
@@ -297,6 +300,63 @@ function uiVer() {
 }
 
 /** Обработчик /api/*: порядок проверок — в шапке модуля. Host уже проверен в boot.mjs. */
+/**
+ * Что нельзя делать у эпика на паузе: ключ слота из тела запроса и вид операции.
+ * "" — можно. Возвращает готовый текст отказа (один и тот же в журнале, в ответе и на странице).
+ * Не блокируются: /api/epic (сама пауза), /api/cancel, /api/slot-stop, /api/inbox (снять карточку), /api/restart,
+ * /api/drain, /api/settings и всё чтение.
+ */
+export function pauseBlocked(pathname, b, req, url) {
+    const key = String(b.tree || b.key || b.slot || b.from || "");
+    const P = pathname;
+    if (P === "/api/epic" || P === "/api/cancel" || P === "/api/slot-stop" || P === "/api/restart" || P === "/api/drain")
+        return "";
+    // карточки: снять можно всегда (это не работа), отправить по карточке — работа эпика
+    if (P === "/api/inbox")
+        return b.op === "send" ? pauseRefusalFor(key, "передача по карточке") : "";
+    if (P.startsWith("/api/agent/")) {
+        const op = P.split("/")[3];
+        if (["stop", "interrupt", "autowarm", "model"].includes(op))
+            return "";
+        return pauseRefusalFor(key, op === "send" ? "ход агента" : op === "start" ? "агент" : "операция с агентом");
+    }
+    if (P === "/api/run")
+        return pauseRefusalFor(key, "прогон");
+    if (P === "/api/accept") {
+        // решение владельца по пункту (вердикт, заметка) — не работа: записать его можно и на паузе.
+        // Всё остальное (заказ спек, перепрогон, отправка отчёта агенту) — работа эпика.
+        const op = String(b.op || "");
+        if (["item", "verdict", "comment", "reset"].includes(op))
+            return "";
+        return pauseRefusalFor(key, "приёмка и спеки");
+    }
+    if (P === "/api/force")
+        return pauseRefusalFor(key, "принудительный запуск прогона");
+    if (P === "/api/retro")
+        // ретроспектива эпика — работа его агента: на паузе не запускается (посмотреть прошлый ответ можно, он в файле)
+        return b.epic ? pauseRefusalFor("orchestrator@" + String(b.epic), "ретроспектива") : "";
+    if (P === "/api/commit")
+        return pauseRefusalFor(key, "коммит");
+    if (P === "/api/agent-commit")
+        return pauseRefusalFor(key, "коммит силами агента");
+    if (P === "/api/agent-report")
+        return pauseRefusalFor(key, "отчёт агенту");
+    if (P === "/api/annot" || P === "/api/ownerq-answer" || P === "/api/relay")
+        return pauseRefusalFor(key, "ход агента");
+    if (P === "/api/slot-reset" || P === "/api/slot-sync" || P === "/api/provision")
+        return pauseRefusalFor(key, P === "/api/provision" ? "подготовка слота" : "git-операция слота");
+    if (P === "/api/train-wagon")
+        return pauseRefusalFor(key, "выдача вагона");
+    if (P === "/api/autochain")
+        return b.on === false ? "" : pauseRefusalFor(key, "автопоезд");
+    if (P === "/api/train" && (b.op === "start" || b.op === "merge")) {
+        // поезд ведёт эпик, который смотрит страница (viewOf отдаёт id) — пауза его эпика останавливает и старт, и влив
+        const id = viewOf(req, url) || "";
+        return id ? pauseRefusalFor("orchestrator@" + id, b.op === "merge" ? "влив поездом" : "поезд") : "";
+    }
+    return "";
+}
+
 export async function api(req, res, url) {
     {
         const g = routeGate(url.pathname);
@@ -467,7 +527,10 @@ export async function api(req, res, url) {
         // Снимка ещё нет (первые секунды после запуска): сборку запускаем, но не ждём — страница покажет «запуск».
         if (!snapNow()) {
             rebuild();
-            return send(res, 200, { booting: true, now: Date.now() });
+            // 04.12: честный ответ вместо «booting: true» без подробностей — страница скажет, сколько идёт сборка
+            // и не пора ли перезагрузиться (boot-rules.mjs)
+            const b = rebuildState();
+            return send(res, 200, { booting: true, now: Date.now(), boot: { ms: b.ms, since: b.since, phase: b.phase, running: b.running } });
         }
         // Версия состояния не изменилась — короткий ответ: страница опрашивает часто, полное состояние тяжёлое.
         if (url.searchParams.get("ver") && Number(url.searchParams.get("ver")) === (stateVerNow() || 0))
@@ -723,6 +786,13 @@ export async function api(req, res, url) {
                     return send(res, 409, { error: amb });
                 b[f] = VK;
             }
+    // 04.12: пауза эпика — полный запрет операций. Отказ стоит до маршрутов и отвечает 409 с причиной: страница
+    // показывает её тостом, а не молча ничего не делает. Снятие работы (стоп, отмена, пауза) не блокируется никогда.
+    {
+        const why = pauseBlocked(url.pathname, b, req, url);
+        if (why)
+            return send(res, 409, { error: why, paused: true });
+    }
     // Сухой режим (пробный экземпляр на копии данных): имитация влива для проверок страницы, а из настоящих мутаций —
     // только те, что не трогают git, агентов и прогоны.
     if (DRY && url.pathname === "/api/dry/merge-sim") {
@@ -1618,6 +1688,17 @@ export async function api(req, res, url) {
     }
     if (url.pathname === "/api/epic") {
         const op = String(b.op || ""), id = String(b.id || "");
+        // 04.12: пауза и плей вкладки эпика. Пауза сразу останавливает то, что уже идёт (агенты, прогоны, карточки),
+        // а не только запрещает новое: иначе «нажал паузу» означало бы «дождись, пока доработает».
+        if (op === "pause" || op === "resume") {
+            const r = setEpicPaused(id, op === "pause", { by: String(b.by || "вкладка эпика") });
+            if (r.code === 200 && op === "pause") {
+                const f = await freezeEpic(id, { why: "эпик на паузе" });
+                r.body.frozen = f;
+                r.body.message = r.body.message + " · " + freezeSummary(f);
+            }
+            return send(res, r.code, r.body);
+        }
         const r =
             op === "activate"
                 ? activateEpic(id)
@@ -1625,7 +1706,7 @@ export async function api(req, res, url) {
                   ? setEpicStatus(id, "closed")
                   : op === "restore"
                     ? setEpicStatus(id, "open")
-                    : { code: 400, body: { error: "op: activate, archive или restore" } };
+                    : { code: 400, body: { error: "op: activate, pause, resume, archive или restore" } };
         return send(res, r.code, r.body);
     }
     if (url.pathname === "/api/rebuild") {

@@ -64,6 +64,25 @@ export function parseChecklist(text) {
     return { items, errors };
 }
 
+const itemNorm = (x) => String(x || "").toLowerCase().replace(/\s+/g, " ").trim();
+
+/**
+ * Новый чек-лист той же волны не должен стирать ручные отметки владельца: пункт с тем же id и тем же текстом
+ * («что сделать» и «что должно получиться») сохраняет ✓/✗/пропуск и комментарий. Авто-отметки не переносим —
+ * их поставит прогон на новом коде. Раньше повторный чек-лист сбрасывал «руками» в «не прогнано» (петля приёмки).
+ */
+export function carryManualMarks(prev = [], next = []) {
+    const by = new Map((prev || []).filter((x) => x && x.id).map((x) => [x.id, x]));
+    return (next || []).map((x) => {
+        const p = by.get(x.id);
+        if (!p || p.how !== "manual" || !["ok", "bad", "skip", "flaky"].includes(p.state))
+            return x;
+        if (itemNorm(p.todo) !== itemNorm(x.todo) || itemNorm(p.expect) !== itemNorm(x.expect))
+            return x;
+        return { ...x, state: p.state, ...(p.comment ? { comment: p.comment } : {}) };
+    });
+}
+
 /** Шапка просьбы о чек-листе вагона поезда: агент поезда мог уйти к следующему вагону — назвать вагон и его влив. */
 export function wagonAskHead(w) {
     if (!w || !w.wave)
@@ -663,10 +682,26 @@ export function standExecArgs(cmd, exec) {
 }
 
 
-/** Потолок «спросить чек-лист»: три прогона на одном отпечатке кода — четвёртый не ставим (BL-0056). */
+/**
+ * Потолок «спросить чек-лист»: три прогона на одном отпечатке кода — четвёртый не ставим (BL-0056).
+ * У вагона поезда задача идёт под ключом вагона (`accFor`), поэтому считать только по `tree` нельзя: 03.12 один
+ * чек-лист спросили шесть раз за четыре минуты — потолок не видел задачи вагона.
+ */
 export function askCapReached(jobs, { tree, fp, limit = 3 } = {}) {
-    const n = (jobs || []).filter((j) => j.task === "accept-ask" && j.tree === tree && (!fp || j.fpStart === fp) && ["ok", "fail"].includes(j.status)).length;
+    const n = (jobs || []).filter((j) => j.task === "accept-ask" && (j.tree === tree || j.accFor === tree) && (!fp || j.fpStart === fp) && ["ok", "fail"].includes(j.status)).length;
     return { reached: n >= limit, n, limit };
+}
+
+/**
+ * Стенд отстал от staging: после последнего успешного выката стенда был влив. Приёмка на таком стенде проверит
+ * не тот код (03.12 автоприёмка пошла до перевыката и дала красные «не от кода»). → { stale, merges, at }.
+ */
+export function standStale(lastStandAt, mergeEnds = []) {
+    const at = Number(lastStandAt) || 0;
+    // Выката в истории нет — судить не о чем (стенд могли выкатить снаружи): не блокируем. Блокируем только
+    // доказанный случай «был выкат, после него влили» — именно он дал красную автоприёмку не от кода.
+    const after = (mergeEnds || []).filter((t) => (Number(t) || 0) > at);
+    return { stale: !!at && after.length > 0, merges: at ? after.length : 0, at };
 }
 
 /** Автоприёмка: три красных подряд — стоп и причина слоту (BL-0096). */

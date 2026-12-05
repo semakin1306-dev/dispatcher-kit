@@ -103,6 +103,24 @@ describe("orchNudgeDue — толчок простоя только с новы�
     test("идут прогоны — толчок откладывается", () => assert.match(L.orchNudgeDue({ ...base, liveJobs: 2 }).why, /идут прогоны/));
 });
 
+describe("stallDigestDue — владельцу одно сообщение «эпик стоит»", () => {
+    const now = 10000 * MIN, base = { now, lastWork: now - 30 * MIN, slotsWithSession: 3 };
+    test("никто не работает 20+ мин — сказали владельцу", () => assert.equal(L.stallDigestDue(base).due, true));
+    test("идут прогоны, агент занят или очередь передач не пуста — не говорим", () => {
+        assert.match(L.stallDigestDue({ ...base, liveJobs: 1 }).why, /идут прогоны/);
+        assert.match(L.stallDigestDue({ ...base, busy: true }).why, /работает/);
+        assert.match(L.stallDigestDue({ ...base, queued: true }).why, /очереди/);
+    });
+    test("о том же простое уже сказали — молчим; новый простой — новое сообщение", () => {
+        assert.equal(L.stallDigestDue({ ...base, lastDigest: now - 10 * MIN }).due, false, "lastDigest >= lastWork");
+        assert.equal(L.stallDigestDue({ ...base, lastWork: now - 2 * 60 * MIN, lastDigest: now - 3 * 60 * MIN }).due, true, "работа была после прошлого сообщения");
+    });
+    test("короткий простой и эпик без сессий — не повод", () => {
+        assert.equal(L.stallDigestDue({ ...base, lastWork: now - 5 * MIN }).due, false);
+        assert.equal(L.stallDigestDue({ ...base, slotsWithSession: 0 }).due, false);
+    });
+});
+
 describe("журнал эпика: что будило оркестратора и что снимает правило", () => {
     const evs = fs.readFileSync(new URL("./fixtures/events-demo-epic-evening.jsonl", import.meta.url), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const r = L.orchTurnsReplay(evs);

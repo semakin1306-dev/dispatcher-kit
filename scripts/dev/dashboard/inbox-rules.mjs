@@ -44,6 +44,53 @@ export function subscribeQuestion(card, tree) {
     return card;
 }
 
+/** Доля общих слов: «Влить WV-1223?» и «Влить WV-1223 после фикса?» — тот же вопрос, а «Влить WV-1224?» — нет. */
+const words = (text) => new Set(normQuestion(text).split(" ").filter((w) => w.length > 2));
+export function sameQuestion(a, b) {
+    if (normQuestion(a) === normQuestion(b)) return true;
+    const ka = questionKeys(a), kb = questionKeys(b);
+    // Общая волна/файл без общих слов — разные вопросы про одну сущность: этого мало для ответа по памяти.
+    const wa = words(a), wb = words(b);
+    if (!wa.size || !wb.size) return false;
+    let same = 0;
+    for (const w of wa) if (wb.has(w)) same++;
+    const share = same / Math.min(wa.size, wb.size);
+    if (ka.some((k) => kb.includes(k))) return share >= 0.6;
+    return share >= 0.8;
+}
+
+/**
+ * Ответ владельца на этот же вопрос, данный не раньше maxAge: {q, a, at} или null. Память переживает сессии
+ * оркестратора и перезапуски — иначе один и тот же вопрос задавали заново (28 вопросов на 9 ответов, 29.11–04.12).
+ */
+export function recallAnswer(answers, text, { now = Date.now(), maxAgeMs = 14 * 86400e3 } = {}) {
+    let best = null;
+    for (const a of answers || []) {
+        if (!a || !a.q || !a.a || now - (Number(a.at) || 0) > maxAgeMs) continue;
+        if (sameQuestion(a.q, text)) {
+            if (!best || (a.at || 0) > (best.at || 0)) best = a;
+        }
+    }
+    return best;
+}
+
+/** Текст агенту, когда на его вопрос уже есть ответ владельца: действуй по нему, новый вопрос — только про другое. */
+export function ownerReuseText(prev, ago = "") {
+    return (
+        "[Диспетчерская] На этот вопрос владелец уже отвечал" + (ago ? " " + ago : "") + ": «" +
+        String((prev && prev.a) || "").replace(/\s+/g, " ").slice(0, 600) +
+        "». Действуй по этому ответу. Новый вопрос задавай, только если он про другое."
+    );
+}
+
+/** Строки памяти ответов для вводной новой сессии оркестратора: вопрос → ответ, свежие последними. */
+export function answersBrief(answers, { now = Date.now(), n = 6, maxAgeMs = 14 * 86400e3 } = {}) {
+    return (answers || [])
+        .filter((a) => a && a.q && a.a && now - (Number(a.at) || 0) <= maxAgeMs)
+        .slice(-n)
+        .map((a) => "— " + String(a.q).replace(/\s+/g, " ").slice(0, 140) + " → " + String(a.a).replace(/\s+/g, " ").slice(0, 180));
+}
+
 /** Возраст ожидания ответа: «14 ч», «2 сут», «35 мин» (BL-0079). */
 export function waitAge(at, now = Date.now()) {
     const ms = Math.max(0, now - Number(at || 0));

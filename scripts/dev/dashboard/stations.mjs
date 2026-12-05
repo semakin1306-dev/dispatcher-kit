@@ -35,7 +35,8 @@ import { syncAskOf, syncMarkOf } from "./epics.mjs";
 import { branchOfMerge, wavesOfMerge } from "./train-rules.mjs";
 import { ACC_SPEC_RE, DOC_RE, SPEC_RE, specOnlyOf, buildInput, DIST_TASKS, buildStampOf, codeFp, jobFresh, productFiles, setBuildStamp } from "./fingerprint.mjs";
 import { firstCommitAt, git, stagingTreeSha, untrackedShim, withGitPriority } from "./git.mjs";
-import { addCard, ibId, inboxCards, keepCards, addOwnerQuestion} from "./inbox.mjs";
+import { addCard, ibId, inboxCards, keepCards, addOwnerQuestion, ownerAnswers } from "./inbox.mjs";
+import { ownerReuseText, recallAnswer } from "./inbox-rules.mjs";
 import { late } from "./late.mjs";
 import { verdictJob } from "./loops.mjs";
 import { depsOf } from "./pipeline.mjs";
@@ -274,6 +275,20 @@ export function afterSlotTurn(key, text) {
         return;
     // Новый ответ заменяет прежнюю карточку вопросов этого дерева: старые вопросы либо повторены, либо уже не нужны.
     keepCards((x) => !(x.kind === "ownerq" && x.tree === key));
+    // Тот же вопрос владельцу уже отвечали (память переживает сессии и перезапуски): отдаём агенту прежнее слово и
+    // карточку не заводим. Иначе один вопрос спрашивали снова после ротации контекста (28 вопросов на 9 ответов).
+    if (q && !DRY) {
+        const prev = recallAnswer(ownerAnswers(), q);
+        if (prev) {
+            const ago = new Date(Number(prev.at) || Date.now()).toLocaleDateString("ru-RU");
+            logEvent("owner.reuse", { tree: key, q: brief(q), at: Number(prev.at) || 0 });
+            setTimeout(() => ensureAgent(key).then((a) => {
+                if (!a.busy)
+                    deliver(a, ownerReuseText(prev, ago), "owner-memory", { owner: true });
+            }).catch((e) => console.error("память ответа владельца:", e.message)), 1200);
+            return;
+        }
+    }
     // Режим «без владельца»: на вопросы с рекомендуемым вариантом отвечает автоответ; вопросы без рекомендации и вопросы
     // только для человека остаются карточкой.
     if (q && !DRY && (settings.autoOwnerUntil || 0) > Date.now()) {
@@ -546,7 +561,7 @@ export async function withStages(t, merges) {
         if (badWords.length) t.badWords = badWords;
         const mig = migrationRollback(patch);
         auto.migrations = mig.touched ? (mig.ok ? "миграции обратимы: найден down/rollback" : "") : "миграций и SQL нет";
-        const ui = has(/\.(astro|tsx|jsx|vue|svelte)$/) || has(/(^|\/)src\/pages\//);
+        const ui = screensTouched(t.touched);
         auto.a11y = ui ? "" : "экранов не касались — доступность не проверяется";
         auto.perf = ui || has(/(^|\/)(vite|astro|webpack|rollup)\.config\.|(^|\/)package\.json$/) ? "" : "бандл и страницы не трогались";
         auto.rollback = "решается перед выкатом в прод";
@@ -894,22 +909,46 @@ export function dropEmptyChecks(t, auto, mk) {
             delete auto[k];
 }
 
+/**
+ * Правка трогает экраны? По предмету, а не по расширению: любая нетстовая правка во фронтенд-приложениях
+ * (разметка, стили, композаблы) включает «Доступность» и «Перф». Раньше смотрели только .vue/.tsx/… — правка
+ * .css или композабла оставляла станции «нечего проверять» (дыра 04.12).
+ */
+export function screensTouched(touched = []) {
+    const screens = (f) =>
+        /^apps\/(storefront|landing|support|admin)\//.test(f) &&
+        !/(^|\/)(__tests__|tests?|docs?)\//.test(f) &&
+        !/\.md$/i.test(f);
+    return touched.some(screens) || touched.some((f) => /\.(astro|tsx|jsx|vue|svelte|css|scss|sass|less)$/i.test(f));
+}
+
 /** Станции модулей: без включённого модуля их у ветки нет (ревью, стенд, приёмка, прод, сайт). */
 export const STATION_MODULE = { review: "review", stand: "release", prod: "release", site: "release", accept: "accept" };
 export const stationOn = (id) => !STATION_MODULE[id] || enabled(STATION_MODULE[id]);
 
 /** Станции дерева по порядку STATIONS: ручная отметка сильнее авто; открытый вопрос владельцу — «?» на станции «План». */
+/**
+ * Галочка мягкой станции без проверки: это не «проверено», а «проверять нечего» — авто-причина говорит об этом
+ * прямо. Тексты — ровно те, что кладут `auto.secrets/copy/a11y/perf/migrations/rollback` выше.
+ */
+export const NOTHING_TO_CHECK = new RegExp(
+    "^(секретов в правке нет|читательских текстов не касались|экранов не касались[^·]*|" +
+        "бандл и страницы не трогались|миграций и SQL нет|решается перед выкатом в прод)$",
+);
+
 export function stagesOf(t, auto, mk) {
     return STATIONS.filter((s) => stationOn(s.id)).map((s) => {
         const man = mk[s.id], a = auto[s.id] || "";
         // Мягкая станция (секреты, тексты, доступность, перф, миграции, откат) не блокирует, пока не доказано,
         // что правка её касается: авто-факт появляется только тогда (см. withStages) — иначе вагон просто идёт дальше.
         const done = man === true || (man !== false && (!!a || (!!s.soft && !(s.id in auto))));
+        const optional = !!s.soft && done && man !== true && !!a && NOTHING_TO_CHECK.test(a);
         const q = s.id === "plan" && !!t.ownerQ;
         return {
             id: s.id,
             label: s.label,
             done,
+            optional,
             q,
             source: man === true || man === false ? "manual" : a ? "auto" : "none",
             hint: q

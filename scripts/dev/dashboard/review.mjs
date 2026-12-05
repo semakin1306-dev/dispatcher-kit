@@ -13,6 +13,7 @@ import { PROJECT } from "../slots.mjs";
 import { moduleStates } from "../modules-catalog.mjs";
 import { enabled } from "./modules.mjs";
 import { ANSI, DATA, FINAL, logEvent, readLog, settings, short } from "./config.mjs";
+import { reviewRouteError } from "./loops.mjs";
 import { reportBlockOf } from "./protocol.mjs";
 import { isOrch, treeByKey } from "./trees.mjs";
 import { codeFp } from "./fingerprint.mjs";
@@ -182,6 +183,11 @@ export async function startReviewNow(key, force) {
     const dup = jobList().find((j) => j.tree === key && j.task === "review" && ["queued", "waiting", "running"].includes(j.status));
     if (dup)
         return dup;
+    // Предпроверка без запуска модели: если ревью только что умерло из-за маршрута (нет ключа/профиля), новое
+    // повторит ту же ошибку. Ждём починки маршрута, а не плодим провалы каждые полчаса.
+    const broke = [...jobList()].reverse().find((j) => j.tree === key && j.task === "review" && reviewRouteError(j));
+    if (broke && Date.now() - (broke.endedAt || 0) < 15 * 60e3)
+        throw new Error("маршрут ревьюера сломан: " + short(String(broke.summary || ""), 160) + " — поправьте маршрут модели, ревью пойдёт само");
     {
         const ag = agents.get(key);
         if (ag && !ag.dead && ag.busy && !ag.pinging)

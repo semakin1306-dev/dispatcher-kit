@@ -34,6 +34,17 @@ export function untriedSteps(t, need, ran, { presets = 0, commitTried = false } 
     });
 }
 
+/**
+ * Станции, о тупике которых уже сказали: шаг на этом коде пробовали, прогона в полёте нет. По ним автопоезд
+ * больше не пишет пинок каждые 3 минуты (178 из 244 пинков не дали ни одного шага — журнал шумел, работа стояла).
+ */
+export const stuckMark = (key, fp, step) => key + "|stuck|" + fp + "|" + step;
+export function stuckSteps(need, { key = "", fp = "", stuck } = {}) {
+    return (need || [])
+        .map((s) => (typeof s === "string" ? s : s && s.id))
+        .filter((id) => id && stuck && stuck.has(stuckMark(key, fp, id)));
+}
+
 export const mergedBranches = (job) => ((job && job.steps) || [])
     .filter((s) => s && s.cmd === "git" && Array.isArray(s.args) && s.args[0] === "merge" && s.args[1] === "--no-ff")
     .map((s) => s.branch || s.args[2]).filter((b) => b && !/^[0-9a-f]{40}$/.test(b) && !["staging", "main", "origin/staging"].includes(b));

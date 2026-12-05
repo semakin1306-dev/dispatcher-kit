@@ -22,7 +22,7 @@
 // (agentHold); тяжёлые служебные прогоны (поезд) идут по одному (conflicted); при подготовке к перезапуску (drainState)
 // новые прогоны не стартуют, кроме дорожек ops и commit.
 import { MAIN, PROJECT, fwd } from "../slots.mjs";
-import { canonInput, runGate } from "./loops.mjs";
+import { canonInput, reviewRouteError, runGate } from "./loops.mjs";
 import { killTree as killTreeW, lowerPriority, spawn } from "./spawner.mjs";
 import { classifyInfra, infraAdvice, preflight } from "./preflight.mjs";
 import fs from "node:fs";
@@ -41,6 +41,7 @@ import { SPLIT_LANE, coordinatorStep, envPrefix, planSplit, procsEnv, recordTime
 import { ANSI, DATA, DRY, FINAL, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
 import { infraFailure, infraRequeueDue } from "./host-health.mjs";
 import { NEED_PKGS, drainState, orchFollow } from "./epics.mjs";
+import { epicPaused } from "./epic-pause.mjs";
 import { TREES, epicOfKey, isOrch, treeByKey } from "./trees.mjs";
 import { DIST_TASKS, TASK_AREA, buildStampOf, codeFp, setBuildStamp } from "./fingerprint.mjs";
 import { exists, git, withGitPriority } from "./git.mjs";
@@ -502,6 +503,13 @@ export function agentHold(j) {
  * Заодно пишет причину ожидания в карточку.
  */
 export const holdOk = (j) => {
+    // 04.12: эпик на паузе — ни один его прогон не начинается (тесты, сборки, гарды, вливы, коммиты, спеки).
+    // Прогон остаётся в очереди с причиной; сторож паузы (epic-freeze.mjs) снимает его совсем.
+    const pe = jobEpic(j);
+    if (pe && epicPaused(pe)) {
+        j.waitReason = "эпик на паузе";
+        return false;
+    }
     if (j.gate === "pending") {
         j.waitReason = "проверяю условия перед запуском…";
         return false;
@@ -643,6 +651,16 @@ export function pump(lane) {
  * к определённому коду: страница и автопоезд отличают «зелёный на нынешнем коде» от «зелёный на прежнем».
  */
 export async function runJob(job) {
+    // 04.12: прогон мог быть взят из очереди за мгновение до паузы — на паузе он не выполняется, а снимается.
+    const pauseEpic = jobEpic(job);
+    if (pauseEpic && epicPaused(pauseEpic)) {
+        job.status = "cancelled";
+        job.endedAt = Date.now();
+        job.summary = "снят: эпик на паузе";
+        logEvent("job.cancel", { id: job.id, tree: job.tree, task: job.task, status: "cancelled", why: "эпик на паузе" });
+        save();
+        return;
+    }
     if (job.cancelled) {
         job.status = "cancelled";
         job.endedAt = Date.now();
@@ -990,6 +1008,8 @@ export async function runJob(job) {
         if (job.task === "review") {
             parseReview(job);
             // Умер за первые секунды — не вердикт и не повод звать владельца: повторяем сами (не чаще раза в 30 мин).
+            if (reviewRouteError(job))
+                logEvent("review.route", { tree: job.tree, id: job.id, why: String(job.summary || "").replace(/\s+/g, " ").slice(0, 200) });
             if (reviewFastDeath(job) && reviewFastRetryDue(job.tree)) {
                 logEvent("review.retry", { tree: job.tree, id: job.id, sec: Math.round(((job.endedAt || 0) - (job.startedAt || 0)) / 1000) });
                 setTimeout(() => startReview(job.tree, true).catch((e) => console.error("повтор ревью:", e.message)), 2000);
@@ -1129,6 +1149,13 @@ function trainScopeOf(key) {
  */
 export function enqueue(args) {
     const { treeKey, taskId, input, extra = {} } = args;
+    // 04.12: пауза эпика — прогон не ставится вовсе (ни кнопкой, ни автопоездом, ни станцией). Отказ, а не «поставим
+    // и снимем»: иначе очередь шумит, а после снятия паузы могла бы поехать работа, начатая до неё.
+    {
+        const pe = epicOfKey(treeKey);
+        if (pe && epicPaused(pe))
+            throw new Error("эпик на паузе: прогон «" + taskId + "» не ставится (" + treeKey + ")");
+    }
     if (extra.pipeline || taskId === "commit")
         return enqueueRun(args);
     // у части деления своя бронь (родитель и номер части): у встроенного шарда ввод частей одинаковый
@@ -1261,9 +1288,18 @@ export async function enqueueChecked(args, check) {
     return job;
 }
 
-/** Снять прогон (как кнопка ✕): из очереди — сразу, ждущий и идущий — отметкой; удалённый — ещё и на машине. */
-export async function cancelJobNow(j) {
-    if (j.status === "queued") {
+/**
+ * Снять прогон (как кнопка ✕): из очереди — сразу, ждущий и идущий — отметкой; удалённый — ещё и на машине.
+ * why — причина для записи прогона и журнала (пауза эпика, остановка слота): человек должен видеть, почему сняли.
+ * → true, если прогон действительно снят; false — он уже закончился.
+ */
+export async function cancelJobNow(j, why = "") {
+    if (!j || FINAL.includes(j.status))
+        return false;
+    if (why)
+        j.summary = "снят: " + why;
+    logEvent("job.cancel", { id: j.id, tree: j.tree, task: j.task, status: j.status, why: String(why || "").slice(0, 160) });
+    if (j.status === "queued" || j.status === "waiting") {
         for (const q of Object.values(queues)) {
             const i = q.indexOf(j);
             if (i >= 0)
@@ -1271,15 +1307,23 @@ export async function cancelJobNow(j) {
         }
         j.status = "cancelled";
         j.endedAt = Date.now();
+        j.cancelled = true;
         save();
-        return;
+        return true;
     }
     j.cancelled = true;
     if (j.status === "running") {
+        save();
         if (j.runOn && j.runOn !== "local")
             await shardApi().slotCancel(j.id, j.runOn).catch(() => { });
-        killTree(procs.get(j.id));
+        try {
+            killTree(procs.get(j.id));
+        }
+        catch {
+            /* уже закончился */
+        }
     }
+    return true;
 }
 
 // Перезапуск сервера не должен терять работу: прогоны проверок, оборванные остановкой или сбоем связи с удалённой
@@ -1306,6 +1350,10 @@ export async function requeueInterrupted() {
         if (j.splitOf)
             continue;
         const task = TASKS[j.task], isStg = j.tree === "orchestrator-staging", tree = isStg ? null : treeByKey(j.tree);
+        // 04.12: эпик на паузе — прерванный прогон не возвращается (он не должен ожить после перезапуска сервера)
+        const pe = jobEpic(j);
+        if (pe && epicPaused(pe))
+            continue;
         if (!task || j.pipeline || (isBaselineJob(j) && !STAGING_BASELINE_RUNS) || (Date.now() - (j.queuedAt || 0)) > 6 * 3600e3 || (!isStg && (!tree || !exists(tree.path))))
             continue;
         try {

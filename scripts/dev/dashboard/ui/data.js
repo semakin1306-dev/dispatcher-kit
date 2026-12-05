@@ -1,7 +1,8 @@
 // data.js — данные страницы: поток событий сервера (SSE), чтение состояния только при новой версии, монитор и чек-листы
 // приёмки отдельными запросами. Без потока событий — опрос раз в несколько секунд.
 import { IN, S, setState, VIEW_EPIC } from "./state.js";
-import { $, appTitle, bootHide, bootShow, call, modOn, UI_STALE, uiFresh } from "./core.js";
+import { $, appTitle, bootElapsed, bootHide, bootShow, call, modOn, UI_STALE, uiFresh } from "./core.js";
+import { bootText } from "./boot-rules.js"; // 04.12: честный текст экрана запуска — общий с сервером и тестами
 import { render } from "./render.js";
 import { renderEpics, renderTasks } from "./tasks.js";
 import { RAILM, renderSide } from "./side.js";
@@ -20,7 +21,8 @@ export async function refresh(force) {
     try {
         let r0;
         try {
-            r0 = await call("/api/state?ver=" + (force ? 0 : VER));
+            // состоянию — свой предел: снимок тяжёлый, но зависший запрос не должен держать страницу вечно
+            r0 = await call("/api/state?ver=" + (force ? 0 : VER), undefined, { timeoutMs: 45000 });
         }
         catch (e) {
             if (e && e.data) {
@@ -28,14 +30,17 @@ export async function refresh(force) {
                 $("upd").className = "pill bad";
                 return;
             }
-            $("upd").textContent = "нет связи с сервером";
+            const slow = !!(e && e.timeout);
+            $("upd").textContent = slow ? "сервер не ответил за 45 с — пробую снова" : "нет связи с сервером";
             $("upd").className = "pill bad";
-            bootShow(true);
+            bootShow(bootText({ offline: !slow, ms: bootElapsed(), why: slow ? "Запрос состояния не вернулся за 45 с: сервер занят или завис — страница пробует снова." : "" }));
             return;
         }
         try {
             if (r0.booting) {
-                bootShow();
+                // сервер сказал, сколько уже собирает снимок: показываем это, а не «Поднимаю пульт…» без счёта
+                const b = r0.boot || {};
+                bootShow(bootText({ ms: Math.max(Number(b.ms || 0), bootElapsed()), phase: b.phase || "" }));
                 return;
             }
             if (r0.unchanged) {

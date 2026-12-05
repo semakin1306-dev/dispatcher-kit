@@ -128,6 +128,38 @@ describe("вывод прогона: метки [iN] → пункты", () => {
     });
 });
 
+describe("приёмка: потолок вопросов и свежесть стенда", () => {
+    test("потолок видит задачу вагона (accFor), а не только ключ слота", () => {
+        const jobs = [
+            { task: "accept-ask", tree: "train-1#WV-1", accFor: "train-1", status: "ok", fpStart: "fp" },
+            { task: "accept-ask", tree: "train-1", status: "ok", fpStart: "fp" },
+            { task: "accept-ask", tree: "train-1", status: "fail", fpStart: "fp" },
+        ];
+        assert.deepEqual(R.askCapReached(jobs, { tree: "train-1", fp: "fp" }), { reached: true, n: 3, limit: 3 });
+        assert.equal(R.askCapReached(jobs, { tree: "train-1", fp: "other" }).n, 0);
+    });
+    test("повторный чек-лист сохраняет ручные отметки по неизменённым пунктам, авто — нет", () => {
+        const prev = [
+            { id: "i1", how: "manual", todo: "открыть", expect: "таблица", state: "ok", comment: "норм" },
+            { id: "i2", how: "auto", todo: "нажать", expect: "ошибка", state: "ok" },
+            { id: "i3", how: "manual", todo: "старое", expect: "x", state: "bad" },
+        ];
+        const next = [
+            { id: "i1", how: "manual", todo: "открыть", expect: "таблица", state: "todo" },
+            { id: "i2", how: "auto", todo: "нажать", expect: "ошибка", state: "todo" },
+            { id: "i3", how: "manual", todo: "новое", expect: "x", state: "todo" },
+        ];
+        const got = R.carryManualMarks(prev, next);
+        assert.deepEqual(got.map((x) => x.state), ["ok", "todo", "todo"]);
+        assert.equal(got[0].comment, "норм");
+    });
+    test("стенд отстал после влива; выкат после вливов — свежий", () => {
+        assert.deepEqual(R.standStale(0, [10]), { stale: false, merges: 0, at: 0 }, "выката в истории нет — не судим");
+        assert.deepEqual(R.standStale(10, [5, 9, 10]), { stale: false, merges: 0, at: 10 });
+        assert.deepEqual(R.standStale(10, [5, 11, 12]), { stale: true, merges: 2, at: 10 });
+    });
+});
+
 describe("запись приёмки волны через повторные вливы", () => {
     const items = (st = {}) => R.parseChecklist(CHK).items.map((x) => ({ ...x, state: st[x.id] || "todo" }));
     const pfOf = (m) => (s) => m[s];

@@ -65,6 +65,8 @@ const USAGE = `node ${fwd(path.join(path.dirname(fileURLToPath(import.meta.url))
   move-slot ПN --to E [--from E] [--dry-run] | remove-slot ПN [--epic E] [--dry-run] [--force]
   reset-slot ПN [--epic E] [--to staging|<sha>] [--dry-run]   сброс ветки слота через диспетчерскую
   next-wave | activate <id> [--dry-run] | status <id> | close <id> [--remove-worktrees] [--force]
+  pause <id> | resume <id> [--dry-run]        пауза эпика: агенты, прогоны, вливы, спеки и правки стоят (⏸/▶ на вкладке)
+                                              пишется только реестр — сервер останавливает работу сам в пределах 15 с
 области проекта: ${areaList()}`;
 const argv = process.argv.slice(2), cmd = argv[0], flag = (n) => argv.includes(n), val = (n) => {
     const i = argv.indexOf(n);
@@ -303,7 +305,38 @@ function epicFor(reg) {
 if (cmd === "list") {
     const reg = loadEpics();
     for (const e of reg.epics)
-        console.log(`${e.id === reg.active ? "▶" : " "} ${e.id}  [${e.status}]  ${e.title}  · слотов ${e.slots.length} · оркестратор ${e.orch.branch}`);
+        console.log(`${e.id === reg.active ? "▶" : " "} ${e.id}  [${e.status}${e.pausedAt ? " · пауза" : ""}]  ${e.title}  · слотов ${e.slots.length} · оркестратор ${e.orch.branch}`);
+}
+else if (cmd === "pause" || cmd === "resume") { // 04.12: пауза эпика — полный запрет работы по нему
+    // Пишется только реестр: сервер (сторож паузы, boot.mjs) в пределах 15 с останавливает живых агентов и прогоны
+    // эпика и дальше не пускает ни старт агента, ни прогон, ни влив, ни выдачу вагона. Из страницы то же самое — ⏸/▶.
+    const reg = loadEpics(), id = argv[1], e = reg.epics.find((x) => x.id === id);
+    if (!e)
+        die("нет эпика " + id);
+    noForeign(e);
+    const on = cmd === "pause", cur = !!e.pausedAt;
+    if (on && cur)
+        die("эпик " + id + " уже на паузе с " + e.pausedAt);
+    if (!on && !cur)
+        die("эпик " + id + " не на паузе");
+    if (e.status === "closed")
+        die("эпик " + id + " закрыт — он и так не работает");
+    if (flag("--dry-run")) {
+        console.log("(dry-run) " + (on ? "пауза" : "снятие паузы") + " для " + id + " · сейчас: " + (cur ? "на паузе с " + e.pausedAt : "в работе"));
+        process.exit(0);
+    }
+    if (on) {
+        e.pausedAt = new Date().toISOString();
+        e.pausedBy = "epic.mjs";
+    }
+    else {
+        delete e.pausedAt;
+        delete e.pausedBy;
+    }
+    saveEpics(reg);
+    console.log(on
+        ? "эпик " + id + " на паузе: сервер остановит его агентов и прогоны в пределах 15 с и не пустит новую работу"
+        : "эпик " + id + " снова в работе: агенты и прогоны пойдут по обычным правилам (автопоезд — как настроен)");
 }
 else if (cmd === "activate") {
     const reg = loadEpics(), id = argv[1], e = reg.epics.find((x) => x.id === id && x.status !== "closed");
@@ -323,6 +356,8 @@ else if (cmd === "status") {
     if (!e)
         die("нет эпика " + argv[1]);
     console.log(`${e.id} [${e.status}] ${e.title}`);
+    if (e.pausedAt)
+        console.log(`  ⏸ на паузе с ${e.pausedAt}${e.pausedBy ? " (" + e.pausedBy + ")" : ""}: работа по эпику стоит — снять: epic.mjs resume ${e.id}`);
     if (isForeignEpic(e)) {
         console.log(`  другой репозиторий ${e.repo.main}: запись только для истории — ветки и папки не проверяются (слотов в записи: ${e.slots.length})`);
         process.exit(0);

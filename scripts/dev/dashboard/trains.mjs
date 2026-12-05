@@ -10,6 +10,7 @@ import { syncSlot } from "./epics.mjs";
 import { git, stagingTreeSha } from "./git.mjs";
 import { snapNow } from "./snapshot.mjs";
 import { setTrainPresets, treeByKey } from "./trees.mjs";
+import { pauseRefusalFor } from "./epic-pause.mjs";
 import { slotDoneOf, waveFinalOf } from "./slot-done.mjs";
 import { jobList } from "./jobs.mjs";
 import { late } from "./late.mjs";
@@ -176,6 +177,12 @@ const issuing = new Set();
 export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
     if (!t || !t.train || !wave)
         return { ok: false, why: "не поезд или нет вагона" };
+    // 04.12: эпик на паузе — вагон не выдаётся ни автопоезду, ни кнопке: выдача вагона и есть запуск работы
+    const paused = pauseRefusalFor(t.key, "выдача вагона " + wave);
+    if (paused) {
+        logEvent("train.issue.held", { tree: t.key, wave, by, why: paused });
+        return { ok: false, why: paused };
+    }
     if (issuing.has(t.key))
         return { ok: false, why: "вагон уже выдаётся" };
     issuing.add(t.key);

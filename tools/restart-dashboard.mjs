@@ -235,6 +235,12 @@ async function main() {
       }
       console.log("Тихо: перезапускаю (очередь переживёт перезапуск).")
     } else console.log("--force: идущие прогоны и ответы агентов оборвутся.")
+    // Маркер безопасного перезапуска: служба убивает процесс SIGINT (как Ctrl+C), и новый boot иначе посчитает
+    // это ручным обрывом. Boot читает маркер и снимает его; он же гасит ложную тревогу «перезапуск не через кнопку».
+    try {
+      fs.mkdirSync(DATA, { recursive: true })
+      fs.writeFileSync(path.join(DATA, "restart-safe.json"), JSON.stringify({ at: Date.now(), by: "restart-dashboard", reason: reasonArg || "" }))
+    } catch { /* маркер не обязателен: без него будет тревога, но перезапуск не сорвётся */ }
     if (SERVICE_RESTART) return await serviceRestart()
     if (pid < 0) { console.log("порт " + PORT + " занят, но чей процесс его держит, узнать не удалось — остановите сервер сами."); throw new Quit(1) }
     killPid(pid)

@@ -174,15 +174,33 @@ export const toast = (m, good) => {
     arm();
 };
 
-export async function call(path, body) {
+/**
+ * Запрос к серверу. Таймаут обязателен (04.12): раньше зависший запрос держал stateBusy и страница навсегда оставалась
+ * на экране «Поднимаю пульт…» — перезагрузка помогала, но человек не понимал, что произошло.
+ * timeoutMs — свой предел (состояние тяжёлое, ему больше); 0 — без предела (не использовать).
+ */
+export async function call(path, body, { timeoutMs = 30000 } = {}) {
     net(1);
+    const ac = timeoutMs ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
     try {
         const hd = { "content-type": "application/json", "x-dash-token": TOKEN };
         // эпик страницы — всегда явно: без него ключ «orchestrator» при нескольких эпиках сервер не принимает
         const ep = VIEW_EPIC || (S && S.activeEpic) || "";
         if (ep)
             hd["x-dash-epic"] = ep;
-        const r = await fetch(path, body === undefined ? { headers: ep ? { "x-dash-epic": ep } : {} } : { method: "POST", headers: hd, body: JSON.stringify(body) });
+        let r;
+        try {
+            r = await fetch(path, body === undefined ? { headers: ep ? { "x-dash-epic": ep } : {}, signal: ac ? ac.signal : undefined } : { method: "POST", headers: hd, body: JSON.stringify(body), signal: ac ? ac.signal : undefined });
+        }
+        catch (err) {
+            if (err && (err.name === "AbortError" || /abort/i.test(String(err.message || "")))) {
+                const e = new Error("сервер не ответил за " + Math.round(timeoutMs / 1000) + " с");
+                e.timeout = true;
+                throw e;
+            }
+            throw err;
+        }
         const j = await r.json().catch(() => ({}));
         if (!r.ok) {
             const e = new Error(j.error || r.statusText);
@@ -192,6 +210,8 @@ export async function call(path, body) {
         return j;
     }
     finally {
+        if (timer)
+            clearTimeout(timer);
         net(-1);
     }
 }
@@ -223,23 +243,36 @@ export function applyBusy() {
 }
 
 const BOOT_T0 = Date.now();
+export const bootElapsed = () => Date.now() - BOOT_T0;
+let bootReloaded = false;
 
-export function bootShow(offline) {
+/**
+ * Экран запуска. 04.12: вместо бодрых подписей — правда о том, что происходит: сколько идёт сборка снимка, дольше ли
+ * обычного, и что делать, если не поднимается. Текст считает boot-rules.mjs (общий с тестами), сюда он приходит готовым:
+ * t = { step, sub, tone, reload, reloadAfterMs, ms }.
+ */
+export function bootShow(t) {
     const b = document.getElementById("boot");
-    if (!b)
+    if (!b || !t)
         return;
     b.style.display = "grid";
-    if (offline) {
-        clearInterval(bootTick);
-        bootTick = null;
-        const st = document.getElementById("bootstep");
-        if (st)
-            st.textContent = "Нет связи с сервером";
+    b.dataset.tone = t.tone || "";
+    clearInterval(bootTick);
+    bootTick = null;
+    const st = document.getElementById("bootstep");
+    if (st)
+        st.textContent = t.step || "";
+    const sub = document.getElementById("bootsub");
+    if (sub)
+        sub.textContent = t.sub || "";
+    // перезагрузка: сразу при «не поднимается», иначе один раз по сроку — старый запрос мог остаться висеть
+    const due = t.reload || (t.reloadAfterMs > 0 && Number(t.ms || 0) >= 150000);
+    if (due && !bootReloaded) {
+        bootReloaded = true;
+        setTimeout(() => location.reload(), t.reload ? 1500 : 0);
     }
-    else
+    else if (t.tone === "wait")
         bootSteps();
-    const t = Math.round((Date.now() - BOOT_T0) / 1000);
-    document.getElementById("bootsub").textContent = offline ? "Сервер не отвечает. Запустите диспетчерскую снова: node scripts/dev/dashboard/server.mjs." : "Сервер собирает снимок git по всем папкам: прошло " + t + " с (обычно до минуты после запуска).";
 }
 
 export let UI_VER = null, UI_STALE = false;

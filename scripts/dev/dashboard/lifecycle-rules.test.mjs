@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classifyPrevStop, exitRecord, pcGap, PC_GAP_MS, refineStop, winStopArgs, winStopEvents } from "./lifecycle-rules.mjs";
+import { classifyPrevStop, exitRecord, pcGap, PC_GAP_MS, refineStop, safeRestartStop, winStopArgs, winStopEvents } from "./lifecycle-rules.mjs";
 
 const prev = { pid: 40460, at: 1000000 };
 test("первый запуск: прошлого пульса нет", () => assert.equal(classifyPrevStop({ prev: null, prevExit: null, bootAt: 5e6 }).kind, "first"));
@@ -19,6 +19,15 @@ test("сигнал: закрыто окно консоли (SIGBREAK/SIGHUP) н�
     assert.equal(v.kind, "signal");
     assert.match(v.why, /закрыто окно консоли/);
     assert.match(classifyPrevStop({ prev, prevExit: exitRecord({ pid: 40460, now: 1, signal: "SIGTERM" }), bootAt: 1100000 }).why, /снаружи/);
+});
+
+test("маркер restart-dashboard: SIGINT службы не считается ручным обрывом; старый маркер не действует", () => {
+    const stop = { kind: "signal", why: "прошлый процесс получил SIGINT — Ctrl+C" };
+    const v = safeRestartStop({ at: 1000000, reason: "слив очереди" }, 1001000, stop);
+    assert.equal(v.kind, "restart-script");
+    assert.match(v.why, /restart-dashboard/);
+    assert.equal(safeRestartStop(null, 1001000, stop), stop);
+    assert.equal(safeRestartStop({ at: 1000000 }, 1000000 + 11 * 60e3, stop), stop, "маркер старше 10 минут не действует");
 });
 
 test("перезапуск скриптом: причина из окружения; запись о выходе без сигнала и ошибки — clean", () => {

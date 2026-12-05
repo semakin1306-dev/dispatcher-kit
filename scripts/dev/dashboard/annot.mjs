@@ -11,7 +11,7 @@ import { accEntryOfTree } from "./accept.mjs";
 import { branchChanges } from "./changes.mjs";
 import { epicOfKey, isOrch, orchOfKey, treeByKey } from "./trees.mjs";
 import { exists, git } from "./git.mjs";
-import { inboxCards, keepCards, saveInbox } from "./inbox.mjs";
+import { inboxCards, keepCards, rememberOwnerAnswer, saveInbox } from "./inbox.mjs";
 import { sendToAgent } from "./relay.mjs";
 import { markStage, planFileOf } from "./stations.mjs";
 import { snapNow } from "./snapshot.mjs";
@@ -332,6 +332,8 @@ export async function ownerAnswer(tree, answer, id, { via = "" } = {}) {
             }
         }
     }
+    // Память ответа: новый вопрос того же смысла получит этот ответ сам, без карточки и без повторного вопроса.
+    try { rememberOwnerAnswer(it.text, ans, { by: via || "dashboard" }); } catch { /* память не должна ронять ответ */ }
     logEvent("owner.answer", { key: tree, route, sid: it.sid || null, live: a && a.sessionId ? a.sessionId : null, chars: ans.length, logged: SINK === "log", ...(via ? { via } : {}) });
     keepCards((x) => !((x.tree === tree || (it.asked || []).includes(x.tree)) && x.kind === "ownerq") && !(x.tree === tree && x.kind === "slotstart"));
     saveInbox();

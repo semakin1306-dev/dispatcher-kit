@@ -175,6 +175,16 @@
   .st.qd .d{border-color:var(--warn);box-shadow:0 0 0 4px color-mix(in srgb,var(--warn) 25%,transparent);animation:pulse 1.4s infinite} .st.qd{color:var(--warn)}
   button.sm.qd{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn);border-color:var(--warn)} button.sm.rn{background:color-mix(in srgb,var(--run) 16%,transparent);color:var(--run);border-color:var(--run)}
   .st.done{color:var(--text-2)}
+  /* 04.12: вагон вернулся назад (правки после проверок): станции после него пройдены раньше — галочка тусклая, ↩.
+     Сплошная зелёная галочка на «Тестах» при вагоне на «Коде» читалась как «всё пройдено» и как поломка. */
+  .st.behind .d{background:var(--soft);border:2px dashed var(--c);color:var(--c);font-size:11px}
+  .st.behind{color:var(--text-3)}
+  .st.behind::before{background:repeating-linear-gradient(90deg,var(--c) 0 4px,transparent 4px 8px)}
+  /* станция снята вручную: ✕, а не пустой кружок — видно, что её отменили, а не забыли */
+  .st.cancel .d{border-color:var(--bad);color:var(--bad);background:var(--bad-bg)}
+  .st.cancel{color:var(--text-2)}
+  /* значок возврата у вагона: «↩ назад» рядом с номером, чтобы возврат был виден сразу */
+  .st .wagback{position:absolute;top:-56px;left:50%;transform:translateX(-50%);white-space:nowrap;font:700 9px/12px ui-monospace,monospace;color:var(--warn-text);background:var(--warn-bg);border:1px solid var(--warn);border-radius:6px;padding:1px 5px;z-index:3;pointer-events:none}
   .st .man{position:absolute;top:-2px;right:calc(50% - 16px);width:7px;height:7px;border-radius:50%;background:var(--ink);z-index:2}
   .st .loco{position:absolute;top:-31px;left:50%;margin-left:-21px;width:42px;height:32px;z-index:2;pointer-events:none}
   .loco .locsvg{position:absolute;left:0;bottom:0;width:42px;height:36px;overflow:visible}
@@ -654,6 +664,22 @@
   .ept{display:inline-flex;gap:6px;align-items:center;height:28px;padding:0 12px;border-radius:10px 10px 4px 4px;border:1px solid var(--line);background:var(--soft);color:var(--text-2);cursor:pointer;font:inherit;font-size:12.5px;font-weight:600}
   .ept small{opacity:.7;font-weight:500} .ept.on{background:var(--card);color:var(--ink);border-color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)} .ept.add{border-style:dashed;background:transparent}
   .epc summary{cursor:pointer;font-size:12px;color:var(--text-2)} .epc{position:relative}
+  /* 04.12: ⏸/▶ на вкладке эпика. Кнопка приклеена к вкладке справа: пауза — часть вкладки, а не отдельная настройка */
+  .epw{display:inline-flex;align-items:stretch}
+  .epw .ept{border-radius:10px 0 0 4px}
+  .epp{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:28px;margin-left:-1px;padding:0 6px;border-radius:0 10px 10px 0;border:1px solid var(--line);background:var(--soft);color:var(--text-2);cursor:pointer;font:inherit;font-size:12px;line-height:1}
+  .epp:hover{color:var(--ink);border-color:var(--text-3)}
+  .epw.paused .ept{opacity:.6}
+  .epw.paused .epp{background:var(--warn-bg);color:var(--warn-text);border-color:var(--warn);font-weight:700}
+  .epw.paused .epp:hover{background:var(--warn);color:var(--action-fg)}
+  /* значки рисуем сами: ⏸ из шрифта в части систем выходит квадратиком и выглядит как поломка */
+  .epp-ic{display:block;width:9px;height:10px;position:relative}
+  .epp-ic.pause::before,.epp-ic.pause::after{content:"";position:absolute;top:0;width:3px;height:10px;border-radius:1px;background:currentColor}
+  .epp-ic.pause::before{left:0} .epp-ic.pause::after{right:0}
+  .epp-ic.play{width:0;height:0;border-left:9px solid currentColor;border-top:5.5px solid transparent;border-bottom:5.5px solid transparent}
+  .epm{display:inline-block;width:7px;height:8px;position:relative;margin-right:1px;color:var(--warn-text)}
+  .epm::before,.epm::after{content:"";position:absolute;top:0;width:2px;height:8px;border-radius:1px;background:currentColor}
+  .epm::before{left:0} .epm::after{right:0}
   #boot{position:fixed;inset:0;z-index:300;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 38%,color-mix(in srgb,var(--accent) 9%,var(--canvas)) 0%,var(--canvas) 62%);color:var(--ink);overflow:hidden} .bootbox{display:grid;gap:10px;justify-items:center;text-align:center;max-width:620px;width:100%;padding:24px}
 
   .bpanel{width:min(600px,100%);height:auto;filter:drop-shadow(0 18px 40px rgba(0,0,0,.35))}
@@ -678,7 +704,7 @@
   .bstep{font:600 15px var(--font,system-ui);min-height:22px;transition:opacity .25s} .bstep.fade{opacity:0}
   .bbar{width:min(420px,90%);height:3px;border-radius:3px;background:var(--line);overflow:hidden} .bbar i{display:block;height:100%;width:35%;background:linear-gradient(90deg,transparent,var(--accent),transparent);animation:bbar 1.4s ease-in-out infinite} @keyframes bbar{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
   @media (prefers-reduced-motion:reduce){.bpanel *,.bbar i{animation:none!important}}
-  @media (max-width:1000px), (max-height:520px){ header{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:5px 10px;scrollbar-width:none} header::-webkit-scrollbar{display:none} header>*{flex:none} header .logo{font-size:13px} header .pill,header button.sm{font-size:11.5px;padding:2px 8px;white-space:nowrap} header label.pill,#theme,#upd,header .sp{display:none} .epics{flex-basis:auto;order:0;padding-top:0;flex-wrap:nowrap} .epics>.mute{display:none} .ept{height:24px;padding:0 9px} }
+  @media (max-width:1000px), (max-height:520px){ header{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:5px 10px;scrollbar-width:none} header::-webkit-scrollbar{display:none} header>*{flex:none} header .logo{font-size:13px} header .pill,header button.sm{font-size:11.5px;padding:2px 8px;white-space:nowrap} header label.pill,#theme,#upd,header .sp{display:none} .epics{flex-basis:auto;order:0;padding-top:0;flex-wrap:nowrap} .epics>.mute{display:none} .ept{height:24px;padding:0 9px} .epp{height:24px;min-width:22px;padding:0 4px} }
   button.sm.good{background:var(--good-bg);color:var(--good);border-color:var(--good)}
   button.sm.good.done{background:transparent;border-color:transparent;cursor:default;box-shadow:none}
   button.sm.warnb{background:var(--warn-bg);color:var(--warn-text);border-color:var(--warn)} button.sm.badb{background:var(--bad-bg);color:var(--bad);border-color:var(--bad)}
@@ -997,6 +1023,7 @@
 @keyframes fxglobe{0%,100%{transform:scale(1)}50%{transform:scale(1.1)}}
 /* Вагон на станции: цветная капсула с номером волны и колёсами — тот же язык, что у вагонов поезда выката. */
 .st .wagchip{position:absolute;top:-34px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 4px;border-radius:5px 5px 3px 3px;background:var(--w);box-shadow:inset 0 -5px 0 color-mix(in srgb,var(--w) 60%,#000),0 2px 4px #0006;color:#fff;font:700 9.5px/22px ui-monospace,monospace;text-align:center;text-shadow:0 1px 1px #0007;z-index:2;pointer-events:none}
+.st.na{opacity:.62}
 .st .wagchip::before,.st .wagchip::after{content:"";position:absolute;bottom:-8px;width:9px;height:9px;border-radius:50%;background:#2b2f36;border:2px dashed #9aa3ad;box-sizing:border-box}
 .st .wagchip::before{left:2px} .st .wagchip::after{right:2px}
 .st .wagchip.go::before,.st .wagchip.go::after{animation:lspin .5s linear infinite}

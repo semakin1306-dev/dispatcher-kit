@@ -37,6 +37,7 @@ import {
     agents,
     deliver,
     ensureAgent,
+    holdForOrch,
     loadOrchHeld,
     loadSessions,
     push,
@@ -45,6 +46,9 @@ import {
 import { kickStalled, waitWatch } from "./autochain.mjs"
 import { DATA, DRY, EVENTS_JSONL, FINAL, HERE, HOST, KEEP_JOBS, LOGS, PORT, SETTINGS_FILE, TOKEN, logEvent, rotateLogs, setEventEpicOf, settings } from "./config.mjs"
 import { autoSyncSlots, drainState, loadSyncMarks, orchFollow, provisionMissing } from "./epics.mjs"
+import { pauseWatch } from "./epic-freeze.mjs"
+import { pausedEpicIds } from "./epic-pause.mjs"
+import { reviewRouteError, stallDigestDue } from "./loops.mjs"
 import { loadBuildStamps } from "./fingerprint.mjs"
 import { gitLoad } from "./git.mjs"
 import { addCard, ibId, inboxCards, loadInbox, saveInbox } from "./inbox.mjs"
@@ -88,7 +92,7 @@ import { TREES, applyEpics, epicOfKey, epicSlots, openEpics, orchKey, viewEpic }
 import { UI_SHARED } from "./ui-shared.mjs"
 import { PULSE_MS, bootSeen, liveAtStop, markBootInterrupted, startReason } from "./restart-rules.mjs"
 import { hangsSince } from "./deadline.mjs"
-import { classifyPrevStop, exitRecord, pcGap } from "./lifecycle-rules.mjs"
+import { classifyPrevStop, exitRecord, pcGap, safeRestartStop } from "./lifecycle-rules.mjs"
 import { setSshGateHook } from "./spawner.mjs"
 import { epicRulesCheck } from "./epic-rules.mjs"
 import { setShardApi, shardApi } from "./shard.mjs"
@@ -124,14 +128,24 @@ const CODE_SHA = (() => {
     }
 })()
 const EXIT_FILE = path.join(DATA, "last-exit.json")
+let bootStop = null
 {
   const prev = readJson(PULSE_FILE, null), prevExit = readJson(EXIT_FILE, null)
-  const stop = classifyPrevStop({ prev, prevExit, bootAt: BOOT_STARTED, envReason: String(process.env.DASH_START_REASON || "").trim() })
+  let stop = classifyPrevStop({ prev, prevExit, bootAt: BOOT_STARTED, envReason: String(process.env.DASH_START_REASON || "").trim() })
+  // restart-dashboard оставляет маркер: служба убивает процесс SIGINT, и без маркера это не отличить от Ctrl+C.
+  const safeFile = path.join(DATA, "restart-safe.json"), safe = readJson(safeFile, null)
+  const safeStop = safeRestartStop(safe, BOOT_STARTED, stop), safeLaunch = safeStop !== stop
+  if (safeLaunch) {
+    stop = safeStop
+    try { fs.unlinkSync(safeFile) } catch { /* уже снят */ }
+  }
+  bootStop = stop
+  const launchWhy = safeLaunch ? stop.why : startReason(process.env)
   logEvent("server.start", {
       pid: process.pid,
       port: PORT,
       sha: CODE_SHA,
-      reason: startReason(process.env),
+      reason: launchWhy,
       dry: DRY,
       stop,
       prev:
@@ -144,7 +158,7 @@ const EXIT_FILE = path.join(DATA, "last-exit.json")
       "запуск: версия " +
           (CODE_SHA || "?") +
           ", причина: " +
-          startReason(process.env) +
+          launchWhy +
           (prev && prev.at
               ? "; прошлый пульс " + new Date(prev.at).toLocaleTimeString("ru-RU") + " (pid " + prev.pid + ")"
               : "") +
@@ -213,9 +227,19 @@ if (process.env.DASH_EXIT_AFTER) setTimeout(() => process.exit(0), Number(proces
 // ── прогоны ──
 // Что застал перезапуск — событием restart.interrupted. Прогон, упавший из-за связи с удалённой машиной, — не красный:
 // он переводится в «не дошёл до запуска» и уходит в очередь заново, когда машина на связи.
+let unsafeRestart = null
 {
   const { runs, cut } = markBootInterrupted(loadRuns()); loadJobs(runs)
   if (cut.length) logEvent("restart.interrupted", { n: cut.length, jobs: cut.slice(0, 40) })
+  // Перезапуск не через restart-dashboard оборвал прогоны: restart-dashboard сначала сливает очередь (drain), и тогда
+  // сюда не попадает ни один живой прогон. Это внимание владельцу, а не строка в журнале (75 перезапусков, 13 обрывов).
+  const graceful = bootStop && ["restart-script", "clean", "first"].includes(bootStop.kind)
+  // Тревожим только об оборванных выполнявшихся: стоявшие в очереди вернутся в неё сами (bootInterrupted).
+  const runningCut = cut.filter((c) => c.was === "running")
+  if (runningCut.length && !graceful) {
+    unsafeRestart = { n: runningCut.length, why: (bootStop && bootStop.why) || "причина не записана", at: Date.now() }
+    logEvent("restart.unsafe", { n: runningCut.length, cut: cut.length, kind: (bootStop && bootStop.kind) || "", why: unsafeRestart.why })
+  }
 }
 // Снимок прогонов как они прочитаны с диска: после правок ниже записываются только изменённые (bootSeen → runsSeen).
 const bootLoaded = new Map(jobList().map((j) => [j.id, JSON.stringify(j)]))
@@ -348,6 +372,59 @@ setInterval(() => {
   } catch (e) { console.error("сторож простоя:", e.message) }
 }, 60000).unref()
 
+/**
+ * «Эпик стоит» — владельцу одним сообщением: ни прогонов, ни ходов, очередь пуста. Раньше при «все слоты ждут
+ * владельца» сторож молчал: 03.12 полный прогон кончился в 11:11, а движение началось в 13:48, когда владелец сам
+ * нажал приёмку. Ключ включает время последней работы: новый простой — новое сообщение, тот же — без повторов.
+ */
+let stallAccAt = 0, stallAccN = 0
+function stallAcceptPending(id) {
+  if (Date.now() - stallAccAt < 30e3) return stallAccN
+  stallAccAt = Date.now()
+  stallAccN = 0
+  try {
+    stallAccN = acceptMod.accWaves().filter((t) => t.epic === id).filter((t) => {
+      const e = acceptMod.accEntry(acceptMod.accKey(t))
+      return e && (e.items || []).length && !e.verdict
+    }).length
+  } catch { stallAccN = 0 }
+  return stallAccN
+}
+function stallNotices() {
+  const out = [], now = Date.now(), cards = inboxCards()
+  for (const ep of openEpics()) {
+    const id = ep.id || ep
+    if (!id || pausedEpicIds().has(id)) continue
+    const slots = TREES.filter((t) => t.kind === "slot" && t.epic === id && !t.archived).map((t) => t.key)
+    if (!slots.length) continue
+    const ags = [...slots, orchKey(id)].map((k) => agents.get(k)).filter(Boolean)
+    const jobs = jobList().filter((j) => j.epic === id || slots.includes(j.tree))
+    const live = jobs.filter((j) => ["running", "queued", "waiting"].includes(j.status)).length
+    const mine = cards.filter((x) => slots.includes(x.tree) || x.tree === orchKey(id))
+    // Отсчёт простоя — не раньше запуска: сразу после перезапуска агенты ещё поднимаются, ложная тревога не нужна.
+    const lastWork = Math.max(BOOT_AT, ...ags.map((a) => a.realEndAt || 0), ...jobs.map((j) => j.endedAt || 0))
+    const due = stallDigestDue({
+      now,
+      busy: ags.some((a) => !a.dead && a.busy),
+      liveJobs: live,
+      queued: mine.some((x) => x.kind === "relay" && x.queued),
+      lastWork,
+      lastDigest: 0,
+      slotsWithSession: slots.filter((k) => agentSession(k)).length,
+    })
+    if (!due.due) continue
+    const qs = mine.filter((x) => x.kind === "ownerq").length, acc = stallAcceptPending(id)
+    const min = Math.max(1, Math.round((now - lastWork) / 60000))
+    out.push({
+      key: "stall|" + id + "|" + lastWork,
+      text: "⏸ Эпик " + id + " стоит " + min + " мин: ни прогонов, ни ходов агентов." +
+        "\nЖдут вашего действия: карточек " + mine.length + (qs ? ", из них вопросов " + qs : "") +
+        (acc ? ", готовы к приёмке: " + acc + " волн" : "") + ".",
+    })
+  }
+  return out
+}
+
 // ── передачи, карточки, настройки ──
 loadInbox()
 loadOrchHeld()
@@ -411,6 +488,7 @@ setInterval(() => {
   try {
     if (!openEpics().length || !snapNow()) return
     for (const x of epicSlots()) {
+      if (pausedEpicIds().has(x.__epic)) continue // 04.12: эпик на паузе — карточку «запустить слот» не предлагаем
       const t = snapNow().trees.find((z) => z.key === x.slot), ap = agentPublic(x.slot)
       if (!t || !t.exists || t.unbuilt || ap.running || ap.hasLast || startOffered.has(x.slot)) continue
       if (jobList().some((j) => j.tree === x.slot && j.task === "slot-up" && !FINAL.includes(j.status))) continue
@@ -426,6 +504,15 @@ setInterval(() => {
 }, 30000).unref()
 // очередь передач к агенту: страховка на случай, если ход кончился без результата или сервер перезапускался
 setInterval(() => { for (const to of new Set(inboxCards().filter((x) => x.kind === "relay" && x.queued).map((x) => x.to))) drainQueued(to) }, 20000).unref()
+// ── пауза эпика (04.12) ──
+// Сторож: у эпика на паузе ничего не идёт. Запрет «вперёд» стоит на каждом входе (agents/runner/trains/epics), а этот
+// круг добивает то, что пережило нажатие: пауза из терминала (epic.mjs pause), пауза перед перезапуском, ручной старт
+// из другого окна. Без эпиков на паузе — одна проверка множества, без работы.
+if (!DRY) {
+    const pauseTick = () => pauseWatch().catch((e) => console.error("сторож паузы:", e.message))
+    setTimeout(pauseTick, 4000).unref() // сразу после перезапуска: эпик, поставленный на паузу до него, не оживает ни на круг
+    setInterval(pauseTick, 15000).unref()
+}
 
 // ── автопоезд ──
 // Первый толчок — через 45 с; через 90 с — ещё раз, после свежей пересборки снимка (rebuildFresh), чтобы станции
@@ -473,7 +560,17 @@ onModuleBoot("machines", () => {
   initMachines()
   // полный прогон по частям (страница /shard): поверх реализации машин, если в конфиге есть fullRun
   if (PROJECT.fullRun) {
-    const base = shardApi(), fr = createFullRun(base, { tickMs: DRY ? 0 : 5000 })
+    // Полный прогон закончился: сводку — в копилку оркестратору (уедет с его следующим настоящим поводом, без
+    // отдельного платного хода) и толчок автопоезду — «ждём прогона» больше не висит молча.
+    const fullRunDone = (run, sm) => {
+      const ep = viewEpic()
+      const text = "Полный прогон staging закончен: " + sm.ok + " зелёных, " + sm.fail + " красных" +
+        (sm.notrun ? ", не дошло " + sm.notrun : "") + " из " + sm.total + ". Файл прогона: " + String((run && run.id) || "")
+      logEvent("fullrun.wake", { id: run && run.id, ok: sm.ok, fail: sm.fail, notrun: sm.notrun })
+      if (ep) { try { holdForOrch(orchKey(ep.id || ep), text, { kind: "fullrun" }) } catch { /* копилка не должна ронять */ } }
+      kickStalled("полный прогон staging закончен")
+    }
+    const base = shardApi(), fr = createFullRun({ ...base, onDone: fullRunDone }, { tickMs: DRY ? 0 : 5000 })
     setShardApi({ ...base, ...fr })
   }
   // экран прогонов на удалённых машинах с view: true — HTTP только для чтения 127.0.0.1:4779 + обратный ssh-туннель
@@ -543,6 +640,10 @@ onModuleBoot("tg", () => {
                   out.push({ key: "dl|" + c.id, text: "⛔ Тупик правил — " + whoOf(c.tree) + "\n" + why + "\nНужно ваше решение." })
               }
               else if (c.kind === "slotstart") out.push({ key: "ss|" + c.id, text: "▶ " + whoOf(c.tree) + "\nПапка слота готова, план есть — агент ещё не запущен. Запустить слот — на странице." })
+              else if (c.kind === "provider") {
+                  const why = String(c.why || c.text || "нет баланса или лимит").slice(0, 300)
+                  out.push({ key: "pv|" + c.id, text: "⚡ Провайдер моделей не отвечает: " + why + "\nХоды агентов стоят; после починки они продолжатся сами." })
+              }
               else if (c.kind === "verify") out.push({ key: "vf|" + c.id, text: "🔎 " + whoOf(c.tree) + "\nАгент изменил файлы (правок: " + (c.edits || "?") + ") — нужна проверка: сборка и тесты." })
           }
           try {
@@ -561,6 +662,21 @@ onModuleBoot("tg", () => {
               if (!d || !d.gate || j.status !== "fail" || /^orchestrator/.test(j.tree || "")) continue
               if (recent.some((x) => x.tree === j.tree && x.task === j.task && x.status === "ok" && (x.endedAt || 0) > j.endedAt)) continue
               out.push({ key: "gf|" + j.id, text: "✗ " + whoOf(j.tree) + "\nУпал гейт «" + (d.label || j.task) + "» (" + j.id + ")" + (j.summary ? ": " + String(j.summary).slice(0, 200) : "") })
+          }
+          // Ревьюер не стартует из-за маршрута модели: одно сообщение на дерево, снимается первым живым ревью.
+          const lastRev = new Map()
+          for (const j of recent.filter((x) => x.task === "review")) lastRev.set(j.tree, j)
+          for (const [tree, j] of lastRev)
+              if (reviewRouteError(j)) {
+                  const why = String(j.summary || "").replace(/\s+/g, " ").slice(0, 200)
+                  const head = "🧭 " + whoOf(tree) + "\nРевьюер не стартует: похоже, сломан маршрут модели (нет ключа/профиля)."
+                  out.push({ key: "rv|" + tree, text: head + "\nЭто не замечание к коду — поправьте маршрут, ревью пойдёт само.\n" + why })
+              }
+          for (const n of stallNotices()) out.push(n)
+          if (unsafeRestart) {
+              const why = String(unsafeRestart.why).slice(0, 200)
+              const head = "⚠️ Диспетчерскую перезапустили не через restart-dashboard: оборвано прогонов " + unsafeRestart.n + ".\n"
+              out.push({ key: "restart|" + unsafeRestart.at, text: head + why + "\nСледующий раз — кнопкой или node tools/restart-dashboard.mjs (сливает очередь)." })
           }
           return out
       },

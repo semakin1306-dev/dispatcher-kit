@@ -6,6 +6,16 @@ export function exitRecord({ pid, now, code = null, signal = "", err = null, ori
     return { pid, at: now, code, signal, ...(err ? { error: String(err && err.stack || err).split("\n").slice(0, 4).join(" | ").slice(0, 500), origin } : {}) };
 }
 
+/**
+ * Безопасный перезапуск (restart-dashboard) оставляет маркер: служба убивает процесс SIGINT, и classifyPrevStop
+ * иначе видит «Ctrl+C» и новый boot зовёт владельца ложной тревогой. Маркер старше maxAge не действует.
+ */
+export function safeRestartStop(safe, bootAt, stop, maxAgeMs = 10 * 60e3) {
+    if (!safe || !safe.at || bootAt - Number(safe.at) >= maxAgeMs)
+        return stop;
+    return { kind: "restart-script", why: "перезапуск через restart-dashboard" + (safe.reason ? ": " + String(safe.reason).slice(0, 160) : "") };
+}
+
 export function classifyPrevStop({ prev, prevExit, bootAt, envReason = "" }) {
     if (!prev || !prev.at)
         return { kind: "first", why: "первый запуск (прошлого пульса нет)" };

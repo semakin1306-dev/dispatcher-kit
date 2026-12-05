@@ -4,4 +4,12 @@ import { fileURLToPath } from "node:url";
 
 const at = (rel) => fileURLToPath(new URL(rel, import.meta.url));
 /** имя под /ui/ → абсолютный путь файла. owner-options.js — разбор «Вопросов владельцу» в варианты: один на страницу и на автоответ сервера. */
-export const UI_SHARED = { "owner-options.js": at("./owner-options.mjs") };
+export const UI_SHARED = {
+    "owner-options.js": at("./owner-options.mjs"),
+    // 04.12: что рисует вкладка эпика (подпись, ⏸/▶, подсказка) — одно решение для страницы и тестов
+    "epic-tab-rules.js": at("./epic-tab-rules.mjs"),
+    // 04.12: текст экрана запуска (сколько идёт снимок, когда перезагружать) — одно решение для страницы и тестов
+    "boot-rules.js": at("./boot-rules.mjs"),
+    // 04.12: путь вагона по станциям (где он, что пройдено раньше, что снято вручную) — одно правило для страницы и тестов
+    "station-rules.js": at("./station-rules.mjs"),
+};

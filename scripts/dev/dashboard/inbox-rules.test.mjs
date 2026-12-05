@@ -23,6 +23,19 @@ test("склейка: точное совпадение и общая сущно
     assert.equal(R.findDuplicateQuestion([{ kind: "ownerq", text: "Про цену?" }], "Про скидку?"), null);
 });
 
+test("память ответа: тот же вопрос узнаётся, другой — нет; просроченный не берётся", () => {
+    const now = Date.UTC(2026, 11, 5, 12);
+    const answers = [
+        { q: "1) Влить WV-1223 в staging?", a: "Вливай", at: now - 2 * 86400e3 },
+        { q: "Менять ли колонку в apps/x.ts?", a: "Нет, оставь", at: now - 30 * 86400e3 },
+    ];
+    assert.equal(R.recallAnswer(answers, "Влить WV-1223?", { now }).a, "Вливай", "тот же вопрос после ротации — ответ помним");
+    assert.equal(R.recallAnswer(answers, "Менять ли колонку в apps/x.ts?", { now }), null, "старше 14 суток — не берём");
+    assert.equal(R.recallAnswer(answers, "Влить WV-1224?", { now }), null, "другая волна — другой вопрос");
+    assert.match(R.ownerReuseText(answers[0], "05.12"), /уже отвечал 05\.12: «Вливай»/);
+    assert.deepEqual(R.answersBrief(answers, { now, n: 5 }).length, 1, "в вводную — только свежие");
+});
+
 test("подписка и возраст", () => {
     const c = { tree: "П1", asked: [] };
     R.subscribeQuestion(c, "Т2");

@@ -44,6 +44,7 @@ import { readJson, saveJson, writeJsonSync } from "./store.mjs";
 import path from "node:path";
 import { S } from "./state.mjs";
 import { drainState } from "./epics.mjs";
+import { pauseRefusalFor } from "./epic-pause.mjs";
 import { jobList } from "./jobs.mjs";
 import { remAddFromText } from "./accept.mjs";
 import {
@@ -74,6 +75,7 @@ import { PRESETS, TREES, epicOfKey, epicSlots, isOrch, orchKey, orchOfKey, train
 import { DIST_TASKS, SPEC_FILE_RE, codeFp, jobFresh } from "./fingerprint.mjs";
 import { exists, git } from "./git.mjs";
 import { addCard, ibId, inboxCards, keepCards, saveInbox } from "./inbox.mjs";
+import { answersBrief } from "./inbox-rules.mjs";
 import { late } from "./late.mjs";
 import { preflight, recipe, setOrder } from "./pipeline.mjs";
 import { withDeadline } from "./deadline.mjs";
@@ -1199,7 +1201,11 @@ export function orchPrimerFacts(orch, a) {
         if (x.t === "user" && x.owner && x.text)
             owner.unshift(x.text);
     }
-    return { slots: lines, questions, waits, owner };
+    // Память ответов владельца: новая сессия не должна переспрашивать то, на что ответ уже был (ротация контекста
+    // теряла это — одни и те же вопросы задавались заново).
+    let answers = [];
+    try { answers = answersBrief(S.ownerAnswers || []); } catch { answers = []; }
+    return { slots: lines, questions, waits, owner, answers };
 }
 
 /** Забыть, что видел оркестратор эпика: после ротации его сессии новая сессия должна получить справки целиком. */
@@ -1597,6 +1603,13 @@ export async function doRelay(from, to, text, force, now = !!force, via = "auto"
         return { code: 404, body: { error: "нет такого слота" } };
     if (from === to)
         return { code: 400, body: { error: "отправитель и получатель — один и тот же агент" } };
+    // 04.12: пауза эпика — передача работы не создаётся ни кнопкой, ни автоматом (ни от него, ни к нему).
+    // Отказ раньше любых карточек: после снятия паузы не должно поехать то, что накопилось на паузе.
+    {
+        const why = pauseRefusalFor(to, "передача работы") || pauseRefusalFor(from, "передача работы");
+        if (why)
+            return { code: 409, body: { error: why, paused: true } };
+    }
     if (text.length < 3 || text.length > 30000)
         return { code: 400, body: { error: "текст передачи: от 3 до 30000 знаков" } };
     // Кнопка и автопередача могут отправить один блок одновременно: пока передача идёт, вторая отказывает. Пометка
@@ -1669,6 +1682,9 @@ const stubHold = (to) => {
  * передача — следом из очереди. Оркестратору доклады копятся ORCH_GATHER_MS и уходят пачкой, со справкой о слоте.
  */
 export async function relayNow(from, to, text, rh, now = false, via = "auto") {
+    // 04.12: очередь передач (drainQueued) могла остаться с прошлого раза — на паузе она не разбирается
+    if (pauseRefusalFor(to, "передача работы") || pauseRefusalFor(from, "передача работы"))
+        return { code: 409, body: { error: "эпик на паузе: передача не отправляется", paused: true } };
     const tf = treeByKey(from), tt = treeByKey(to);
     let a = agents.get(to), start = "";
     if (!isOrch(to) && tt && tt.kind === "slot") {

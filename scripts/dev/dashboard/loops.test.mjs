@@ -13,6 +13,7 @@ import {
     factsDelta,
     relayDecision,
     retrySpecs,
+    reviewRouteError,
     rotateDue,
     runGate,
     lastFreshOk,
@@ -20,6 +21,17 @@ import {
     slotStatus,
 } from "./loops.mjs";
 import { RESET_TO_RE, backupTagName, resetSlotCmd, resetSlotPlan, carryRedSpecs, protectedFileRe } from "./loops.mjs";
+
+describe("ревьюер без маршрута — поломка настройки, а не замечание к коду", () => {
+    const fail = (summary) => ({ task: "review", status: "fail", summary });
+    test("нет ключа/маршрута — да; вердикт ВОПРОСЫ — нет; успешное ревью — нет", () => {
+        assert.equal(reviewRouteError(fail('ревьюер завершился с кодом 1: llm-deepseek: no API key for provider route "deepseek-official"')), true);
+        assert.equal(reviewRouteError(fail("ревьюер завершился с кодом 1: нет ключа у маршрута по умолчанию")), true);
+        assert.equal(reviewRouteError(fail("ВЕРДИКТ: ВОПРОСЫ · apps/x.ts")), false);
+        assert.equal(reviewRouteError({ task: "review", status: "ok", review: { verdict: "ЗА" } }), false);
+        assert.equal(reviewRouteError({ task: "build", status: "fail", summary: "no API key" }), false, "не ревью — не наше");
+    });
+});
 
 const FP = "6ba8276c1c0ee27e", FP2 = "99299a2419d84b70", TREE = "wv0969-demo";
 let seq = 1200;

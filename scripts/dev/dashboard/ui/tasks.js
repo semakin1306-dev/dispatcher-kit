@@ -3,6 +3,7 @@
 import { IN, OPENCHAT, PENDING, REM_ADD_OPEN, S } from "./state.js";
 import { $, call, agentIcon, dur, esc, gateTasks, ls, modOn, SPIN } from "./core.js";
 import { ownerQuestions } from "./owner-options.js";
+import { epicTab } from "./epic-tab-rules.js"; // 04.12: ⏸/▶ вкладки эпика — решение общее с сервером и тестами
 import { oqFormHTML, oqScope } from "./oqform.js";
 import { press } from "./render.js";
 import { manyMsg, runMany } from "./run.js";
@@ -263,7 +264,17 @@ export function renderEpics() {
     }
     const open = eps.filter((e) => e.status !== "closed"), closed = eps.filter((e) => e.status === "closed"), act = eps.find((e) => e.active);
     const closedHtml = closed.map((e) => `<button class="sm" data-act="epicrestore" data-id="${esc(e.id)}">↺ ${esc(e.title.split(":")[0])}</button>${modOn("retro") ? `<button class="sm ghost" data-act="epicretro" data-id="${esc(e.id)}" title="Ретроспектива эпика: ответ агента ретро">📝</button>` : ""}`).join(" ");
-    host.innerHTML = `<span class="mute" style="font-size:11px;letter-spacing:.04em">ЭПИКИ</span>` + open.map((e) => `<button class="ept ${e.active ? "on" : ""}" data-act="epicgo" data-id="${esc(e.id)}" title="${esc(e.title)}&#10;ветка оркестратора: ${esc(e.orchBranch)}&#10;слотов: ${e.slots}">${esc(e.title.split(":")[0] || e.id)}<small>${e.slots}</small></button>`).join("") +
+    // 04.12 (владелец: «сделай во вкладках эпика паузу и плей»): у каждой открытой вкладки — ⏸/▶. Пауза останавливает
+    // всё по эпику: оркестратора и агентов слотов, прогоны, вливы, спеки, правки; ▶ возвращает эпик в работу.
+    // Пауза живёт в реестре (epic-pause.mjs), а не в браузере: её видят все вкладки, команда epic.mjs и сервер после перезапуска.
+    // Решение «пауза или работа» — в общем модуле epic-tab-rules.mjs: та же функция в тестах, без браузера
+    const tab = (e) => epicTab(e, Date.now());
+    const epicTabHtml = (e) => {
+        const t = tab(e);
+        // Значок паузы/плея — CSS (две полоски или треугольник): символ ⏸ в шрифтах бывает квадратиком
+        return `<span class="epw${t.paused ? " paused" : ""}"><button class="ept${e.active ? " on" : ""}" data-act="epicgo" data-id="${esc(t.id)}" title="${esc(t.hint)}">${t.mark ? `<i class="epm" aria-hidden="true"></i>` : ""}${esc(t.label)}<small>${e.slots}</small></button><button class="epp" data-act="epicpause" data-id="${esc(t.id)}" data-on="${t.action === "pause" ? "1" : "0"}" data-icon="${t.icon}" aria-label="${esc(t.actionTitle)}" title="${esc(t.actionTitle)}"><i class="epp-ic ${t.icon}" aria-hidden="true"></i></button></span>`;
+    };
+    host.innerHTML = `<span class="mute" style="font-size:11px;letter-spacing:.04em">ЭПИКИ</span>` + open.map(epicTabHtml).join("") +
         `<button class="ept add" data-act="epicnew" title="Как завести новый эпик">+ новый эпик</button>` +
         (act && open.length > 1 ? `<button class="sm ghost" data-act="epicarchive" data-id="${esc(act.id)}" title="Убрать вкладку (папки и ветки не трогаются)">в архив</button>` : "") +
         (act ? `<button class="sm" data-act="epicclose" data-id="${esc(act.id)}" data-title="${esc(act.title)}" title="Закрыть эпик после выката (epic.mjs close: ветка оркестратора влита, нет несохранённого). Папки и ветки не трогаются; сразу запускается ретро-агент — окно с ответом откроется само">✓ Закрыть эпик</button>` : "") +

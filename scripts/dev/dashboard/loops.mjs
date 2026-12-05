@@ -5,6 +5,11 @@ const STATUS_RE = /:\s*\**\s*(ГОТОВО|ЖДУ|ЧАСТИЧНО|СТОП|ВО
 export const SLOT_ASKS_RE = /(^|\n)[\s>*_#]*(Нужно от оркестратора|Вопросы(\s+владельцу)?[^:\n]{0,30}|Ответ оркестратору)\s*:/i;
 const WAITS_ORCH_RE = /(^|\n)[\s>*_#-]*Продолжу,?\s+когда:?[^\n]*оркестратор[^\n]*(реш|ответ|выбер|скажет|подтверд|соглас)[^\n]*/i;
 
+/** Ревьюер не стартует из-за маршрута модели (нет ключа/профиля), а не из-за кода: это поломка настройки. */
+export const REVIEW_ROUTE_RE = /no API key|provider route|нет ключа|API[- ]?key|unauthorized|not found model|модель[^.]{0,40}не найден|маршрут[^.]{0,40}(модел|провайдер)/i;
+export const reviewRouteError = (j) =>
+    !!(j && j.task === "review" && j.status === "fail" && !j.review && REVIEW_ROUTE_RE.test(String(j.summary || "") + " " + String(j.err || "")));
+
 export const slotAsks = (body) => {
     const s = String(body || ""), m = SLOT_ASKS_RE.exec(s);
     if (m)
@@ -221,6 +226,31 @@ export function heldLive(list, slotOf) {
         (!st || (x.untilMerge && st.merged) ? drop : keep).push(x);
     }
     return { keep, drop };
+}
+
+/**
+ * Владельцу — сводка «эпик стоит»: раньше при «все слоты ждут владельца» сторож молчал, и 03.12 эпик простоял
+ * 158 мин (полный прогон кончился, приёмка ждала нажатия, а сказать было некому). Правило — отдельно, чтобы проверять.
+ */
+export function stallDigestDue({
+    now,
+    busy = false,
+    liveJobs = 0,
+    queued = 0,
+    lastWork = 0,
+    lastDigest = 0,
+    slotsWithSession = 0,
+    idleMs = 20 * 60e3,
+    minGapMs = 30 * 60e3,
+} = {}) {
+    if (busy) return { due: false, why: "агент эпика работает" };
+    if (liveJobs) return { due: false, why: "идут прогоны" };
+    if (queued) return { due: false, why: "передачи в очереди" };
+    if (!slotsWithSession) return { due: false, why: "слотов с сессией нет" };
+    if (!lastWork || now - lastWork < idleMs) return { due: false, why: "простой короче порога" };
+    if (lastDigest && lastDigest >= lastWork) return { due: false, why: "об этом простое уже сказали" };
+    if (lastDigest && now - lastDigest < minGapMs) return { due: false, why: "сказали меньше получаса назад" };
+    return { due: true, why: "эпик стоит: ни прогонов, ни ходов" };
 }
 
 export function orchNudgeDue({

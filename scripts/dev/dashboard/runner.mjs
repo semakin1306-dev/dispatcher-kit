@@ -24,7 +24,7 @@
 import { MAIN, PROJECT, fwd } from "../slots.mjs";
 import { canonInput, reviewRouteError, runGate } from "./loops.mjs";
 import { killTree as killTreeW, lowerPriority, spawn } from "./spawner.mjs";
-import { classifyInfra, infraAdvice, preflight } from "./preflight.mjs";
+import { classifyInfra, distGate, infraAdvice, preflight } from "./preflight.mjs";
 import fs from "node:fs";
 import { rewriteJsonl } from "./store.mjs";
 import path from "node:path";
@@ -33,7 +33,7 @@ import { shardApi } from "./shard.mjs";
 import { localServices, usesServices } from "./services.mjs";
 import { inboxCards } from "./inbox.mjs";
 import { addJob, jobList, keepLastJobs, nextSeq } from "./jobs.mjs";
-import { acceptAsk, remCheck, remJobDone } from "./accept.mjs";
+import { acceptAsk, acceptAutoRun, remCheck, remJobDone } from "./accept.mjs";
 import { agents, push, recordRelay, slotOf } from "./agents.mjs";
 import { autoChain, autoTrain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
@@ -94,6 +94,7 @@ function naLogText(id) {
 import { areaRefusal, prepCap, reviewCap } from "./slot-rules.mjs";
 import { availMem } from "./free-mem.mjs";
 import { hangDue, hangLogLines, hangSummary, hungSpecs } from "./hang-rules.mjs";
+import { phantomJob } from "./phantom-rules.mjs";
 import { lineVerdict, parseTaskLog, specAware, specInput } from "./parsers.mjs";
 import { standLine, standStepStart } from "./deploy-stages.mjs";
 
@@ -700,6 +701,20 @@ export async function runJob(job) {
             job.buildJob = bs.job || null;
         }
     }
+    // Сборка (dist) не на этом коде — дешёвый отказ «собери» вместо восьми красных, которых нет в коде (BL-0224).
+    if (!job.force && !job.runOn && DIST_TASKS.has(job.task) && job.task !== "build") {
+        const tSnap = (snapNow() || { trees: [] }).trees.find((x) => x.key === job.tree), bs = buildStampOf(job.tree) || {};
+        const dg = distGate({ task: job.task, distTask: true, buildNeeded: !!(tSnap && tSnap.buildNeeded), buildFp: bs.fp || "", fp: job.fpStart || "", carriedFp: bs.carried ? bs.fp || "" : "" });
+        if (!dg.ok) {
+            job.status = "fail";
+            job.endedAt = Date.now();
+            job.envFail = "build";
+            job.summary = "инфраструктура: " + dg.why;
+            logEvent("job.preflight", { id: job.id, tree: job.tree, task: job.task, kind: "build", problem: dg.why });
+            save();
+            return;
+        }
+    }
     {
         // сколько обычно идёт такой прогон: медиана последних зелёных (сначала этого слота) — по ней страница рисует шкалу
         const dur = (j) => j.endedAt - j.startedAt, done = jobList().filter((j) => j !== job && j.task === job.task && j.status === "ok" && j.startedAt && j.endedAt);
@@ -1000,10 +1015,13 @@ export async function runJob(job) {
     }
     if (job.task === "deploy-staging" && job.status === "ok")
         setTimeout(() => {
-            rebuildFresh().then(() => acceptAsk(null)).catch((e) => console.error("приёмка: опрос после выката:", e.message));
+            rebuildFresh().then(() => acceptAsk(null)).then(() => acceptAutoRun()).catch((e) => console.error("приёмка: опрос и автозапуск после выката:", e.message));
             // проба «уже сделано?» у напоминаний — один раз на выкат, не по таймеру
             remCheck(null, { why: "после выката стенда " + job.id }).catch((e) => console.error("пробы напоминаний:", e.message));
         }, 5000);
+    // Чек-лист новой волны пришёл после выката: автоприёмка (если включена) прогонит её сама, не дожидаясь человека.
+    if (job.task === "accept-ask" && job.status === "ok")
+        setTimeout(() => acceptAutoRun().catch((e) => console.error("автоприёмка после чек-листа:", e.message)), 3000);
     try {
         if (job.task === "review") {
             parseReview(job);
@@ -1324,6 +1342,23 @@ export async function cancelJobNow(j, why = "") {
         }
     }
     return true;
+}
+
+/**
+ * Снять фантомные станции: «Регресс»/«Ревью» в очереди или идущие слишком долго без прогона на этом коде.
+ * Владельца не спрашиваем — станция станет stale, автопоезд поставит её заново, когда код двинется (BL-0216).
+ */
+export async function sweepPhantomStations({ now = Date.now() } = {}) {
+    const out = [];
+    for (const j of jobList()) {
+        const r = phantomJob(j, { now });
+        if (!r.phantom)
+            continue;
+        await cancelJobNow(j, r.why).catch(() => false);
+        logEvent("station.phantom", { id: j.id, tree: j.tree, task: j.task, why: r.why });
+        out.push(j.id);
+    }
+    return out;
 }
 
 // Перезапуск сервера не должен терять работу: прогоны проверок, оборванные остановкой или сбоем связи с удалённой

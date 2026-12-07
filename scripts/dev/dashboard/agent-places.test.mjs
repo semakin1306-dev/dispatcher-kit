@@ -22,6 +22,10 @@ test("уступает место молчащий дольше всех; зан
   assert.equal(evictable([a, b, c, d]).key, "b")
   assert.equal(evictable([c, d]), null)
   assert.equal(evictable([]), null)
+  // BL-0232: слот чужого эпика место не уступает — новый эпик встаёт в очередь, а не гасит соседа
+  const mine = { ...a, key: "m", epic: "mine" }, other = { ...b, key: "o", epic: "other" }
+  assert.equal(evictable([other], { sameEpic: (x) => x.epic === "mine" }), null)
+  assert.equal(evictable([other, mine], { sameEpic: (x) => x.epic === "mine" }).key, "m")
 })
 
 test("места: не больше предела; тот же ключ — то же место; снятие освобождает; кто держит — в отказе", () => {

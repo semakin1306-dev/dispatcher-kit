@@ -167,6 +167,16 @@ test("кворум: визуальный приёмщик против — ит�
     assert.match(job.review.text, /наезжает на крошки/);
 });
 
+test("проба модели кворума: ответ OK — жива, ошибка — нет (BL-0211)", async () => {
+    assert.equal(R.probeOk({ ok: true, text: "OK" }), true);
+    assert.equal(R.probeOk({ ok: true, text: "ВЕРДИКТ: ЗА" }), false);
+    const good = await R.probeReviewer({ model: "m-good", cwd: ".", run: async () => ({ ok: true, text: "OK" }) });
+    assert.equal(good.ok, true);
+    const bad = await R.probeReviewer({ model: "m-bad", cwd: ".", run: async () => ({ ok: false, err: "нет ключа" }) });
+    assert.equal(bad.ok, false);
+    assert.match(bad.why, /ключ/);
+});
+
 test("обрыв по связи (255) повторяем, отказ по делу — нет", () => {
     assert.equal(R.retryableSsh(255, ""), true);
     assert.equal(R.retryableSsh(1, "kex_exchange_identification: Connection closed"), true);

@@ -4,12 +4,13 @@ import { $, applyBusy, applyTheme, btnKey, call, CK_ICON, copyText, CP_ICON, ls,
 import { applyView, press, render } from "./render.js";
 import { manyMsg, runAsk, runMany, runPayload, started } from "./run.js";
 import { refresh, startData, treeOf } from "./data.js";
-import { mountCraneFx } from "./crane-fx.js";
 import { GFOLD, linesList, renderKanban, runRegress, slotGroup, stgTasks } from "./lines.js";
 import { agentCommit, DISM, failedUnresolved, openNewEpic, renderTasks, runGuards } from "./tasks.js";
 import { actBtn, applyPm, bnavBadges, ICONS, openKeyHelp, PM_Q, RAILM, railList, renderSide, setPv, setRail } from "./side.js";
+import { markShiftRead } from "./now.js";
 import { ACC_ACTS, accAct, accJump, accRec, accSearch } from "./accept.js"; // колонка «Приёмка»: фильтры, поиск, эпики, свёртка волн
 import { chatAction, CHATS, collapseAll, fitAll, fitInput, focusChat, pickSlot, pollChats, RELAY_SEEN, relayScene, relaySentMark, setSidebar, setSideChat, sideChatTrees, stepSideChat, SIDEBAR } from "./chat.js";
+import { attachCount, attachText, mountAttachPaste } from "./attach.js";
 import { MONOPEN, renderMon } from "./monitor.js";
 import { oqCollect, oqPick } from "./oqform.js";
 import { bindOrderDnd, toggleOrderFold } from "./ordermap.js";
@@ -624,17 +625,23 @@ document.addEventListener("submit", async (e) => {
     if (!form)
         return;
     e.preventDefault();
-    const c = CHATS.get(form.closest(".chat").dataset.key), ta = form.querySelector("textarea"), text = ta.value.trim();
-    if (!text)
+    // Ключ берём из самого окна чата, а не из карты CHATS: в режиме вагона окно могло быть переставлено
+    // (боковая панель ↔ карточка слота), и старый поиск по карте оставлял сообщение без адресата.
+    const chatEl = form.closest(".chat"), key = chatEl && chatEl.dataset.key;
+    if (!key)
+        return;
+    const ta = form.querySelector("textarea"), text = ta.value.trim();
+    const atts = attachText(key);
+    if (!text && !atts)
         return;
     ta.value = "";
     fitInput(ta);
     try {
-        await call("/api/agent/send", { key: c.key, text, model: c.el.querySelector('[data-r="model"]').value });
+        await call("/api/agent/send", { key, text: text + atts, model: (form.querySelector('[data-r="model"]') || {}).value || "" });
         pollChats();
     }
     catch (err) {
-        ta.value = text;
+        ta.value = text + atts;
         fitInput(ta);
         toast(err.message);
     }
@@ -911,6 +918,16 @@ document.addEventListener("click", async (e) => {
         else if (a === "saferestart") {
             if (confirm("Безопасный перезапуск: дождаться конца полного прогона и идущих задач, затем перезапустить диспетчерскую. Начать?"))
                 press("saferestart", () => call("/api/restart", { by: "страница" }), (r) => r.message || "Перезапуск начат");
+        }
+        else if (a === "drainon" || a === "drainoff") {
+            const on = a === "drainon";
+            press("drain|" + (on ? "on" : "off"), () => call("/api/drain", { on, by: on ? "стоп всё" : "владелец" }),
+                on ? "Движение остановлено: новые прогоны и вливы не стартуют, идущее доигрывает" : "Заморозка снята: движение продолжается");
+        }
+        else if (a === "shiftmark") {
+            markShiftRead();
+            render();
+            toast("Смена отмечена прочитанной", true);
         }
         else if (a === "fullperm")
             press("fullperm", () => call("/api/settings", { fullPermissions: !(S.settings && S.settings.fullPermissions) }), (r) => "Полные разрешения агентам: " + (r.settings.fullPermissions ? "включены" : "выключены"));
@@ -1398,7 +1415,6 @@ $("fetchBtn").onclick = async () => {
 $("app").classList.toggle("nosb", !SIDEBAR);
 installBacklog();
 startData();
-mountCraneFx(); // кран у вагона: один rAF на страницу, крюк движется только при работающем процессе
 setInterval(() => drawer && (!logFinal || Date.now() - logAt > 10000) && pollLog(), 1000);
 bindOrderDnd({ press, call, refresh });
 
@@ -1466,9 +1482,19 @@ document.addEventListener("change", (e) => {
     toast(t.checked ? "Запись приёмки включена: прогоны будут с видео и скриншотами" : "Запись приёмки выключена", true);
 });
 
+mountAttachPaste(); // скриншот из буфера в поле сообщения агенту и диспетчеру
+
 document.addEventListener("keydown", (e) => {
     if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && SIDEBAR && RAILM === "orch") {
         e.preventDefault();
         stepSideChat(e.key === "ArrowUp" ? -1 : 1);
     }
 }, true);
+
+// «Смена» считается с прошлого визита: когда вкладка уходит в фон или закрывается, ставим отметку.
+// Следующее открытие покажет «что было без меня», а не последние пять секунд.
+window.addEventListener("pagehide", markShiftRead);
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden")
+        markShiftRead();
+});

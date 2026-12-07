@@ -6,6 +6,22 @@ export const DAY_MS = 24 * 3600e3;
 export const IDLE_GAP_MS = 15 * 60e3;
 export const READY_ALARM_MS = 30 * 60e3;
 
+/** Медиана и 90-й процентиль: метрики управления не должны зависеть от одного выброса. */
+export function median(xs) {
+    const a = (xs || []).map(Number).filter(Number.isFinite).sort((x, y) => x - y);
+    if (!a.length)
+        return null;
+    const m = Math.floor(a.length / 2);
+    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+
+export function percentile(xs, p = 0.9) {
+    const a = (xs || []).map(Number).filter(Number.isFinite).sort((x, y) => x - y);
+    if (!a.length)
+        return null;
+    return a[Math.min(a.length - 1, Math.max(0, Math.round((a.length - 1) * p)))];
+}
+
 const ACT_RES = [
     /```\s*slot:\s*\S+/i,
     /^[\s>*_`-]*(ВЛИТЬ|КОММИТ)\s+[ПТ]\d+/im,
@@ -243,6 +259,9 @@ export function questionWaits(keys, events, upTo = Infinity) {
         if (e.at > upTo)
             break;
         if (e.type === "owner.question" && keys.has(e.tree)) {
+            // Вопрос с безопасным дефолтом не блокирует волну и не идёт в простой (BL-0207).
+            if (e.safe)
+                continue;
             if (!open.has(e.tree))
                 open.set(e.tree, e.at);
             continue;
@@ -295,6 +314,10 @@ export function epicCounters({ epic, events, runs, from, to }) {
     const rep = sameCodeRepeats(fin), repRuns = rep.flatMap((g) => g.extra), lost = fin.filter((r) => LOST.has(r.status));
     const qKeys = new Set([...slotKeys, "orchestrator@" + epic.id]), waits = questionWaits(qKeys, events, to);
     const qIn = waits.filter((w) => w.from <= to && (w.to === null || w.to >= from));
+    // Очередь: сколько прогон ждал от постановки до старта. Инфраструктура — окружение, а не код правки.
+    const queued = fin.filter((r) => r.queuedAt && r.startedAt && r.startedAt >= r.queuedAt);
+    const qWait = queued.map((r) => (r.startedAt - r.queuedAt) / 60000);
+    const infra = fin.filter((r) => r.envFail || r.infra);
     return {
         runs: fin.length,
         runMin: sum(fin),
@@ -314,7 +337,7 @@ export function epicCounters({ epic, events, runs, from, to }) {
         },
         lost: { runs: lost.length, min: sum(lost) },
         questions: {
-            n: events.filter((e) => e.type === "owner.question" && qKeys.has(e.tree) && e.at >= from && e.at <= to)
+            n: events.filter((e) => e.type === "owner.question" && !e.safe && qKeys.has(e.tree) && e.at >= from && e.at <= to)
                 .length,
             waits: waits.filter((w) => w.from >= from && w.from <= to).length,
             waitMin: Math.round(qIn.reduce((s, w) => s + clip(w.from, w.to === null ? to : w.to, from, to), 0) / 60000),
@@ -327,6 +350,15 @@ export function epicCounters({ epic, events, runs, from, to }) {
                 }))
                 .sort((a, b) => b.min - a.min)
                 .slice(0, 5),
+        },
+        queue: {
+            n: qWait.length,
+            waitMin: Math.round(qWait.reduce((s, x) => s + x, 0)),
+            medianMin: Math.round(median(qWait) || 0),
+        },
+        infra: {
+            runs: infra.length,
+            min: sum(infra),
         },
         regress: {
             runs: reg.length,
@@ -390,6 +422,12 @@ export function epicProgress({ epic, events, runs, now = Date.now(), windowMs = 
             w.openTo = Math.min(w.openTo, rel);
     }
     const open = tl.filter((w) => w.openFrom !== null).map((w) => [w.openFrom, w.openTo]);
+    // Метрики управления: WIP — открытые волны сейчас, cycle — от первого действия до последнего влива волны.
+    const wip = tl.filter((w) => w.openFrom !== null && w.openTo === Infinity).length;
+    const cycles = tl
+        .filter((w) => w.openFrom !== null && w.merges.length)
+        .map((w) => (w.merges[w.merges.length - 1] - w.openFrom) / 60000)
+        .filter((n) => n > 0);
     const firstMerge = Math.min(...tl.flatMap((w) => w.merges), Infinity);
     const standRuns = runs.filter((r) => STAND_TREE.test(r.tree || "") && r.startedAt && r.startedAt >= firstMerge && !myRuns.includes(r));
     const runSpan = (r) => [r.startedAt, r.endedAt || (["running"].includes(r.status) ? to : r.startedAt)];
@@ -496,6 +534,8 @@ export function epicProgress({ epic, events, runs, now = Date.now(), windowMs = 
     return {
         epic: epic.id, from, to, windowH: Math.round(windowMs / 3600e3),
         ready, readyWaveH: Math.round(readyMs / 3600e3 * 10) / 10, readyNow: ready.filter((r) => r.mergedAt === null).length,
+        wip,
+        cycle: { n: cycles.length, medianMin: Math.round(median(cycles) || 0), p90Min: Math.round(percentile(cycles, 0.9) || 0) },
         idle: { min: idleMin, openMin: Math.round(openMs / 60000), share: openMs ? Math.round(idleMin * 60000 / openMs * 100) : 0, spans: idle.slice(-12) },
         commands, restarts, owner, tokens,
         counters: epicCounters({ epic, events: evs, runs, from, to }),

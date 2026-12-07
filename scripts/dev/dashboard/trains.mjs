@@ -173,6 +173,7 @@ export function nextWagonText({ tag, prev = "", wave, title = "", plan = "", pre
 }
 
 const issuing = new Set();
+const noPlanTold = new Set();
 
 export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
     if (!t || !t.train || !wave)
@@ -204,6 +205,23 @@ export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
             if (!s.ok)
                 return { ok: false, why: "ветка поезда не подтянула staging: " + (s.skip || s.fail || "конфликт") };
         }
+        // План вагона — до выдачи: без него агент начнёт код по памяти, а автосохранение могло не дойти (BL-0094).
+        let plan = "";
+        try {
+            plan = (wagonPlanFile(t, wave) || "").replace(/\\/g, "/");
+        }
+        catch { }
+        if (!plan && !DRY) {
+            const nk = t.key + "|" + wave;
+            if (!noPlanTold.has(nk)) {
+                noPlanTold.add(nk);
+                logEvent("train.issue.noplan", { tree: t.key, wave, by });
+                const msg = "[Диспетчерская, поезд " + t.tag + "] Плана вагона " + wave + " в папке оркестратора не нашлось — вагон не выдаю. " +
+                    "Проверьте, что план записан и сохранён, потом выдайте вагон снова.";
+                sendWhenFree(t.key, msg);
+            }
+            return { ok: false, why: "план вагона " + wave + " не найден — вагон не выдан" };
+        }
         markIssued(t.key, wave);
         const reg = ((x && x.wagons) || []).find((z) => z.wave === wave) || {};
         if (x)
@@ -212,11 +230,6 @@ export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
         if (DRY)
             return { ok: true, why: "сухой режим: вагон отмечен выданным, агент не запускается" };
         if (agentSession(t.key)) {
-            let plan = "";
-            try {
-                plan = (wagonPlanFile(t, wave) || "").replace(/\\/g, "/");
-            }
-            catch { }
             sendWhenFree(t.key, nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets: reg.presets || [] }));
             return { ok: true, why: "вагон " + wave + " отдан агенту поезда в его сессию" };
         }

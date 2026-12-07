@@ -220,6 +220,15 @@ async function mergedTreeChecksRun(t) {
 
 /** Действия конвейера: влив в staging — ядро; выкат стенда и прода — модуль release. */
 export const PIPELINE_ACTIONS = ["merge", "deploy-staging", "release"];
+
+/**
+ * Станция пройдена, если она есть и done. Станции нет — она снята как ненужная (stagesOf отбрасывает optional),
+ * значит влив не блокирует. Иначе карточка говорит «регресс пройден», а preflight красит влив красным.
+ */
+export const stageSatisfied = (stages, id) => {
+    const s = (stages || []).find((x) => x && x.id === id);
+    return s ? !!s.done : true;
+};
 export const releaseAction = (action) => action === "deploy-staging" || action === "release";
 
 /**
@@ -314,19 +323,25 @@ async function preflightRun(action, slotKey, opt = {}) {
         }
         {
             const st = snapNow() && snapNow().trees.find((x) => x.key === slotKey), rg = st && (st.stages || []).find((x) => x.id === "regress");
-            c.push(chk("regress", !!rg && rg.done, "регресс по тронутым путям пройден (или снят вручную)", rg && !rg.done ? rg.hint : ""));
+            // Станции нет в списке — значит, она снята как «проверять нечего» (stagesOf отбрасывает optional).
+            // Раньше preflight требовал станцию и красил влив красным, хотя карточка уже говорила «регресс пройден».
+            const rgDone = stageSatisfied(st && st.stages, "regress");
+            c.push(chk("regress", rgDone, "регресс по тронутым путям пройден (или снят вручную)", rg && !rg.done ? rg.hint : !rg ? "станции нет: тронутые пути не задевают соседей" : ""));
             const rw = st && (st.stages || []).find((x) => x.id === "review");
+            const rwDone = stageSatisfied(st && st.stages, "review");
             if (enabled("review"))
                 c.push(
                     chk(
                         "review",
-                        !!rw && rw.done,
+                        rwDone,
                         "независимое ревью «ЗА» на нынешнем коде (или принято вручную)",
                         rw && !rw.done
                             ? st.review && st.review.verdict
                                 ? "ревьюер: " + st.review.verdict + (st.review.fresh ? "" : ", код с тех пор менялся")
                                 : "ревью ещё не было: «▶ Ревью» на линии слота"
-                            : "",
+                            : !rw
+                              ? "станции нет: ревью не требуется"
+                              : "",
                     ),
                 );
         }

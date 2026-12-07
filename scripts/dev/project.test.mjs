@@ -200,7 +200,7 @@ test("нормализация: запреты проекта добавляют
 test("нормализация: у Codex модели по умолчанию пустые, машина local есть всегда", () => {
   const raw = demo(); raw.agent = { runtime: "codex" }; delete raw.machines
   const p = normalizeProject(raw, { cpus: 2 })
-  assert.deepEqual(p.agent.models, { orch: "", slot: "", review: "" })
+  assert.deepEqual(p.agent.models, { orch: "", slot: "", review: "", reviewB: "", visual: "" })
   assert.equal(p.machines.local.workers, 1)
   assert.equal(p.machines.local.label, "Эта машина")
 })

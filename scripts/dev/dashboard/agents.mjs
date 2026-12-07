@@ -24,7 +24,7 @@ import { fallbackModel, freeLimitRecent, isFreeModel, isLimitError, markFreeLimi
 import { readJson, saveJson } from "./store.mjs"
 import { S } from "./state.mjs"
 import { jobList } from "./jobs.mjs"
-import { DATA, DRY, FINAL, HERE, logEvent, settings, short, sleep } from "./config.mjs"
+import { DATA, DRY, FINAL, HERE, ROOT, logEvent, settings, short, sleep } from "./config.mjs"
 import { ORCH_TRAINS_RULE, isTrain, normWave, trainCommitWaves } from "./train-rules.mjs"
 import { TREES, epicById, epicOfKey, isOrch, openEpics, orchOfKey, treeByKey, trainWaveOf } from "./trees.mjs"
 import { exists } from "./git.mjs"
@@ -35,6 +35,7 @@ import { kick, touchSnap } from "./snapshot.mjs"
 import { agentChanged, bumpVer } from "./events.mjs"
 import { noteFetch } from "./digest-ledger.mjs"
 import { orchPrimer, toolsSection } from "./prompt.mjs"
+import { DESK_KEY, isDesk } from "./desk-rules.mjs"
 import { prompt } from "../prompts.mjs"
 import { brief } from "./epic-journal.mjs"
 import { selfCommitMode, selfCommitOn, selfCommitRule } from "./commit-rules.mjs"
@@ -89,7 +90,8 @@ export function epicAgentOf(key) {
 export function runtimeNameFor(key, project = PROJECT) {
   const per = (project.agent && project.agent.runtimes) || {}
   const epic = (epicAgentOf(key).runtimes) || {}
-  const role = isOrch(key) || isBacklogKey(key) ? "orch" : "slot"
+  // Пульт — роль оркестратора: тот же харнес и та же модель (DeepSeek Flash на подписке Go), но своя папка — диспетчерская.
+  const role = isOrch(key) || isBacklogKey(key) || isDesk(key) ? "orch" : "slot"
   return slotRuntime(key) || epic[role] || per[role] || project.agent.runtime
 }
 
@@ -106,10 +108,16 @@ export function slotModel(key) {
 }
 
 /** Модель агента: выбор в чате → модель слота → настройки страницы → конфиг проекта. Агент бэклога — как оркестратор. */
-export const modelFor = (key, model = "") => String(model || "").trim() || process.env.DASH_TEST_MODEL ||
+export const modelFor = (key, model = "") =>
+  String(model || "").trim() ||
+  process.env.DASH_TEST_MODEL ||
   slotModel(key) ||
   epicModelOf(key) ||
-  (isBacklogKey(key) ? settings.modelBacklog || settings.modelOrch || DEFAULT_MODEL.orch : isOrch(key) ? settings.modelOrch || DEFAULT_MODEL.orch : settings.modelSlot || DEFAULT_MODEL.slot)
+  (isBacklogKey(key)
+    ? settings.modelBacklog || settings.modelOrch || DEFAULT_MODEL.orch
+    : isOrch(key) || isDesk(key)
+      ? settings.modelOrch || DEFAULT_MODEL.orch
+      : settings.modelSlot || DEFAULT_MODEL.slot)
 
 /** Модель роли из настроек эпика (`epic.agent.models.<роль>`): свой эпик — свои модели, конфиг проекта не трогаем. */
 export function epicModelOf(key) {
@@ -175,8 +183,14 @@ function orchSystemPrompt(key) {
 }
 
 /** Системная подсказка роли: оркестратор, агент бэклога или исполнитель слота (персона + правила передачи и коммита). */
+/** Пульт: агент правит код самой диспетчерской в её папке установки, а не проект. */
+function deskSystemPrompt() {
+  return [prompt("desk-system", { desk: fwd(ROOT), main: fwd(MAIN) }), toolsSection()].join("\n\n")
+}
+
 export function agentSystemPrompt(key) {
   if (isBacklogKey(key)) return backlogPrompt()
+  if (isDesk(key)) return deskSystemPrompt()
   if (isOrch(key)) return orchSystemPrompt(key)
   const persona = readPersona()
   return [persona,
@@ -328,7 +342,7 @@ export const agents = new Map() // ключ → агент
 /** Последняя сессия рантайма для папки (продолжение, когда своей записи в agents.json нет). */
 export const latestSession = (cwd) => cwd ? runtime().latestSession(cwd) : null
 /** Рабочая папка агента: у агента бэклога — своё дерево кода, у остальных — папка дерева, если она уже есть на диске. */
-export const agentCwd = (key) => { if (isBacklogKey(key)) return BACKLOG_WT; const t = treeByKey(key); return t && exists(t.path) ? t.path : null }
+export const agentCwd = (key) => { if (isDesk(key)) return ROOT; if (isBacklogKey(key)) return BACKLOG_WT; const t = treeByKey(key); return t && exists(t.path) ? t.path : null }
 
 // ───────────────────────────── лента агента ─────────────────────────────
 
@@ -746,15 +760,18 @@ function makeRoom(key) {
     releaseShared(a.key); stopAgent(a)
   }
   const own = live(), limit = PROJECT.limits.slots
+  // BL-0232: чужой эпик место не отдаёт. При пределе новый слот встаёт в очередь, а не гасит молчащего соседа.
+  const myEpic = (epicOfSlot(key) || {}).id || ""
+  const sameEpic = (a) => ((epicOfSlot(a.key) || {}).id || "") === myEpic
   if (own.length >= limit) {
-    const a = evictable(own)
+    const a = myEpic ? evictable(own, { sameEpic }) : null
     if (!a) throw new Error(`предел агентов слотов проекта — ${limit} (\`limits.slots\`), все в работе: ${own.map((x) => x.key).join(", ")}. Агент запустится, когда один из них закончит ход`)
     yieldPlace(a, "предел проекта " + limit)
   }
   if (!SHARED) return
   let r = takePlace(SHARED.dir, SHARED.slots, { project: PROJECT.name, key })
   if (!r.ok) {
-    const a = evictable(live())
+    const a = myEpic ? evictable(live(), { sameEpic }) : null
     if (a) { yieldPlace(a, "общий предел дома " + SHARED.slots); r = takePlace(SHARED.dir, SHARED.slots, { project: PROJECT.name, key }) }
   }
   if (!r.ok) {
@@ -779,7 +796,9 @@ export async function startAgent(key, { resume = false, model = "" } = {}) {
   if (mem && mem.freeCommitGB < 1.5) throw new Error(`мало памяти для агента: свободно ${mem.freeCommitGB.toFixed(1)} ГБ лимита выделения (нужно ~1,5)`)
   if (slotAgentKey(key)) makeRoom(key)
   const prevS = sessions()[key]
-  const sid = resume && !process.env.DASH_TEST_NO_RESUME ? (prevS && prevS.id) || (rt.latestSession(cwd) || {}).id || null : null // DASH_TEST_NO_RESUME — пробы не трогают настоящие сессии
+  // Пульт не подхватывает чужую сессию из папки репозитория: только свою запись в agents.json.
+  const latest = isDesk(key) ? null : rt.latestSession(cwd)
+  const sid = resume && !process.env.DASH_TEST_NO_RESUME ? (prevS && prevS.id) || (latest || {}).id || null : null // DASH_TEST_NO_RESUME — пробы не трогают настоящие сессии
   model = modelFor(key, model)
   // Бесплатная модель и лимит уже ловили в этом процессе — не тратим ход на заведомый отказ, стартуем на резерве.
   let presetFallback = ""
@@ -857,7 +876,7 @@ export async function ensureAgent(key, model = "") {
   if (DRY) throw new Error("сухой режим: агенты не запускаются")
   let a = agents.get(key)
   if (a && !a.dead) return a
-  const hadSession = !!sessions()[key] || !!latestSession(agentCwd(key))
+  const hadSession = !!sessions()[key] || (!isDesk(key) && !!latestSession(agentCwd(key)))
   a = await startAgent(key, { resume: hadSession, model })
   if (hadSession && !process.env.DASH_TEST_NO_RESUME) {
     // Продолжение сессии падает не сразу, а через мгновение после запуска (сессия занята другим окном, запись повреждена):
@@ -1025,7 +1044,7 @@ export function agentActivity(a) {
 export const agentPublic = (key) => {
   const a = agents.get(key),
     cwd = agentCwd(key),
-    last = cwd ? sessions()[key] || latestSession(cwd) : null,
+    last = cwd ? sessions()[key] || (isDesk(key) ? null : latestSession(cwd)) : null,
     live = !!a && !a.dead
   const committing = live && a.busy && !!a.commitUntil && a.commitUntil > Date.now()
   let caps = null

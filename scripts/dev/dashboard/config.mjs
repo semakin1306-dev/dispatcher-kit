@@ -16,6 +16,8 @@ import { fileURLToPath } from "node:url"
 if (process.env.PORT && !process.env.DASH_KEEP_PORT) delete process.env.PORT
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url))
+/** Корень репозитория диспетчерской: папка чата «Пульт», где агент правит саму диспетчерскую. */
+export const ROOT = path.resolve(HERE, "../../..")
 
 /** Занятые локальные порты. Новый сервер берёт порт, которого здесь нет, и дописывает его сюда. Все — 127.0.0.1. */
 export const LOCAL_PORTS = {

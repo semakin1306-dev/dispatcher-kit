@@ -457,21 +457,36 @@ export async function openPipeline(action, slot, service) {
         return toast(e.message);
     }
     const checks = pf.checks.map((c) => `<span>${c.ok === true ? "✅" : c.ok === false ? "❌" : "ℹ️"}</span><span>${esc(c.text)}${c.detail && c.ok !== true ? `<div class="d">${esc(c.detail)}</div>` : ""}</span>`).join("");
-    const prod = action === "release", soft = action === "merge" && !pf.ok && pf.checks.every((c) => c.ok !== false || ["regress", "review", "sec"].includes(c.id));
+    // Мягкие проверки: их можно прогнать или снять словом владельца. Жёсткие (конфликт, незакоммиченное, порядок) — нет.
+    const SOFT_CHECKS = new Set(["regress", "review", "sec", "done"]);
+    const SOFT_LABELS = { regress: "регресс", review: "ревью", sec: "гарды", done: "доклад «ГОТОВО»" };
+    const prod = action === "release", soft = action === "merge" && !pf.ok && pf.checks.every((c) => c.ok !== false || SOFT_CHECKS.has(c.id));
+    const missing = pf.checks.filter((c) => c.ok === false && SOFT_CHECKS.has(c.id));
+    const runBtns = [
+        missing.some((c) => c.id === "regress") ? `<button class="sm primary" data-act="runregress" data-tree="${esc(slot)}" title="Прогнать регресс по тронутым путям на нынешнем коде">▶ Регресс</button>` : "",
+        missing.some((c) => c.id === "review") ? `<button class="sm primary" data-act="runreview" data-tree="${esc(slot)}" title="Независимый ревьюер, только чтение; вердикт ЗА / ВОПРОСЫ / ПРОТИВ">▶ Ревью</button>` : "",
+        missing.some((c) => c.id === "sec") ? `<button class="sm primary" data-act="rungards" data-tree="${esc(slot)}" title="Прогнать гарды на нынешнем коде">▶ Гарды</button>` : "",
+    ].filter(Boolean).join("");
     $("mb").innerHTML = `<h3>${t ? t.emoji + " " : ""}${TITLES[action] || action}</h3>
     ${prod ? '<div class="warnbox"><b>Это живой прод.</b> Выкат подействует сразу.</div>' : ""}
+    <div class="sub" style="font-size:11.5px;margin:-2px 0 7px">Это проверка: пульт только считает условия и показывает команду. Ничего не выполнено, пока не нажмёте «Выполнить».</div>
+    ${prod ? '<div class="sub" style="font-size:11.5px;margin:-2px 0 7px">Второй глаз: приёмка на стенде, слово ВЫКАТ и проверки выше — три разных подтверждения.</div>' : ""}
     <div class="ck">${checks}</div><div class="cmd">${esc(pf.cmd || (CMDS[action] ? CMDS[action](t) : action))}</div>
     ${prod ? '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="acc"> Принято на стенде, дерево main будет совпадать с проверенным staging</label><input type="text" id="word" placeholder="введите слово: ВЫКАТ" autocomplete="off">' : ""}
-    ${soft ? '<div class="warnbox">Не выполнены только проверки (регресс, ревью, гарды). Их можно снять своим решением: «Влить всё равно». Конфликт, незакоммиченное и порядок волн так не снимаются.</div>' : ""}
-    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="ghost" data-act="mclose">Отмена</button>${action === "merge" && pf.checks.some((c) => c.id === "conflict" && c.ok === false) ? `<button class="primary" data-act="slotsync" data-tree="${esc(slot)}" title="Влить staging в ветку волны: конфликт — откат и список файлов агенту слота">⤓ Подтянуть staging</button>` : ""}${soft ? '<button id="force" class="danger">Влить всё равно</button>' : ""}<button id="ok" class="${prod ? "danger" : "primary"}" ${pf.ok ? "" : "disabled"}>${pf.ok ? "Выполнить" : "Условия не выполнены"}</button></div>`;
+    ${soft ? `<div class="warnbox">Не выполнены только проверки: ${missing.map((c) => SOFT_LABELS[c.id] || c.id).join(", ")}. Их можно прогнать ниже или снять своим решением: «Влить всё равно». Конфликт, незакоммиченное и порядок волн так не снимаются.${runBtns ? `<div class="chips" style="margin-top:7px">${runBtns}<span class="sub" style="font-size:11px">Прогнать недостающие проверки, не снимая их.</span></div>` : ""}</div>` : ""}
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="ghost" data-act="mclose">Отмена</button>${action === "merge" && pf.checks.some((c) => c.id === "conflict" && c.ok === false) ? `<button class="primary" data-act="slotsync" data-tree="${esc(slot)}" title="Влить staging в ветку волны: конфликт — откат и список файлов агенту слота">⤓ Подтянуть staging</button>` : ""}${soft ? '<button id="force" class="danger">Влить всё равно</button>' : `<button id="ok" class="${prod ? "danger" : "primary"}" ${pf.ok ? "" : "disabled"}>${pf.ok ? "Выполнить" : "Условия не выполнены"}</button>`}</div>`;
     $("modal").classList.add("on");
     {
         const sb = $("mb").querySelector('[data-act="slotsync"]');
         if (sb)
             sb.addEventListener("click", () => $("modal").classList.remove("on"));
+        // Прогнать недостающую проверку: окно закрываем, чтобы не смотреть на устаревший красный крестик.
+        // Само действие ставит делегированный обработчик main.js — закрытие ему не мешает.
+        for (const b of $("mb").querySelectorAll('[data-act="runregress"],[data-act="runreview"],[data-act="rungards"]'))
+            b.addEventListener("click", () => $("modal").classList.remove("on"));
     }
     const ok = $("ok"), sync = () => {
-        if (prod)
+        if (prod && ok)
             ok.disabled = !(pf.ok && $("acc").checked && $("word").value === "ВЫКАТ");
     };
     if (prod) {
@@ -479,21 +494,22 @@ export async function openPipeline(action, slot, service) {
         $("word").oninput = sync;
         sync();
     }
-    ok.onclick = async () => {
-        ok.disabled = true;
-        ok.innerHTML = SPIN + " выполняю…";
-        try {
-            const j = await call("/api/pipeline", { action, slot, service, confirm: prod ? $("word").value : undefined, accepted: prod ? $("acc").checked : undefined });
-            $("modal").classList.remove("on");
-            await refresh(true);
-            openLog(j.id);
-        }
-        catch (e) {
-            toast(e.message);
-            ok.disabled = false;
-            ok.textContent = "Выполнить";
-        }
-    };
+    if (ok)
+        ok.onclick = async () => {
+            ok.disabled = true;
+            ok.innerHTML = SPIN + " выполняю…";
+            try {
+                const j = await call("/api/pipeline", { action, slot, service, confirm: prod ? $("word").value : undefined, accepted: prod ? $("acc").checked : undefined });
+                $("modal").classList.remove("on");
+                await refresh(true);
+                openLog(j.id);
+            }
+            catch (e) {
+                toast(e.message);
+                ok.disabled = false;
+                ok.textContent = "Выполнить";
+            }
+        };
     if (soft)
         $("force").onclick = async () => {
             const f = $("force");
@@ -524,24 +540,61 @@ function forceBar(tree, wave) {
     }).join(", "))}</button></div>`;
 }
 
+/**
+ * Паспорт волны: план, diff, проверки и стенд/прод в одной шторке. Раньше план открывался отдельно, diff — в другой
+ * панели, а проверки — в станциях; на одно решение приходилось собирать пазл. Данные только читаются.
+ */
 export async function openWagonPlan(tree, wave) {
     const box = $("mb");
     if (!box)
         return;
     box.className = "mb wplan";
-    box.innerHTML = `<div class="wph"><h3>${esc(wave)}</h3><button class="ghost" data-act="mclose">Закрыть ✕</button></div><div class="sub">${SPIN} читаю план…</div>`;
+    box.innerHTML = `<div class="wph"><h3>${esc(wave)} · паспорт волны</h3><button class="ghost" data-act="mclose">Закрыть ✕</button></div><div class="sub">${SPIN} читаю план и diff…</div>`;
     $("modal").classList.add("on");
-    try {
-        const r = await call("/api/wagon-plan?tree=" + encodeURIComponent(tree) + "&wave=" + encodeURIComponent(wave));
-        const body = String(r.text || "").replace(/^---\n[\s\S]*?\n---\n/, "");
-        const head = (/^---\n([\s\S]*?)\n---\n/.exec(String(r.text || "")) || [])[1] || "";
-        const meta = Object.fromEntries(head.split("\n").map((l) => /^(\w[\w-]*):\s*(.+)$/.exec(l)).filter(Boolean).map((m) => [m[1], m[2]]));
-        const chips = [meta.train && "поезд " + meta.train, meta.backlog && "бэклог " + meta.backlog.replace(/[[\]]/g, ""), (meta.after || (r.after || []).join(", ")) && "после " + (meta.after || (r.after || []).join(", ")), meta.status && "статус: " + meta.status].filter(Boolean);
-        box.innerHTML = `<div class="wph"><h3>${esc(wave)} · ${esc(r.title || "")}</h3><button class="ghost" data-act="mclose">Закрыть ✕</button></div>
+    const [pr, cr] = await Promise.allSettled([
+        call("/api/wagon-plan?tree=" + encodeURIComponent(tree) + "&wave=" + encodeURIComponent(wave)),
+        call("/api/changes?tree=" + encodeURIComponent(tree)),
+    ]);
+    if (pr.status !== "fulfilled") {
+        box.innerHTML = `<div class="wph"><h3>${esc(wave)} · паспорт волны</h3><button class="ghost" data-act="mclose">Закрыть ✕</button></div><div class="warnbox">${esc(pr.reason && pr.reason.message || String(pr.reason || "план не прочитан"))}</div>`;
+        return;
+    }
+    const r = pr.value, chg = cr.status === "fulfilled" ? cr.value : null;
+    const body = String(r.text || "").replace(/^---\n[\s\S]*?\n---\n/, "");
+    const head = (/^---\n([\s\S]*?)\n---\n/.exec(String(r.text || "")) || [])[1] || "";
+    const meta = Object.fromEntries(head.split("\n").map((l) => /^(\w[\w-]*):\s*(.+)$/.exec(l)).filter(Boolean).map((m) => [m[1], m[2]]));
+    const chips = [meta.train && "поезд " + meta.train, meta.backlog && "бэклог " + meta.backlog.replace(/[[\]]/g, ""), (meta.after || (r.after || []).join(", ")) && "после " + (meta.after || (r.after || []).join(", ")), meta.status && "статус: " + meta.status].filter(Boolean);
+    const t = treeOf(tree), stages = stagesOf(t || {});
+    const stageRow = (s) => `<div class="wpchk ${s.done ? "ok" : ""}"><span class="g">${s.done ? "✓" : s.source === "manual" ? "✕" : "·"}</span><span class="l">${esc(s.label)}</span><span class="sub">${esc(s.hint || "")}</span></div>`;
+    const vchips = Object.entries((t && t.verdict) || {}).map(([k, v]) => `<span class="chip">${esc(k)}: ${esc(String(v))}</span>`).join("");
+    const jobs = (S.jobs || []).filter((j) => j.tree === tree).slice(-8);
+    const jobsHtml = jobs.length
+        ? `<div class="sub" style="margin-top:9px">последние прогоны</div>${jobs.map((j) => `<div class="wpj"><span class="mono">${esc(j.id)}</span><span class="l">${esc(j.label || j.task)}</span>${chipOf(j)}</div>`).join("")}`
+        : '<div class="sub" style="margin-top:9px">прогонов этой волны ещё не было</div>';
+    const fileRow = (f) => `<div class="wpf"><span class="c ${fcls(f.code)}">${esc(f.code)}</span><span class="p mono">${esc(f.path)}</span><span class="n">${f.add != null ? "+" + f.add : ""}${f.del != null ? " −" + f.del : ""}</span></div>`;
+    const diffHtml = chg
+        ? `<div class="sub">рабочая копия: ${(chg.work || []).length} · в ветке: ${(chg.branch_files || []).length}</div>
+           ${(chg.work || []).slice(0, 30).map(fileRow).join("") || '<div class="sub">незакоммиченного нет</div>'}
+           ${(chg.branch_files || []).length ? `<div class="sub" style="margin-top:8px">в ветке</div>${(chg.branch_files || []).slice(0, 30).map(fileRow).join("")}` : ""}`
+        : '<div class="sub">diff не получен — откройте «Изменения» в ветке</div>';
+    const ship = stages.filter((s) => /стенд|приём|прод|staging/i.test(s.label || "") || ["stand", "accept", "prod"].includes(s.id));
+    const shipHtml = ship.length ? ship.map(stageRow).join("") : '<div class="sub">станции стенда и прода в этой установке не включены</div>';
+    const panes = {
+        plan: `<div class="mdv wpmd">${mdDoc(body)}</div><div class="sub wpfile">${esc(r.file || "")}</div>`,
+        diff: diffHtml,
+        checks: `${vchips ? `<div class="chips" style="margin-bottom:7px">${vchips}</div>` : ""}${stages.map(stageRow).join("")}${jobsHtml}`,
+        ship: shipHtml,
+    };
+    box.innerHTML = `<div class="wph"><h3>${esc(wave)} · ${esc(r.title || "паспорт волны")}</h3><button class="ghost" data-act="mclose">Закрыть ✕</button></div>
       ${chips.length ? `<div class="wpchips">${chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}</div>` : ""}
-      ${forceBar(tree, wave)}<div class="mdv wpmd">${mdDoc(body)}</div><div class="sub wpfile">${esc(r.file || "")}</div>`;
-    }
-    catch (e) {
-        box.innerHTML = `<div class="wph"><h3>${esc(wave)}</h3><button class="ghost" data-act="mclose">Закрыть ✕</button></div><div class="warnbox">${esc(e.message || String(e))}</div>`;
-    }
+      ${forceBar(tree, wave)}
+      <div class="wptabs">${[["plan", "План"], ["diff", "Diff"], ["checks", "Проверки"], ["ship", "Стенд и прод"]].map(([k, l], i) => `<button class="${i === 0 ? "on" : ""}" data-wp="${k}">${l}</button>`).join("")}</div>
+      <div class="wppanes">${Object.entries(panes).map(([k, v], i) => `<div class="wpane ${i === 0 ? "on" : ""}" data-wpp="${k}">${v}</div>`).join("")}</div>`;
+    for (const b of box.querySelectorAll("[data-wp]"))
+        b.onclick = () => {
+            for (const x of box.querySelectorAll("[data-wp]"))
+                x.classList.toggle("on", x === b);
+            for (const p of box.querySelectorAll("[data-wpp]"))
+                p.classList.toggle("on", p.dataset.wpp === b.dataset.wp);
+        };
 }

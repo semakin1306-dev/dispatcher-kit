@@ -17,6 +17,7 @@ import { MAIN } from "../slots.mjs";
 
 const { preflight, recipe } = late("pipeline.mjs", ["preflight", "recipe"]);
 const { enqueue } = late("runner.mjs", ["enqueue"]);
+const { autoChain } = late("autochain.mjs", ["autoChain"]);
 // Автовлив и автоподтягивание включаются только явно (settings.json); по умолчанию выключены.
 export const autoMergeOn = () => settings.autoMerge === true;
 export const autoSyncOn = () => settings.autoSyncConflict === true;
@@ -63,6 +64,12 @@ export async function autoMerge(key, why = "автопоезд") {
             if (refused.get(key) !== sig) {
                 refused.set(key, sig);
                 logEvent("merge.auto.refused", { tree: key, why, detail: bad.map((c) => c.text + (c.detail ? " (" + c.detail + ")" : "")).join("; ").slice(0, 300) });
+                // Недостающую станцию влива ставим сами: иначе отказ называет факт, но ничего не делает (BL-0219).
+                const fixable = bad.filter((c) => ["build", "tests", "guards", "review", "regress"].includes(c.id));
+                if (fixable.length) {
+                    logEvent("merge.auto.refill", { tree: key, checks: fixable.map((c) => c.id) });
+                    setTimeout(() => autoChain(key, "автовлив: недостаёт " + fixable.map((c) => c.id).join(", ")).catch(() => { }), 3000);
+                }
             }
             return { ok: false, why: "проверка влива: " + bad.map((c) => c.text).join("; ") };
         }

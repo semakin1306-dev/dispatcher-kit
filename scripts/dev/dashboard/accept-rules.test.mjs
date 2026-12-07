@@ -128,6 +128,44 @@ describe("вывод прогона: метки [iN] → пункты", () => {
     });
 });
 
+describe("приёмка: пустая спека, «руками владельца», каскад пропусков и чужое красное staging", () => {
+    test("спека приёмки не написана — это задача дописать, а не «всё руками»", () => {
+        const w = { tag: "П1", key: "wv0001-a", wave: "WV-0001" }, due = Date.UTC(2026, 11, 8, 9, 0);
+        const t = R.acceptAskText(w, { runnable: true, specGlob: "e2e/**/*.accept.spec.ts", specDueAt: due });
+        assert.match(t, /допиши спеку приёмки/);
+        assert.match(t, /2026-12-08 09:00 UTC/);
+        assert.doesNotMatch(t, /Пометь ВСЕ пункты/);
+        assert.match(t, /руками владельца/);
+        assert.equal(R.acceptSpecDue(1000, 2000), 3000);
+    });
+    test("ручной пункт про деньги/почту — «руками владельца», авто с той же темой — нет", () => {
+        const r = R.parseChecklist(
+            "```checklist\n- i1 | /balance | пополнить баланс на стенде | сумма выросла | руками\n" +
+                "- i2 | /mail | письмо пришло | есть в инбоксе | авто\n" +
+                "- i3 | /orders | открыть список | строки видны | руками\n```",
+        );
+        assert.deepEqual(r.items.map((x) => [x.id, x.role || ""]), [["i1", "owner"], ["i2", ""], ["i3", ""]]);
+    });
+    test("перепрогон красных берёт и пропущенные той же serial-спеки; итог с пропуском — неполный", () => {
+        const items = [
+            { id: "i1", how: "auto", auto: { st: "bad" } },
+            { id: "i2", how: "auto", auto: { st: "skip" } },
+            { id: "i3", how: "manual", state: "todo" },
+        ];
+        assert.deepEqual(R.rerunItemIds(items), ["i1", "i2"]);
+        assert.deepEqual(R.rerunItemIds([{ id: "i1", how: "auto", auto: { st: "skip" } }]), [], "без красного пропуск не гоняем");
+        assert.deepEqual(R.runIncomplete({ skip: 2 }), { incomplete: true, why: "пропущено 2 — не проверено" });
+        assert.deepEqual(R.runIncomplete({ skip: 0 }), { incomplete: false, why: "" });
+    });
+    test("чужое красное staging: свой эпик — не блокирует, чужой или без атрибуции — блокирует", () => {
+        const red = { "a.spec.ts": { jobId: "j1" }, "b.spec.ts": { jobId: "j2" }, "c.spec.ts": { jobId: "j3" } };
+        const epicOfJob = (id) => (id === "j1" ? "mine" : id === "j2" ? "other" : "");
+        assert.deepEqual(R.foreignStagingRed(red, { epic: "mine", epicOfJob }), ["b.spec.ts", "c.spec.ts"]);
+        assert.deepEqual(R.foreignStagingRed(red, { epic: "mine", epicOfJob: () => "mine" }), []);
+        assert.deepEqual(R.foreignStagingRed({}, { epic: "mine" }), []);
+    });
+});
+
 describe("приёмка: потолок вопросов и свежесть стенда", () => {
     test("потолок видит задачу вагона (accFor), а не только ключ слота", () => {
         const jobs = [
@@ -227,6 +265,16 @@ describe("итоги и напоминания", () => {
 function items2() {
     return R.parseChecklist(CHK).items.map((x) => ({ ...x, state: x.id === "i2" ? "bad" : "ok" }));
 }
+
+test("«на стенде» вагона — по его вливу, а не по последнему вливу дерева (уже выкаченные не лгут «не на стенде»)", () => {
+    // Дефект 06.12.2026: станция «На стенде» ставится по последнему вливу дерева; новый вагон гасил её всем,
+    // и WV-1238/1239… показывались «не на стенде», хотя были на стенде с прошлого выката.
+    const wagon = { train: true, wave: "WV-1238", standWaves: ["WV-1237", "WV-1238"], stages: [{ id: "stand", done: false }] };
+    assert.equal(R.accWaveOnStand(wagon), true, "влив вагона был до выката — на стенде");
+    assert.equal(R.accWaveOnStand({ ...wagon, wave: "WV-1295" }), false, "новый вагон после выката — не на стенде");
+    assert.equal(R.accWaveOnStand({ train: false, stages: [{ id: "stand", done: true }] }), true, "слот — по станции");
+    assert.equal(R.accWaveOnStand({ train: false, stages: [{ id: "stand", done: false }] }), false);
+});
 
 test("правила подтягивания staging живут в sync-rules.mjs, а не в модуле приёмки (ядро не зависит от приёмки)", () => {
     for (const k of ["conflictNext", "dirtyBlockers", "inEpic", "isSyncAsk", "parseSync", "syncConflictText", "syncDirtyText"])
@@ -344,5 +392,41 @@ describe("напоминания: одна команда — одна карт�
         assert.equal(R.remRepeatOf(list, seed, 60), null, "после закрытия был выкат");
         assert.equal(R.remRepeatOf(list, "npx old", 0), null, "убрана без времени (старый код) — не в счёт");
         assert.equal(R.remRepeatOf(list, "", 0), null);
+    });
+});
+
+describe("счётчики приёмки (acceptanceCounts)", () => {
+    test("волны приняты/не приняты/ждут и ручные пункты отдельно от авто", () => {
+        const waves = [{ key: "a" }, { key: "b" }, { key: "c" }];
+        const acc = {
+            a: { verdict: "accepted", items: [{ how: "auto", state: "todo" }, { how: "manual", state: "ok" }] },
+            b: { verdict: "rejected", items: [{ how: "manual", state: "bad" }, { how: "manual", state: "todo" }] },
+            c: { items: [{ how: "auto", state: "ok" }] },
+        };
+        assert.deepEqual(R.acceptanceCounts(waves, (t) => acc[t.key]), {
+            wavesTotal: 3, wavesAccepted: 1, wavesRejected: 1, wavesWaiting: 1,
+            manualTotal: 3, manualDone: 2, manualOk: 1, manualBad: 1,
+        });
+    });
+});
+
+describe("автоприёмка после выката (autoAcceptKeys)", () => {
+    const wave = (o = {}) => ({ key: "tr-x", onStand: true, verdict: null, items: [{ id: "i1" }], specs: ["wv-1.accept.spec.ts"], autoRun: null, ...o });
+    test("берёт волну на стенде, у которой есть чек-лист и спека, вердикта нет", () => {
+        assert.deepEqual(R.autoAcceptKeys([wave()], { standAt: 100 }), ["tr-x"]);
+    });
+    test("не берёт: не на стенде, без чек-листа, без спеки, с вердиктом, уже прогнанную на этом выкате", () => {
+        assert.deepEqual(R.autoAcceptKeys([
+            wave({ key: "a", onStand: false }),
+            wave({ key: "b", items: [] }),
+            wave({ key: "c", specs: [] }),
+            wave({ key: "d", verdict: "accepted" }),
+            wave({ key: "e", autoRun: { at: 100 } }),
+        ], { standAt: 100 }), []);
+    });
+    test("новый выкат — прогон заново; старый — нет", () => {
+        const w = wave({ autoRun: { at: 100 } });
+        assert.deepEqual(R.autoAcceptKeys([w], { standAt: 101 }), ["tr-x"]);
+        assert.deepEqual(R.autoAcceptKeys([w], { standAt: 99 }), []);
     });
 });

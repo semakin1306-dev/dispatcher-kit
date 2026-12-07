@@ -13,7 +13,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const OWNERS = {
     jobs: "jobs", seq: "jobs",
     snap: "snapshot", rebuilding: "snapshot", syncing: "snapshot",
-    inbox: "inbox",
+    inbox: "inbox", ownerAnswers: "inbox",
     memCache: "monitor", prevCpu: "monitor", sysNow: "monitor", topProcs: "monitor", stackNow: "monitor",
     procList: "monitor", cpuTop: "monitor", cpuTasks: "monitor", slotUsage: "monitor",
     EPICS: "trees", EPIC: "trees", epicsCache: "trees",
@@ -35,12 +35,12 @@ export const OWNERS = {
     slotDone: "slot-done",
     retro: "retro",
     saveTimer: "runner",
-    server: "boot", epicMtime: "boot",
+    server: "boot", epicMtime: "boot", pulseAt: "boot",
     backlog: "backlog",
     tg: "tg",
 };
 
-export const READ_ALLOW = {};
+export const READ_ALLOW = { "http→pulseAt": 3, "http→acc": 2, "relay→ownerAnswers": 1 };
 
 export function codeOnly(src) {
     let out = "", i = 0, prevSig = "";

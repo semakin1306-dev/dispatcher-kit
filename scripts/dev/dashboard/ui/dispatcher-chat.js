@@ -2,6 +2,7 @@
 // полем «входящих» и кнопкой «Обойти сейчас». Данные — GET /api/dispatcher-agent (поллинг), действия — POST туда же.
 import { S } from "./state.js";
 import { call, esc, mdFull, SPIN, toast } from "./core.js";
+import { attachText } from "./attach.js";
 
 export const DISP_KEY = "__dispatcher";
 const POLL_MS = 20e3;
@@ -108,20 +109,21 @@ export function mountDispPane(host) {
         pane.innerHTML = `<div class="ch-head"><span class="dspi">🛰</span><span class="chip" data-r="dstate">…</span><span class="sp"></span>
         <button type="button" class="sm" data-r="drun" title="Запустить обход сейчас, не дожидаясь таймера">▶ Обойти сейчас</button></div>
         <div class="ch-log"></div>
-        <form class="ch-in"><div data-r="dinbox"></div><div class="ch-box"><div class="ch-ta"><textarea rows="2" placeholder="Сообщение диспетчеру — прочитает первым пунктом на ближайшем обходе. Enter — отправить"></textarea></div>
+        <form class="ch-in"><div data-r="dinbox"></div><div class="ch-box"><div class="ch-atts" data-r="atts" hidden></div><div class="ch-ta"><textarea rows="2" placeholder="Сообщение диспетчеру — прочитает первым пунктом на ближайшем обходе. Enter — отправить, скриншот — Ctrl+V"></textarea></div>
         <div class="ch-bar"><span class="mute" style="font-size:11px">ответ — в журнале обхода</span><span class="sp"></span><button class="csend" type="submit" title="Отправить (Enter)">➤</button></div></div></form>`;
         const ta = pane.querySelector("textarea"), fm = pane.querySelector("form");
         const sendIt = async () => {
-            const text = ta.value.trim();
-            if (!text)
+            const text = ta.value.trim(), atts = attachText(DISP_KEY);
+            if (!text && !atts)
                 return;
             try {
-                await call("/api/dispatcher-agent", { op: "send", text });
+                await call("/api/dispatcher-agent", { op: "send", text: text + atts });
                 ta.value = "";
                 toast("Отправлено диспетчеру: прочитает на ближайшем обходе", true);
                 pollDispatcher();
             }
             catch (e) {
+                ta.value = text + atts;
                 toast("Не отправилось: " + e.message);
             }
         };

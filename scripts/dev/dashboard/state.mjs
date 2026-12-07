@@ -33,6 +33,7 @@ export const S = {
     orchHeld: null,
     mergeWait: null,
     inbox: null,
+    ownerAnswers: null,
     relayFactsTimer: null,
     relaySent: null,
     testReqs: null,
@@ -59,4 +60,5 @@ export const S = {
     ganttEvents: null,
     epicMtime: null,
     server: null,
+    pulseAt: 0,
 };

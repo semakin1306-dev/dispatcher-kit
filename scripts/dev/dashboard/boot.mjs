@@ -85,7 +85,7 @@ import { loadTrains } from "./trains.mjs"
 import { loadSlotDone } from "./slot-done.mjs"
 import { RETRO_AUTO_MS, loadRetro, retroAuto } from "./retro.mjs"
 import { hygieneRefresh } from "./worktree-hygiene.mjs"
-import { flushRuns, killTree, loadRuns, procs, pumpAll, requeueInterrupted, runsSeen, save } from "./runner.mjs"
+import { flushRuns, killTree, loadRuns, procs, pumpAll, requeueInterrupted, runsSeen, save, sweepPhantomStations } from "./runner.mjs"
 import { kick, rebuildFresh, snapNow, startSnapshotLoop } from "./snapshot.mjs"
 import { loadStationMarks, loadSummaries, planExists } from "./stations.mjs"
 import { TREES, applyEpics, epicOfKey, epicSlots, openEpics, orchKey, viewEpic } from "./trees.mjs"
@@ -100,6 +100,8 @@ import { createFullRun } from "./full-run.mjs"
 import { installViewer, startLaptopView } from "./laptop-view.mjs"
 import { initMachines } from "./machines.mjs"
 import { enabled, onModuleBoot, startModules } from "./modules.mjs"
+import { standDeployDue } from "./train-rules.mjs"
+import { lostStagingMerges } from "./staging-watch-rules.mjs"
 
 // ── папка данных и файлы состояния ──
 fs.mkdirSync(LOGS, { recursive: true })
@@ -196,14 +198,20 @@ for (const sig of ["SIGBREAK", "SIGHUP"]) { try { process.on(sig, () => { noteEx
 // очередь к ssh переполнена — событие не чаще раза в 30 с, иначе журнал эпика забьётся одинаковыми строками
 setSshGateHook((x) => { const now = Date.now(); if (now - (setSshGateHook.last || 0) < 30000) return; setSshGateHook.last = now; logEvent("ssh.gate", x) })
 const pulseRec = (lagMs) => ({ at: Date.now(), pid: process.pid, port: PORT, sha: CODE_SHA, startedAt: BOOT_STARTED, lagMs })
-if (pulseWrite) writeJsonSync(PULSE_FILE, pulseRec(0))
+{
+  const p0 = pulseRec(0)
+  S.pulseAt = p0.at
+  if (pulseWrite) writeJsonSync(PULSE_FILE, p0)
+}
 {
   // lagMs — насколько тик опоздал против расписания: задержка цикла событий или сон машины (pcGap отличает второе)
   let due = Date.now() + PULSE_MS, last = Date.now()
   setInterval(() => {
     const now = Date.now(), lagMs = Math.max(0, now - due); due = now + PULSE_MS
     { const g = pcGap(lagMs); if (g) logEvent("pc.gap", g) }
-    if (pulseWrite) saveJson(PULSE_FILE, pulseRec(lagMs))
+    const pr = pulseRec(lagMs)
+    S.pulseAt = pr.at
+    if (pulseWrite) saveJson(PULSE_FILE, pr)
     const sn = snapNow(), hangs = hangsSince(last); last = now
     logEvent("server.pulse", {
         lagMs,
@@ -522,8 +530,69 @@ setTimeout(() => rebuildFresh().then(() => kickStalled("после запуск�
 setInterval(() => kickStalled("проверка простоя"), 180000).unref()
 // «агент ждёт, а ждать нечего»: сначала недостающие станции, потом оркестратор с причиной (autochain.mjs waitWatch)
 setInterval(() => { try { waitWatch() } catch (e) { console.error("тупик ожидания:", e.message) } }, 60000).unref()
+// Фантомные станции «Регресс»/«Ревью»: очередь или прогон без вывода слишком долго — снимаем сами (BL-0216)
+setInterval(() => { if (!DRY) sweepPhantomStations().catch((e) => console.error("фантомная станция:", e.message)) }, 60000).unref()
+// Сторож staging: merge-коммит волны, который был в staging, исчез (откат/force-push) — тревога (BL-0215).
+// Сверяем с acceptance.json: там переживают перезапуск вливы, которые станции уже считают «в staging».
+const stgLostTold = new Set()
+function stagingLostWatch() {
+  const merges = (snapNow() || {}).merges || []
+  if (!merges.length)
+    return
+  const present = new Set(merges.map((m) => m.sha))
+  const known = []
+  for (const [k, e] of Object.entries(acceptMod.accAll()))
+    for (const sha of (e && e.merges) || []) known.push({ sha, key: k, wave: String(k).split("|")[0] })
+  for (const x of lostStagingMerges(known, present)) {
+    if (stgLostTold.has(x.sha))
+      continue
+    stgLostTold.add(x.sha)
+    logEvent("staging.lost", { key: x.key, sha: x.sha })
+    const ep = viewEpic()
+    const card = {
+      id: ibId(), kind: "stglost", epic: ep ? ep.id : null,
+      tree: "orchestrator-staging", to: ep ? orchKey(ep.id) : "orchestrator", toTag: "ОРК",
+      sha: x.sha, wave: x.wave, slot: x.key, at: Date.now(),
+    }
+    addCard(card)
+    saveInbox()
+  }
+}
+setTimeout(() => { try { stagingLostWatch() } catch (e) { console.error("сторож staging:", e.message) } }, 120000).unref()
+setInterval(() => { try { stagingLostWatch() } catch (e) { console.error("сторож staging:", e.message) } }, 15 * 60000).unref()
 setTimeout(() => kickStalled("после запуска диспетчерской"), 45000).unref()
 setInterval(pumpAll, 15000).unref()
+
+// ── автовыкат стенда: когда все слоты с работой дошли до staging ──
+// Владелец 05.12.2026: «когда первая волна вагончиков со всех слотов дошла — стенд выкатывается, дальше приёмка».
+// По умолчанию выключено (release.stand.autoDeploy): выкат — действие с живым стендом. Очередь следующего вагона
+// выкат не ждёт, он едет параллельно; ждём только код, который ещё не влит.
+let standAuto = { sig: "", at: 0 };
+async function autoStandTick() {
+  if (DRY || !PROJECT.release.stand.autoDeploy || !enabled("release") || drainState())
+    return;
+  const snap = snapNow();
+  if (!snap)
+    return;
+  const dep = jobList().filter((j) => j.task === "deploy-staging");
+  const deploying = dep.some((j) => ["queued", "waiting", "running"].includes(j.status));
+  const lastOkAt = Math.max(0, ...dep.filter((j) => j.status === "ok").map((j) => j.endedAt || 0));
+  if (!standDeployDue(snap.trees || [], { deploying, lastOkAt }))
+    return;
+  const waves = (snap.trees || []).filter((t) => t.kind === "slot" && t.merge && !((t.stages || []).find((s) => s.id === "stand") || {}).done).map((t) => t.wagon || t.tag || t.key);
+  const sig = waves.slice().sort().join(",") + "|" + String(snap.staging || "");
+  if (sig === standAuto.sig && Date.now() - standAuto.at < 10 * 60000)
+    return; // та же волна и тот же staging: после отказа ждём 10 минут, а не долбим каждую минуту
+  standAuto = { sig, at: Date.now() };
+  logEvent("stand.auto", { tree: "orchestrator-staging", waves });
+  const r = await pipelineStart({ action: "deploy-staging" }, { view: null });
+  if (r.code !== 200)
+    console.error("автовыкат стенда:", (r.body && r.body.error) || r.code);
+}
+if (!DRY) {
+  setTimeout(() => autoStandTick().catch((e) => console.error("автовыкат стенда:", e.message)), 30000).unref();
+  setInterval(() => autoStandTick().catch((e) => console.error("автовыкат стенда:", e.message)), 60000).unref();
+}
 
 // ── проверки, заказанные агентами ──
 loadTestReqs()

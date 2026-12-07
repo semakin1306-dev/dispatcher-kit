@@ -139,6 +139,18 @@ export function runGate({ jobs, tree, task, input = "", fp, dist = false, covers
     return { run: true };
 }
 
+/**
+ * Ворота «дважды красный» блокируют перепрогон, но агент должен узнать причину и остаться жив. Мёртвого поднимаем,
+ * живому доставляем причину ходом: иначе блок тихий и слот стоит (03.12, П7, 16 мин). → { act: "restart"|"send"|"" }.
+ */
+export function twoRedGateAct({ why = "", agentAlive = false } = {}) {
+    if (!/дважды красный/.test(String(why)))
+        return { act: "", why: "" };
+    return agentAlive
+        ? { act: "send", why: "агент жив — доставить причину и ждать правки" }
+        : { act: "restart", why: "агент мёртв — поднять и доставить причину" };
+}
+
 export function verdictJob({ jobs, task, input, fp, fresh }) {
     const mine = jobs.filter((j) => j.task === task && ["ok", "fail"].includes(j.status));
     const latest = mine[0];

@@ -1,6 +1,18 @@
 // order-rules.js — порядок влива слотов в staging по зависимостям: серые — без зависимостей, в любом порядке; цветные —
 // в цепочках с номером волны влива; кого можно вливать прямо сейчас. Лист без импортов — его же проверяет node --test.
 const isStageDone = (t, id) => !!((t.stages || []).find((s) => s.id === id) || {}).done;
+
+/**
+ * Подпись вместо «вагонов нет», когда папка поезда ещё готовится: вагоны в реестре уже есть (BL-0100).
+ * jobs — очередь прогонов, key — дерево поезда или его слот.
+ */
+export function preparingLabel(jobs = [], keys = []) {
+    const want = new Set([].concat(keys).filter(Boolean));
+    const j = [...(jobs || [])]
+        .filter((x) => x && x.task === "slot-up" && want.has(x.tree) && ["queued", "waiting", "running"].includes(x.status))
+        .slice(-1)[0];
+    return j ? "папка готовится (" + j.id + (j.pos ? ", место в очереди " + j.pos : "") + ")" : "";
+}
 const num = (tag) => Number(/\d+/.exec(String(tag || ""))?.[0] || 1e9);
 
 export function buildOrderMap(trees) {

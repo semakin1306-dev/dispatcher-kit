@@ -8,6 +8,7 @@ import { render } from "./render.js";
 import { treeOf } from "./data.js";
 import { renderRail, renderSide } from "./side.js";
 import { DISP_KEY, dispEnabled, dispRow, mountDispPane, startDispatcherPoll } from "./dispatcher-chat.js";
+import { DESK_TREE, isDesk } from "./desk.js";
 
 const PLANE_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14.2 1.8L7.2 8.8M14.2 1.8l-4.6 12.4-2.4-5.4-5.4-2.4z"/></svg>';
 
@@ -304,7 +305,8 @@ function makeChat(key, inline) {
     <div class="ch-log"></div><button class="ch-down" type="button" data-chat="down" title="Вниз, к последним сообщениям">↓</button>
     <div class="ch-live" data-r="live" hidden><span data-r="liveagi" style="display:inline-flex"></span><span data-r="livetext"></span></div>
     <form class="ch-in"><div class="ch-box">
-      <div class="ch-ta"><textarea rows="2" placeholder="Напишите агенту…  Enter — отправить, Shift+Enter — новая строка"></textarea></div>
+      <div class="ch-atts" data-r="atts" hidden></div>
+      <div class="ch-ta"><textarea rows="2" placeholder="Напишите агенту…  Enter — отправить, Shift+Enter — новая строка. Скриншот из буфера — Ctrl+V"></textarea></div>
       <div class="ch-bar">
         ${ic("new", "Новая сессия", ICO.plus)}${slot ? ic("prompt", "Вставить стартовый промпт слота", ICO.slash) : ""}${ic("resume", "Продолжить прошлую сессию этой папки (закройте её в других окнах агента)", ICO.resume)}
         ${modelSelect()}
@@ -335,7 +337,7 @@ function chatState(c, d) {
     chip.title = temp[2];
     chip.innerHTML = d.pending ? "🔐 ждёт разрешения" : d.busy ? SPIN + " думает" : `${temp[0]}${d.running && d.model ? " · " + esc(modelLabel(d.model)) : ""}`;
     {
-        const cs = c.el.querySelector('[data-r="agi"]'), tr = treeOf(c.key);
+        const cs = c.el.querySelector('[data-r="agi"]'), tr = treeOf(c.key) || (isDesk(c.key) ? DESK_TREE : null);
         if (cs && tr) {
             const st = agentStateOf(d), h = agentIcon(tr.color, st, 24);
             if (cs.__h !== h) {
@@ -349,7 +351,7 @@ function chatState(c, d) {
         lv.hidden = !on;
         lv.classList.toggle("wait", !!d.pending);
         if (on) {
-            const lc = lv.querySelector('[data-r="liveagi"]'), tr = treeOf(c.key), h = tr ? agentIcon(tr.color, agentStateOf(d), 20) : "";
+            const lc = lv.querySelector('[data-r="liveagi"]'), tr = treeOf(c.key) || (isDesk(c.key) ? DESK_TREE : null), h = tr ? agentIcon(tr.color, agentStateOf(d), 20) : "";
             if (lc.__h !== h) {
                 lc.__h = h;
                 lc.innerHTML = h;
@@ -440,7 +442,8 @@ export let SIDECHAT = (() => {
     }
 })();
 
-export const sideChatTrees = () => (S ? S.trees.filter((t) => (t.kind === "orch" || t.kind === "slot") && !t.archived && t.exists !== false) : []);
+// Пульт стоит первым: владелец правит диспетчерскую им же, не выходя из неё. Дальше — эпики и слоты.
+export const sideChatTrees = () => (S ? [DESK_TREE, ...S.trees.filter((t) => (t.kind === "orch" || t.kind === "slot") && !t.archived && t.exists !== false)] : []);
 export const sideChatKey = () => (SIDECHAT === DISP_KEY && dispEnabled() ? DISP_KEY : sideChatTrees().some((t) => t.key === SIDECHAT) ? SIDECHAT : "orchestrator");
 
 export function setSideChat(k) {
@@ -515,9 +518,11 @@ export function renderChatList() {
         const sub = a.pending ? "🔐 ждёт вашего разрешения" : a.busy ? (a.activity || "думает…") : (t.wagon && !orch ? t.wagon + " · " : "") + (un ? "ответил" : CL_WORD[st] || "");
         return `<button type="button" class="cli ${t.key === cur ? "on" : ""} ${st}${a.pending ? " need" : ""}" data-act="sidechat" data-tree="${esc(t.key)}" title="${esc(t.tag + " · " + t.title)}" style="--c:${esc(t.color || "var(--accent)")}"><span class="clc">${agentIcon(t.color, st === "off" ? "sleep" : st, 20)}</span><span class="clt"><b>${esc(orch ? "Оркестратор" : t.tag + " · " + t.title)}</b><span class="cls">${a.busy && !a.pending ? SPIN + " " : ""}${esc(sub)}</span></span><span class="cla">${un ? `<i class="clun" title="Непрочитанных ответов: ${un}">${un > 9 ? "9+" : un}</i>` : a.pending ? "<i class=\"cldot need\"></i>" : a.busy ? "<i class=\"cldot run\"></i>" : esc(clAgo(a.lastAt))}</span></button>`;
     };
-    const html = `<div class="clh">Чаты<span class="sp"></span><button type="button" class="clfold" data-act="clfold" title="Свернуть или развернуть список чатов. Alt+↑ / Alt+↓ — соседний чат">⇤</button></div>` + dispRow(cur)
+    // Пульт — первой строкой, вне групп: это не эпик и не слот, а сама диспетчерская (правка изнутри).
+    const desk = list.find((t) => isDesk(t.key));
+    const html = `<div class="clh">Чаты<span class="sp"></span><button type="button" class="clfold" data-act="clfold" title="Свернуть или развернуть список чатов. Alt+↑ / Alt+↓ — соседний чат">⇤</button></div>` + dispRow(cur) + (desk ? row(desk) : "")
         + CL_GROUPS.map(([g, name]) => {
-            const ts = list.filter((t) => groupOf(t) === g);
+            const ts = list.filter((t) => !isDesk(t.key) && groupOf(t) === g);
             return ts.length ? `<div class="clg ${g}">${name}<span>${ts.length}</span></div>` + ts.map(row).join("") : "";
         }).join("");
     if (el.__h !== html) {

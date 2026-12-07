@@ -64,6 +64,9 @@
   <span class="seg" id="viewSeg"><button data-view="dash" title="Дашборд: линии веток и всё остальное" aria-label="Дашборд">▤</button><button data-view="kanban" title="Канбан: кто из веток на какой станции" aria-label="Канбан">▥</button></span>
   <span class="pill" id="mem" data-act="anchor" data-to="mc-pc" style="cursor:pointer" title="Сколько памяти система ещё даст процессам. Клик — карточка машины в мониторе">память: —</span>
   <span class="pill" id="queue" data-act="anchor" data-to="tasks" style="cursor:pointer" title="Клик — колонка «Задачи»">очередь: —</span>
+  <span class="pill" id="modePill" title="Режим автоматики: что пульт сделает сам">режим: —</span>
+  <span class="pill" id="healthPill" title="Здоровье пульта: пульс, снимок, агенты, память"><span class="dot ok"></span> пульс —</span>
+  <button class="sm danger" id="stopAllBtn" data-act="drainon" title="Стоп всё: новые прогоны и вливы не стартуют, идущее доигрывает">■</button>
   <button class="sm" id="sideBtn" title="Чат оркестратора слева">💬<span class="lbl"> Оркестратор</span></button>
   <button class="sm" id="tasksBtn" title="Колонка задач: что идёт, что ждёт, что упало">📋<span class="lbl"> Задачи</span></button>
   <button class="sm" id="monBtn" title="Монитор машины справа: процессор, память, службы, прогоны">📊<span class="lbl"> Монитор</span></button>
@@ -80,6 +83,7 @@
   </span>
   <div id="epics" class="epics"></div>
 </header>
+<div id="maintenance" hidden><span class="m-lamp"></span><b>Режим обслуживания</b><span class="m-tx">вы правите сам пульт; операционные решения и выкаты — после выхода</span><span class="m-sp"></span><button class="sm" data-act="rail" data-m="now">Вернуться к обстановке</button></div>
 <div class="app" id="app">
 <nav id="rail"></nav>
 <aside id="side"><div class="sh" id="sidehead">🟥 Оркестратор <span class="sub" style="font-weight:400">чат прямо здесь · папка эпика + staging для чтения</span></div><div id="sidebody" style="min-height:0"></div><div id="sidepanel"></div></aside>
@@ -92,6 +96,7 @@
 <div id="right"><aside id="tasks"></aside><aside id="mon"></aside></div>
 </div>
 <nav id="bnav">
+  <button data-pv="now"><span class="ic">◉</span>Сейчас<span class="bd" id="bd-now" hidden></span></button>
   <button data-pv="lines"><span class="ic">🌿</span>Ветки<span class="bd" id="bd-lines" hidden></span></button>
   <button data-pv="tasks"><span class="ic">📋</span>Задачи<span class="bd" id="bd-tasks" hidden></span></button>
   <button data-pv="orch"><span class="ic">💬</span>Оркестратор<span class="bd" id="bd-orch" hidden></span></button>

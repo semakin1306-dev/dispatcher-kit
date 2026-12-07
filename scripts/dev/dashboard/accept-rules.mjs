@@ -25,6 +25,17 @@ export const ITEM_TAG_RE = /\[(i\d{1,3}[a-z]?)\]/i;
 export const CHECKLIST_FORMAT = "```checklist\n- i1 | где (адрес экрана или место) | что сделать | что должно получиться | авто\n- i2 | … | … | … | руками\n```";
 
 /**
+ * Ручной пункт, который трогает деньги, почту или платёж на стенде: его объявляют «руками владельца» ДО старта волны
+ * или заменяют спекой-фикстурой. Иначе владельца спрашивают по ходу приёмки (03.12: i1/i3/i7, 2 ч и 4 вопроса).
+ */
+export const OWNER_ACTION_RE = /(деньг|денеж|оплат|плат[её]ж|пополн|вывод средств|перевод|баланс|почт|письм|e-?mail|sms|смс|инбокс|inbox)/i;
+export const itemOwner = (x) => !!x && x.how === "manual" && OWNER_ACTION_RE.test([x.where, x.todo, x.expect].join(" "));
+
+/** Срок, к которому волна без спеки приёмки должна её дописать (по умолчанию сутки). */
+export const ACCEPT_SPEC_DUE_MS = 24 * 3600e3;
+export const acceptSpecDue = (now = Date.now(), ms = ACCEPT_SPEC_DUE_MS) => now + ms;
+
+/**
  * Разобрать ответ агента. Берётся только блок ```checklist```; пункт — строка «- iN | где | что сделать | что должно
  * получиться | авто|руками». → { items, errors }: items — годные пункты, errors — строки, которые не разобрались.
  */
@@ -57,7 +68,10 @@ export function parseChecklist(text) {
             continue;
         }
         seen.add(id);
-        items.push({ id, where: f[1], todo: f[2], expect: f.slice(3, -1).join(" | "), how, state: "todo", comment: "" });
+        const item = { id, where: f[1], todo: f[2], expect: f.slice(3, -1).join(" | "), how, state: "todo", comment: "" };
+        if (itemOwner(item))
+            item.role = "owner";
+        items.push(item);
     }
     if (!items.length && !errors.length)
         errors.push("в блоке checklist нет пунктов");
@@ -124,14 +138,21 @@ export function checklistForWave(txt, wave) {
  * Просьба к агенту слота: чек-лист приёмки. w — волна ({ tag, wave, wagonOf, title, merge }); specs — файлы спек приёмки
  * этой волны (уже есть в staging); standUrl — адрес стенда; runnable — есть ли команда прогона приёмки.
  */
-export function acceptAskText(w, { specs = [], standUrl = "", runnable = false } = {}) {
+export function acceptAskText(w, { specs = [], standUrl = "", runnable = false, specGlob = "", specDueAt = 0 } = {}) {
+    const missing = runnable && specGlob && !specs.length;
+    const due = specDueAt ? " Срок — до " + new Date(specDueAt).toISOString().slice(0, 16).replace("T", " ") + " UTC." : "";
     const howTo = !runnable ? "Команды прогона приёмки у проекта нет, поэтому все пункты — «руками»."
+        : missing ? "Спеки приёмки у этой волны НЕТ — это не «неприменимо». Первым делом допиши спеку приёмки под шаблон " +
+            specGlob + " с номером волны в имени: пока спеки нет, автопрогон не идёт, а пункты остаются «не проверено»." + due +
+            " Затем верни чек-лист: пункты, которые проверит спека, — «авто» с метками [iN]; остальные — «руками»."
         : specs.length ? "В staging есть спека приёмки этой волны: " + specs.join(", ") +
             ". Пункты, которые она проверяет, — с теми же id, что метки [iN] в именах её тестов, и «авто»; остальные — «руками»."
             : "Спеки приёмки у этой волны НЕТ. Пометь ВСЕ пункты «руками»: «авто» без теста — мёртвый пункт, " +
                 "его не проверит ни прогон, ни скриншот, и он навсегда останется «не проверено». Если пункт правда " +
                 "проверяется тестом — сначала нужна спека приёмки с меткой [iN], это отдельная задача.";
-    return (w.wagonOf ? wagonAskHead(w) : "") + prompt("accept-ask", { stand: standUrl ? " (" + standUrl + ")" : "", format: CHECKLIST_FORMAT, howTo });
+    const owner = "Ручные пункты про деньги, почту или платёж на стенде помечай «руками владельца» и по возможности " +
+        "замени фикстурой: спрашивать владельца по ходу приёмки нельзя.";
+    return (w.wagonOf ? wagonAskHead(w) : "") + prompt("accept-ask", { stand: standUrl ? " (" + standUrl + ")" : "", format: CHECKLIST_FORMAT, howTo: howTo + " " + owner });
 }
 
 /** Просьба дописать тесты приёмки по пунктам чек-листа. specGlob — где лежат спеки приёмки (конфиг accept.specGlob). */
@@ -182,6 +203,12 @@ export function accApplyMerge(e, sha, files, now = Date.now()) {
     if (!files.length)
         return false;
     e.prod = true;
+    // Новый код продукта — новый счёт красных подряд и новый срок спеки приёмки.
+    e.redStreak = 0;
+    delete e.redReason;
+    delete e.streakTold;
+    delete e.specDueAt;
+    delete e.incomplete;
     const m = marked(e), prev = e.verdict || null;
     if (!prev && !m.length)
         return false;
@@ -224,6 +251,18 @@ export function accAdvance(acc, tree, shas, pf, now = Date.now()) {
     return { key, changed };
 }
 
+/**
+ * Волна на стенде? У вагона поезда — по его собственному вливу (`standWaves`: все вливы вагона до начала
+ * последнего удачного выката), а не по станции «На стенде» дерева. Станция ставится по ПОСЛЕДНЕМУ вливу
+ * дерева: после нового вагона она гаснет у всех, и уже выкаченные вагоны врали «не на стенде»
+ * (приёмка их не перезапускала и показывала владельцу пустую станцию).
+ */
+export function accWaveOnStand(t = {}) {
+    if (t.train)
+        return (t.standWaves || []).includes(t.wave);
+    return !!(t.stages || []).find((s) => s.id === "stand" && s.done);
+}
+
 /** Закрыть волну «принято» самой можно, только если НИ ОДИН её влив не трогал код продукта и вердикта не было. */
 export function accAutoCloseDue(e, shas, pf) {
     if (e && (e.verdict || e.prod || e.reopened || e.autoClosed))
@@ -236,6 +275,43 @@ export function accAutoCloseDue(e, shas, pf) {
     });
 }
 export const AUTO_CLOSE_TEXT = "волна не меняет код продукта ни одним вливом (только тесты, документы, служебное): её приёмка — зелёные проверки";
+
+/**
+ * Волны, которые автоприёмка берёт сама после выката на стенд: волна на стенде, чек-лист и спека есть, вердикта нет,
+ * и на этом выкате её ещё не прогоняли (autoRun.at раньше standAt). standAt — время последнего удачного выката.
+ */
+/**
+ * Счётчики приёмки для полосы: волны (принято / не принято / ждут) и ручные пункты (отмечено / всего).
+ * entryOf(волна) — запись приёмки из acceptance.json; нет записи — пустая.
+ */
+export function acceptanceCounts(waves = [], entryOf = () => ({})) {
+    let wavesTotal = 0, wavesAccepted = 0, wavesRejected = 0, manualTotal = 0, manualDone = 0, manualOk = 0, manualBad = 0;
+    for (const t of waves || []) {
+        wavesTotal++;
+        const e = entryOf(t) || {};
+        if (e.verdict === "accepted") wavesAccepted++;
+        else if (e.verdict === "rejected") wavesRejected++;
+        for (const it of e.items || []) {
+            if (it.how === "auto") continue;
+            manualTotal++;
+            if (it.state === "ok" || it.state === "bad") manualDone++;
+            if (it.state === "ok") manualOk++;
+            else if (it.state === "bad") manualBad++;
+        }
+    }
+    return {
+        wavesTotal, wavesAccepted, wavesRejected,
+        wavesWaiting: Math.max(0, wavesTotal - wavesAccepted - wavesRejected),
+        manualTotal, manualDone, manualOk, manualBad,
+    };
+}
+
+export function autoAcceptKeys(waves, { standAt = 0 } = {}) {
+    return (waves || [])
+        .filter((w) => w && w.onStand && !w.verdict && (w.items || []).length && (w.specs || []).length)
+        .filter((w) => !(w.autoRun && Number(w.autoRun.at || 0) >= Number(standAt || 0)))
+        .map((w) => w.key);
+}
 
 // ───────────────────────────── вывод прогона приёмки ─────────────────────────────
 
@@ -297,6 +373,37 @@ export function parseAcceptOutput(text, waves = []) {
 
 /** Метки для перепрогона только этих пунктов: «\[i1\]|\[i3\]» (для --grep / -t / -k команды приёмки). */
 export const itemsGrep = (ids) => [...new Set(ids)].map((id) => "\\[" + id + "\\]").join("|");
+
+/**
+ * Пункты для перепрогона «только красные»: красные, а при них — и пропущенные. В serial-спеке упавший пункт
+ * пропускает следующие, и перепрогон одного красного оставлял их «не проверено» (WV-1149, 25.11).
+ */
+export function rerunItemIds(items = []) {
+    const auto = (items || []).filter((x) => x && x.how === "auto" && x.auto);
+    const bad = auto.filter((x) => x.auto.st === "bad" || x.auto.st === "fail").map((x) => x.id);
+    const skip = bad.length ? auto.filter((x) => x.auto.st === "skip").map((x) => x.id) : [];
+    return [...new Set([...bad, ...skip])];
+}
+
+/** Итог прогона: пропущенные авто-пункты — «не проверено», а не тихий ok. */
+export function runIncomplete({ skip = 0 } = {}) {
+    return skip > 0 ? { incomplete: true, why: "пропущено " + skip + " — не проверено" } : { incomplete: false, why: "" };
+}
+
+/**
+ * Чужое красное staging: записи staging-red, чей прогон принадлежит другому эпику. Пока оно есть, приёмку не
+ * запускаем — сначала атрибуция по базе влива и реверт/фикс-вагон в чужом эпике (04.12, WV-1259).
+ * epicOfJob(jobId) → id эпика источника или "" (не удалось атрибутировать).
+ */
+export function foreignStagingRed(red = {}, { epic = "", epicOfJob = () => "" } = {}) {
+    const foreign = [];
+    for (const spec of Object.keys(red || {})) {
+        const src = String(epicOfJob((red[spec] || {}).jobId) || "");
+        if (!src || !epic || src !== epic)
+            foreign.push(spec);
+    }
+    return foreign;
+}
 
 /**
  * Результаты прогона → на пункты записи. results — [{ id, st, title }] этой волны; job — id прогона; only — id пунктов,

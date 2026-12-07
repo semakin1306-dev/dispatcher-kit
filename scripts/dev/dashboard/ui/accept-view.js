@@ -42,6 +42,13 @@ export const waveRed = (w, c = waveCounts(w)) =>
 /** Вердикт можно ставить прямо из строки волны: пункты есть, красного нет, все авто-пункты зелёные. */
 export const quickVerdict = (w, c = waveCounts(w)) =>
     c.items > 0 && !w.autoClosed && c.autoBad === 0 && c.autoNone === 0 && c.marksBad === 0 && !(w.ui && w.ui.verdict === "ПРОТИВ");
+
+/**
+ * Карточки «приёмка пройдена · видео»: волна ещё без вердикта, авто-пункты зелёные и есть запись прогона.
+ * hasVideo(w) — есть ли у волны видео (страница ищет его в S.accept.records).
+ */
+export const videoReady = (waves, hasVideo = () => false) =>
+    (waves || []).map((w) => ({ w, c: waveCounts(w) })).filter(({ w, c }) => !w.verdict && quickVerdict(w, c) && hasVideo(w));
 /** Насколько волна требует действия (меньше — выше в списке): красная → ждёт меня → прочее → принятая. */
 export const waveRank = (w, c = waveCounts(w)) => (waveRed(w, c) ? 0 : waveNeedsMe(w, c) ? 1 : w.verdict === "accepted" ? 3 : 2);
 

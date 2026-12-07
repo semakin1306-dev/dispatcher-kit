@@ -3,7 +3,7 @@
 //   node --test scripts/dev/dashboard/accept-view.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { acceptTotals, acceptView, itemShown, quickVerdict, tagCmp, waveCounts, waveFilter, waveInScope, waveMatches, waveNeedsMe, waveNo, waveRank, waveRed } from "./ui/accept-view.js";
+import { acceptTotals, acceptView, itemShown, quickVerdict, tagCmp, videoReady, waveCounts, waveFilter, waveInScope, waveMatches, waveNeedsMe, waveNo, waveRank, waveRed } from "./ui/accept-view.js";
 
 const A = (st, state = "todo") => ({ id: "a", how: "auto", state, ...(st ? { auto: { st } } : {}) });
 const M = (state = "todo", o = {}) => ({ id: "m", how: "manual", state, todo: "проверить руками", ...o });
@@ -143,4 +143,10 @@ test("UI-аудит: «ПРОТИВ» красит волну красным и 
     assert.equal(waveRed({ ...base }), false);
     assert.equal(quickVerdict({ ...base, ui: { verdict: "ПРОТИВ" } }), false, "автоприёмка не закрывает");
     assert.equal(quickVerdict({ ...base }), true);
+});
+
+test("карточки по видео: готова волна с зелёными авто, без вердикта и с записью; красная/принятая/без видео — нет", () => {
+    const ok = W("1", [A("ok"), M()]), red = W("2", [A("fail")]), done = W("3", [A("ok")], { verdict: "accepted" }), none = W("4", [A("ok")]);
+    const has = (w) => w.tag !== "4";
+    assert.deepEqual(videoReady([ok, red, done, none], has).map((x) => x.w.tag), ["1"]);
 });

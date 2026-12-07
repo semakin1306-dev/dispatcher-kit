@@ -22,11 +22,11 @@ const tree = (o = {}) => ({ key: KEY, kind: "slot", branch: "dev/wv-0000-sample"
 
 const greenAuto = () => ({
     impl: "коммитов впереди staging: 1",
-    build: "сборка не нужна",
+    build: "сборка зелёная на текущем коде: apps/api",
     guards: "тайпчек долга зелёный",
     tests: "зелёные на текущем коде",
     review: "независимый ревьюер «ЗА»",
-    regress: "тронутые пути не задевают соседей",
+    regress: "соседи зелёные на текущем коде (красное staging не в счёт): API-тесты",
 });
 const done = (st) => st.filter((x) => x.done).map((x) => x.id);
 const MERGE = { sha: "46e748eac8a1b2c3d4e5f60718293a4b5c6d7e8f", ct: 1793880000000, subject: "Merge branch 'dev/wv-0000-sample' into staging" };
@@ -229,7 +229,7 @@ describe("stagesOf — ручная отметка сильнее автомат
         const st = stagesOf(tree(), greenAuto(), { regress: false }), r = st.find((x) => x.id === "regress");
         assert.equal(r.done, false);
         assert.equal(r.source, "manual");
-        assert.equal(r.hint, "снято вручную (авто: тронутые пути не задевают соседей)");
+        assert.equal(r.hint, "снято вручную (авто: соседи зелёные на текущем коде (красное staging не в счёт): API-тесты)");
     });
     test("отмечено вручную без авто; без отметок — «не пройдено · авто: как»; порядок станций — STATIONS", () => {
         const st = stagesOf(tree(), {}, { review: true });
@@ -358,5 +358,36 @@ describe("сканеры станций «Секреты», «Тексты», «
         assert.deepEqual(migrationRollback("+ ALTER TABLE users ADD COLUMN x int;"), { touched: true, ok: false });
         assert.deepEqual(migrationRollback("diff --git a/db/migrations/003.sql b/db/migrations/003.sql\n+-- down: drop column x"), { touched: true, ok: true });
         assert.deepEqual(migrationRollback("diff --git a/app.ts b/app.ts\n+const x = 1"), { touched: false, ok: true });
+    });
+});
+
+describe("станции, которых правка не касается, в путь не выводятся (владелец 05.12.2026)", () => {
+    test("каждая авто-отметка «проверять нечего» убирает станцию из stagesOf", () => {
+        const auto = {
+            build: "сборка не нужна: правка не касается областей со сборкой",
+            guards: "продуктовый код не тронут — гарды не нужны (их проверит поезд влива)",
+            tests: "у вагона WV-0002 нет своих тестов — станция не нужна (гарды — своя станция)",
+            review: "быстрый путь: правка только спек и документов — ревью не нужно",
+            regress: "тронутые пути не задевают соседей",
+            secrets: "секретов в правке нет",
+            copy: "читательских текстов не касались",
+            a11y: "экранов не касались — доступность не проверяется",
+            perf: "бандл и страницы не трогались",
+            migrations: "миграций и SQL нет",
+            rollback: "решается перед выкатом в прод",
+        };
+        const ids = stagesOf(tree(), auto, {}).map((x) => x.id);
+        for (const id of Object.keys(auto))
+            assert.ok(!ids.includes(id), id + " не участвует в правке — не должен выводиться");
+        assert.ok(ids.includes("impl") && ids.includes("commit") && ids.includes("staging"), "путь самой работы остался");
+    });
+    test("ручная отметка владельца возвращает станцию в путь", () => {
+        const st = stagesOf(tree(), { migrations: "миграций и SQL нет" }, { migrations: true });
+        assert.ok(st.some((x) => x.id === "migrations"), "отметил вручную — станция видна");
+    });
+    test("«сборка не нужна» и быстрый путь по спекам: станции нет, но станции самой работы на месте", () => {
+        const st = stagesOf(tree(), { build: "быстрый путь: правка только спек — сборка не нужна", review: "быстрый путь: правка только спек и документов — ревью не нужно" }, {});
+        assert.deepEqual(st.map((x) => x.id).filter((id) => ["build", "review"].includes(id)), []);
+        assert.ok(st.some((x) => x.id === "tests"), "тесты остаются, пока спека не сказала иначе");
     });
 });

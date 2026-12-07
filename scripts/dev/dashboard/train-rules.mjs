@@ -356,6 +356,26 @@ export function trainNextAct({ current = "", head = "", waitFor = [], issued = "
     return { act: "issue", why: "вагон " + issued + " в staging — следующий вагон " + current };
 }
 
+/**
+ * Пора ли автопоезду выкатить стенд (владелец 05.12.2026): «когда первая волна вагончиков со всех слотов дошла».
+ * Слот участвует, если у него есть незавершённая работа (коммиты впереди staging, грязное дерево или вагоны в работе/
+ * очереди); он готов, если его текущий влив ждёт стенда (merge есть, станция «На стенде» не пройдена, прод не пройден).
+ * Выкат — когда есть хоть один ждущий и ВСЕ участники готовы. Идёт выкат (или только что прошёл) — второй не ставим.
+ * slots — снимок: [{ key, kind, archived, merge, ahead, dirtyTracked, dirtyUntracked, stages, wagons }].
+ */
+export function standDeployDue(slots, { deploying = false, lastOkAt = 0, now = Date.now() } = {}) {
+    if (deploying || now - Number(lastOkAt || 0) < 90000)
+        return false;
+    const standDone = (t) => !!((t.stages || []).find((s) => s.id === "stand") || {}).done;
+    const prodDone = (t) => !!((t.stages || []).find((s) => s.id === "prod") || {}).done;
+    const waiting = (t) => !!t.merge && !standDone(t) && !prodDone(t);
+    // Очередь следующего вагона выкат не держит: он едет параллельно. Держит только код, который ещё не влит.
+    const active = (t) => waiting(t) || (t.ahead || 0) > 0 || (t.dirtyTracked || 0) + (t.dirtyUntracked || 0) > 0;
+    const list = (slots || []).filter((t) => t && t.kind === "slot" && !t.archived);
+    const act = list.filter(active);
+    return act.length > 0 && act.every(waiting);
+}
+
 /** trainNextAct по дереву из снимка; не поезд — пустой шаг. */
 export function trainNext(t) {
     if (!t || !t.train)

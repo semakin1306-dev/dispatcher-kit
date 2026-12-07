@@ -257,6 +257,8 @@ export function validateProject(raw) {
     for (const k of ["stand", "prod"]) if (release[k] !== undefined && !isObj(release[k])) E("release." + k, "ожидается объект")
     if (isObj(release.stand)) {
       optStr(release.stand, "release.stand", "run"); optStr(release.stand, "release.stand", "url")
+      // autoDeploy — автопоезд сам выкатывает стенд, когда все слоты с работой дошли до staging (по умолчанию выключено)
+      if (release.stand.autoDeploy !== undefined && typeof release.stand.autoDeploy !== "boolean") E("release.stand.autoDeploy", "true/false")
       // exec — где кнопка выполняет команды «ПОСЛЕ ВЫКАТА» не вида «задача проекта»: { ssh, dir, env?, deny? }
       const ex = release.stand.exec
       if (ex !== undefined) {
@@ -305,6 +307,8 @@ export function validateProject(raw) {
   const accept = optObj("accept")
   if (accept) {
     for (const k of ["run", "specGlob", "standUrl"]) optStr(accept, "accept", k)
+    // autoRun — после выката на стенд прогонять приёмку волн с чек-листом и спекой самим; autoRecord — с видеозаписью
+    for (const k of ["autoRun", "autoRecord"]) if (accept[k] !== undefined && typeof accept[k] !== "boolean") E("accept." + k, "true/false")
     // ready — готовность стенда перед приёмкой: url (ответ 2xx/3xx/4xx, не 5xx) или cmd (код 0), tries, pauseSec
     if (accept.ready !== undefined) {
       const r = accept.ready
@@ -590,6 +594,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     release: {
       stand: {
         run: (rel.stand && rel.stand.run) || "", url: (rel.stand && rel.stand.url) || "",
+        autoDeploy: !!(rel.stand && rel.stand.autoDeploy),
         stages: (rel.stand && Array.isArray(rel.stand.stages) ? rel.stand.stages : []).map((x) => [x[0], x[1], x[2]]),
         exec: rel.stand && isObj(rel.stand.exec) ? {
           ssh: rel.stand.exec.ssh, dir: rel.stand.exec.dir, env: rel.stand.exec.env || "",
@@ -611,6 +616,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     } : null,
     accept: {
       run: (raw.accept && raw.accept.run) || "", specGlob: (raw.accept && raw.accept.specGlob) || "", standUrl: (raw.accept && raw.accept.standUrl) || "",
+      autoRun: !!(raw.accept && raw.accept.autoRun), autoRecord: !!(raw.accept && raw.accept.autoRecord),
       ready: (() => { const r = (raw.accept && raw.accept.ready) || {}; return { url: r.url || "", cmd: r.cmd || "", tries: r.tries ?? 10, pauseSec: r.pauseSec ?? 15 } })(),
       retry: (() => { const r = (raw.accept && raw.accept.retry) || {}; return { re: r.re || "\\b429\\b|RATE_LIMIT|Too Many Requests", pauseSec: r.pauseSec ?? 60, tries: r.tries ?? 2 } })(),
     },

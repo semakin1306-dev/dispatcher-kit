@@ -33,6 +33,19 @@ export function infraAdvice(kind) {
     }
 }
 
+/**
+ * Свежесть сборки перед прогоном, который берёт собранный код (`dist`): прогон на старой или отсутствующей сборке
+ * даёт 8 красных «не от кода», хотя лечится кнопкой «Сборка». carriedFp — отметка сборки, перенесённая на этот код
+ * (менялись только тесты/документы), она годится. → { ok, why }.
+ */
+export function distGate({ task = "", distTask = false, buildNeeded = false, buildFp = "", fp = "", carriedFp = "" } = {}) {
+    if (!distTask || task === "build" || !buildNeeded || !fp)
+        return { ok: true, why: "" };
+    if (buildFp === fp || carriedFp === fp)
+        return { ok: true, why: "" };
+    return { ok: false, why: buildFp ? "сборка (dist) на другом коде — сначала «Сборка», потом прогон" : "нет сборки (dist) на этом коде — сначала «Сборка», потом прогон" };
+}
+
 /** Свободное место на диске корня: гигабайты из `df -B1`. Нет замера — null (проверка не блокирует). */
 export function diskNow({ run = null, timeoutMs = 5000 } = {}) {
     const cmd = "df -B1 --output=avail / | tail -1";

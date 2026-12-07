@@ -1,6 +1,6 @@
 // progress.js — окно «Ход эпика»: готово, но не влито, и что держит; простой с причиной, отказы и тупики команд,
 // перезапуски, касания владельца. Подсчёт на сервере; окно опрашивает его раз в минуту, пока открыто.
-import { $, call, esc } from "./core.js";
+import { $, call, esc, toast } from "./core.js";
 import { openRetro } from "./retro.js";
 
 const hm = (t) => (t ? new Date(t).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
@@ -28,6 +28,22 @@ export function progressHTML(p) {
         tile("тупики", c.deadlocks || 0, (c.deadlocks || 0) > 0, "одна и та же причина отказа 3 раза подряд на том же коде (цель — 0)") +
         tile("перезапуски", (r.starts || []).length, (r.starts || []).length > 2, "запуски диспетчерской за окно") +
         tile("ходы ОРК без действия", o.orchTurns ? o.emptyTurns + " из " + o.orchTurns : "—", o.orchTurns && o.emptyTurns / o.orchTurns > 0.2, "ход без блока slot:, без строк команд и без «Вопросы владельцу:»") + `</div>`;
+    const cnt = p.counters || {}, infra = cnt.infra || { runs: 0 }, queue = cnt.queue || {}, cycle = p.cycle || {};
+    const codeRuns = Math.max(0, (cnt.runs || 0) - (infra.runs || 0));
+    const cost = (p.tokens || []).reduce((s, t) => s + (Number(t.cost) || 0), 0);
+    const metrics = sec(
+        "Метрики управления",
+        `<div style="display:flex;gap:8px;flex-wrap:wrap">` +
+            tile("WIP", p.wip ?? "—", (p.wip || 0) > 8, "волны в работе сейчас; предел — 8") +
+            tile("Cycle time", cycle.medianMin ? dur(cycle.medianMin) : "—", false, "медиана от первого действия до последнего влива; p90 — " + (cycle.p90Min ? dur(cycle.p90Min) : "—")) +
+            tile("Blocked", (p.readyWaveH || 0) + " волна-ч", (p.readyWaveH || 0) > 2, "готово, но не влито: столько волна-часов ждёт") +
+            tile("Rework", ((cnt.repeats && cnt.repeats.runs) || 0) + " повторов", !!(cnt.repeats && cnt.repeats.runs), "повторы на том же коде сверх первого") +
+            tile("Infra / code", infra.runs + " / " + codeRuns, infra.runs > 0, "провалы по окружению отдельно от кода правки") +
+            tile("Queue wait", queue.medianMin != null ? dur(queue.medianMin) : "—", (queue.medianMin || 0) > 20, "медиана от постановки прогона до старта; цель — до 20 мин") +
+            tile("Cost", "$" + cost.toFixed(2), false, "токены агентов за окно") +
+            `</div>`,
+        "по журналу и прогонам за окно; цена — из итогов ходов",
+    );
     const ready = p.ready.length ? p.ready.map((x) => `<div class="stf" style="grid-template-columns:44px 110px 110px 90px minmax(0,1fr);align-items:center;font-size:12.5px"><b>${esc(x.tag)}</b><span class="mono">${hm(x.readyAt)}</span><span class="mono">${x.mergedAt ? hm(x.mergedAt) : "<i>не влита</i>"}</span><span style="${x.alarm ? "color:var(--bad);font-weight:700" : ""}">${dur(x.waitMin)}</span><span>${x.hold ? `<span class="chip" style="color:${HOLD_COL[x.hold.kind] || "inherit"}">${esc(x.hold.kind)}</span> <span class="sub" style="font-size:11px">${esc(String(x.hold.text || "").slice(0, 160))}</span>` : ""}</span></div>`).join("") : '<div class="sub">за окно волн с коммитом нет</div>';
     const spans = (idle.spans || []).length ? idle.spans.map((s) => `<div class="stf" style="grid-template-columns:230px 90px minmax(0,1fr);font-size:12.5px"><span class="mono">${hm(s.from)} → ${hm(s.to)}</span><b>${dur(s.min)}</b><span class="sub">${esc(s.why)}</span></div>`).join("") : '<div class="sub">простоев дольше 15 мин нет</div>';
     const reasons = (c.topReasons || []).length ? c.topReasons.map((x) => `<div style="font-size:12.5px">${x.n}× <span class="sub">${esc(x.why)}</span></div>`).join("") : '<div class="sub">отказов нет</div>';
@@ -45,7 +61,7 @@ export function progressHTML(p) {
         (k.repeats ? tile("повторы на том же коде", k.repeats.runs + " · " + dur(k.repeats.min), k.repeats.runs > 0, "та же проверка того же слота с тем же вводом на том же коде — сверх первой: " + (k.repeats.top || []).map((g) => g.task + " ×" + g.n).join(", ")) : "") +
         (k.lost ? tile("потеряно прогонов", k.lost.runs + " · " + dur(k.lost.min), k.lost.runs > 0, "все прерванные и отменённые прогоны эпика") : "") +
         (k.questions ? tile("простой на вопросах", dur(k.questions.waitMin) + (k.questions.open ? " · открыто " + k.questions.open : ""), k.questions.waitMin >= 60, "вопросов владельцу " + k.questions.n + "; от вопроса до ответа владельца, автоответа или следующего хода агента") : "") + `</div>`, "базис для сравнения слотов-поездов с эпиком без них") : "";
-    return tiles + base +
+    return tiles + metrics + base +
         sec("Готово, но не влито", ready, "коммит → влив; тревога — ждёт дольше 30 мин") +
         sec("Простой эпика", spans, "открытые волны есть, а ни прогона, ни хода с действием нет дольше 15 мин") +
         sec("Команды оркестратора", `<div style="font-size:12.5px">${cmds}; блоков ворот ${c.gateBlocked || 0}</div>${reasons}`, "частые причины отказа") +
@@ -83,7 +99,7 @@ export function openEpicProgress(id) {
                 draw();
         }, 60e3);
     }
-    $("mb").innerHTML = `<h3>Ход эпика · ${esc(id)}</h3><div style="display:flex;gap:6px;align-items:center;margin-bottom:6px"><span class="sub">окно:</span>${[24, 48, 96].map((h) => `<button class="sm ${h === hours ? "on" : ""}" id="epgH${h}">${h} ч</button>`).join("")}<span style="flex:1"></span><span class="sub" id="epgRetroSt" style="font-size:11px;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><button class="sm" id="epgRetro" title="Ретро-агент читает журнал эпика, прогоны, логи красного и план; пишет docs/retro/<эпик>.md и заводит карточки бэклога по предложениям">Ретроспектива</button><button class="ghost" data-act="mclose">Закрыть</button></div><div id="epgBody" style="max-height:70vh;overflow:auto">загрузка…</div>`;
+    $("mb").innerHTML = `<h3>Ход эпика · ${esc(id)}</h3><div style="display:flex;gap:6px;align-items:center;margin-bottom:6px"><span class="sub">окно:</span>${[24, 48, 96].map((h) => `<button class="sm ${h === hours ? "on" : ""}" id="epgH${h}">${h} ч</button>`).join("")}<span style="flex:1"></span><span class="sub" id="epgRetroSt" style="font-size:11px;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><span class="sub" style="font-size:11px">эпик → слот → прогон → коммит → влив</span><button class="sm" id="epgExport" title="Скачать журнал эпика в JSONL: эпик, слот, прогон, коммит, влив, выкат — с корреляцией">Журнал JSONL</button><button class="sm" id="epgRetro" title="Ретро-агент читает журнал эпика, прогоны, логи красного и план; пишет docs/retro/<эпик>.md и заводит карточки бэклога по предложениям">Ретроспектива</button><button class="ghost" data-act="mclose">Закрыть</button></div><div id="epgBody" style="max-height:70vh;overflow:auto">загрузка…</div>`;
     $("modal").classList.add("on");
     for (const h of [24, 48, 96])
         $("epgH" + h).onclick = () => {
@@ -104,6 +120,32 @@ export function openEpicProgress(id) {
         catch { }
     };
     $("epgRetro").onclick = () => openRetro(id);
+    // 05.12: журнал эпика с корреляцией — эпик, слот, прогон, коммит, влив, выкат. Выгрузка без выполнения команд.
+    $("epgExport").onclick = async () => {
+        const b = $("epgExport");
+        b.disabled = true;
+        b.textContent = "собираю…";
+        try {
+            const r = await call("/api/epic-journal?epic=" + encodeURIComponent(id) + "&format=json&limit=20000");
+            const text = (r.events || []).map((e) => JSON.stringify(e)).join("\n") + "\n";
+            const blob = new Blob([text], { type: "application/x-ndjson" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "epic-" + id + "-journal.jsonl";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+            toast("Журнал: " + (r.n || 0) + " событий", true);
+        }
+        catch (e) {
+            toast(e.message);
+        }
+        finally {
+            b.disabled = false;
+            b.textContent = "Журнал JSONL";
+        }
+    };
     retroSt();
     draw();
 }

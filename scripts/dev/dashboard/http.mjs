@@ -23,6 +23,7 @@ import path from "node:path";
 import { shardApi } from "./shard.mjs";
 import { jobList } from "./jobs.mjs";
 import { STAND_ASK, acceptBrief, acceptOp, acceptPublic, remindersOp, remindersPublic } from "./accept.mjs";
+import { attachHttp } from "./attach.mjs";
 import {
     DEFAULT_MODEL,
     PROMPTS_DIR,
@@ -51,7 +52,8 @@ import { autoChain, autoRan, frozenAfterCommit, jobsForState, narrowBySuites } f
 import { issueWagon, markLanded } from "./trains.mjs";
 import { isTrain, normWave } from "./train-rules.mjs";
 import { SENSITIVE, branchChanges, fileDiff, graphCaches, graphData, safeRel, withTrailer, workChanges } from "./changes.mjs";
-import { ANSI, DATA, DRY, FINAL, HERE, PORT, SETTINGS_FILE, TOKEN, logEvent, logPath, settings } from "./config.mjs";
+import { ANSI, DATA, DRY, FINAL, HERE, PORT, ROOT, SETTINGS_FILE, TOKEN, logEvent, logPath, settings } from "./config.mjs";
+import { S } from "./state.mjs";
 import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { restartSpawnArgs } from "./restart-rules.mjs";
 import { brief } from "./epic-journal.mjs";
@@ -59,6 +61,7 @@ import { autoOwnerToggle, autoOwnerUntil } from "./auto-owner.mjs";
 import { epicJournalOp, epicProgressOp } from "./epic-progress.mjs";
 import { retroGet, retroStart } from "./retro.mjs";
 import { dispatcherState, dispatcherSend, dispatcherRunNow } from "./dispatcher-agent.mjs";
+import { isDesk } from "./desk-rules.mjs";
 import { activateEpic, closeEpicOp, drainState, enqueueProvision, epicsPublic, setDrain, setEpicStatus, slotMissing, syncReport, syncSlot, taskSpecMatches } from "./epics.mjs";
 import { pauseRefusalFor, setEpicPaused } from "./epic-pause.mjs";
 import { freezeEpic } from "./epic-freeze.mjs";
@@ -390,6 +393,9 @@ export async function api(req, res, url) {
         if (h && (await h(req, res, url, { send, readBody, token: TOKEN, view: VIEW })))
             return;
     }
+    // Вложения сообщений: скриншот из буфера (POST с сырым телом, не JSON) и выдача файла странице по токену.
+    if (url.pathname === "/api/attach")
+        return attachHttp(req, res, url, { send, token: TOKEN });
     // ───────────────────────────── чтение (GET, без токена) ─────────────────────────────
     if (req.method === "GET" && url.pathname === "/api/slot-facts") {
         const k = url.searchParams.get("tree") || "";
@@ -423,7 +429,28 @@ export async function api(req, res, url) {
                 }
             };
             walk(dir, wave.replace(/[^\w.-]+/g, "_"));
-            const q = (p2) => "/api/accept-rec?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(p2);
+            const q = (p2) => (/\.(webm|mp4)$/i.test(p2) ? "/api/accept-video" : "/api/accept-rec") + "?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(p2);
+            const h = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+            const waveUp = String(wave).toUpperCase();
+            const wv = (() => {
+                try {
+                    const list = acceptPublic(VIEW).waves || [];
+                    return list.find((x) =>
+                        String(x.key || "").toUpperCase().includes(waveUp) ||
+                        String(x.title || "").toUpperCase().includes(waveUp) ||
+                        "WV-" + String(x.tag || "") === waveUp,
+                    );
+                }
+                catch {
+                    return null;
+                }
+            })();
+            const acc = Object.entries(S.acc || {}).find(([k, v]) => String(k).toUpperCase().includes(waveUp) && v && (v.items || []).length);
+            const chk = (wv && wv.items && wv.items.length ? wv.items : acc ? acc[1].items : []) || [];
+            const chkItem = (it) => `<li><b>${h(it.id)}</b> ${h(it.todo || "")}${it.expect ? ` — <span class="exp">${h(it.expect)}</span>` : ""}</li>`;
+            const checkHtml = chk.length
+                ? `<details class="chk" open><summary>Что проверить: ${chk.length} пунктов</summary><ol>${chk.map(chkItem).join("")}</ol></details>`
+                : "";
             // Не встраиваем все видео разом: список записей, каждая открывается отдельно.
             const byTest = new Map();
             for (const f of files) {
@@ -433,13 +460,35 @@ export async function api(req, res, url) {
             }
             const row = (f) => {
                 const name = f.split("/").pop(), kind = /\.(webm|mp4)$/i.test(name) ? "▶ видео" : /\.png$/i.test(name) ? "🖼 скриншот" : "⬇ трасса";
-                const film = /\.zip$/i.test(name) ? `<a class="rec" href="/api/accept-trace?t=${encodeURIComponent(TOKEN)}&p=${encodeURIComponent(f)}" target="_blank" rel="noopener">🎞 кадры действий <small>без ожидания загрузки</small></a>` : "";
+                const href = `/api/accept-trace?t=${encodeURIComponent(TOKEN)}&p=${encodeURIComponent(f)}`;
+                const film = /\.zip$/i.test(name)
+                    ? `<a class="rec" href="${href}" target="_blank" rel="noopener">🎞 кадры действий <small>без ожидания загрузки</small></a>`
+                    : "";
                 return `<a class="rec" href="${q(f)}" target="_blank" rel="noopener">${kind} <small>${name}</small></a>` + film;
             };
             const body = [...byTest.entries()]
                 .map(([test, fs2]) => `<section><h4>${test}</h4>${fs2.map(row).join("")}</section>`)
                 .join("\n");
-            return res.end("<!doctype html><meta charset=utf-8><title>Записи " + wave + "</title><style>body{background:#14161a;color:#e6e8eb;font:14px system-ui;padding:16px}figure{margin:14px 0}section{margin:12px 0;padding:8px 10px;border:1px solid #2a2f36;border-radius:8px}h4{margin:4px 0 8px;font-size:13px;color:#c9ced6}.rec{display:block;color:#8ab4ff;text-decoration:none;padding:3px 0}.rec small{color:#8b929c}figcaption{color:#9aa3ad;font-size:12px;margin-bottom:4px}</style><h3>" + wave + ": записей " + files.length + "</h3>" + (body || "<p>Записей нет</p>"));
+            const style =
+                "<style>body{background:#14161a;color:#e6e8eb;font:14px system-ui;padding:16px}" +
+                "figure{margin:14px 0}" +
+                "section{margin:12px 0;padding:8px 10px;border:1px solid #2a2f36;border-radius:8px}" +
+                "h4{margin:4px 0 8px;font-size:13px;color:#c9ced6}" +
+                ".rec{display:block;color:#8ab4ff;text-decoration:none;padding:3px 0}" +
+                ".rec small{color:#8b929c}" +
+                "figcaption{color:#9aa3ad;font-size:12px;margin-bottom:4px}" +
+                ".chk{margin:10px 0 14px;padding:10px 12px;border:1px solid #2a3038;border-radius:8px;background:#171b21}" +
+                ".chk summary{cursor:pointer;color:#c9ced6;font-weight:600}" +
+                ".chk ol{margin:8px 0 0 18px;padding:0;color:#c9ced6}" +
+                ".chk li{margin:5px 0;font-size:12.5px}" +
+                ".chk .exp{color:#9aa3ad}</style>";
+            return res.end(
+                "<!doctype html><meta charset=utf-8><title>Записи " + wave + "</title>" +
+                style +
+                "<h3>" + wave + ": записей " + files.length + "</h3>" +
+                checkHtml +
+                (body || "<p>Записей нет</p>"),
+            );
         }
         const full = path.resolve(base, rel);
         if (!full.startsWith(path.resolve(base) + path.sep))
@@ -451,9 +500,155 @@ export async function api(req, res, url) {
         catch {
             return send(res, 404, { error: "нет такого файла" });
         }
-        const ext = path.extname(full).toLowerCase(), type = ext === ".webm" ? "video/webm" : ext === ".mp4" ? "video/mp4" : ext === ".png" ? "image/png" : ext === ".zip" ? "application/zip" : "application/octet-stream";
+        const ext = path.extname(full).toLowerCase();
+        const type = ext === ".webm" ? "video/webm"
+            : ext === ".mp4" ? "video/mp4"
+                : ext === ".png" ? "image/png"
+                    : ext === ".zip" ? "application/zip"
+                        : "application/octet-stream";
         res.writeHead(200, { "content-type": type, "content-length": buf.length, "cache-control": "private, max-age=60" });
         return res.end(buf);
+    }
+    // Плеер приёмки: над/рядом с видео — чек-лист этой волны, чтобы смотреть и понимать, что проверять.
+    if (req.method === "GET" && url.pathname === "/api/accept-video") {
+        if (String(url.searchParams.get("t") || "") !== TOKEN)
+            return send(res, 403, "нет токена", "text/plain; charset=utf-8");
+        const rel = String(url.searchParams.get("p") || ""), base = path.resolve(DATA, "accept-rec"), full = path.resolve(base, rel);
+        if (!full.startsWith(base + path.sep) || !fs.existsSync(full))
+            return send(res, 404, "нет такого файла", "text/plain; charset=utf-8");
+        const waveId = String(rel.split("/")[0] || "").toUpperCase();
+        const waves = (() => {
+            try {
+                return acceptPublic(VIEW).waves || [];
+            }
+            catch {
+                return [];
+            }
+        })();
+        const w = waves.find((x) => {
+            const key = String(x.key || "").toUpperCase(), title = String(x.title || "").toUpperCase();
+            return key.includes(waveId) || title.includes(waveId) || "WV-" + String(x.tag || "") === waveId;
+        });
+        // Волна уже принята и ушла из accWaves — чек-лист всё равно берём из acceptance.json по номеру.
+        const acc = Object.entries(S.acc || {}).find(([k, v]) => String(k).toUpperCase().includes(waveId) && v && (v.items || []).length);
+        const tree = acc ? treeByKey(String(acc[0]).split("#")[0]) : null;
+        const title = (w && w.title) || (tree ? waveId + " · " + (tree.title || tree.tag || "") : waveId);
+        const items = (w && w.items && w.items.length ? w.items : acc ? acc[1].items : []) || [];
+        const h = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+        const standUrl = PROJECT.accept.standUrl || PROJECT.release.stand.url || "";
+        let personas = [];
+        try {
+            personas = fs.readdirSync(path.join(DATA, "secrets", "stand-sessions")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
+        }
+        catch { /* сессий ещё нет */ }
+        const personaOf = (text) => (/(?:персона|persona)[\s:]*([a-z0-9][a-z0-9-]*)/i.exec(String(text || "")) || [])[1] || "";
+        const urlOf = (text) => {
+            const s = String(text || "");
+            const m = /(https?:\/\/[^\s,]+)/i.exec(s);
+            if (m)
+                return m[1];
+            const p = /(^|[\s(])(\/[^\s,)]+)/.exec(s);
+            return p && standUrl ? new URL(p[2], standUrl).toString() : "";
+        };
+        const personaOpts = personas.map((p) => `<option value="${h(p)}">${h(p)}</option>`).join("");
+        const personaBar = personas.length
+            ? `<div class="persona">Открывать ссылки как <select id="persona">${personaOpts}</select><span>кнопка «🔑» откроет стенд в отдельном окне с сессией этой персоны</span></div>`
+            : `<div class="persona">Сессий персон нет: прогоните приёмку с записью, чтобы открывать стенд авторизованным.</div>`;
+        const autoText = (st) => st === "ok" ? "✓ прошло" : st === "bad" || st === "fail" ? "✗ упало" : st === "run" ? "… идёт" : "";
+        const autoCls = (st) => st === "ok" ? "ok" : st === "bad" || st === "fail" ? "bad" : st === "run" ? "run" : "";
+        const itemHtml = (it) => {
+            const st = it.auto && it.auto.st, cls = autoCls(st), where = String(it.where || "");
+            const whereUrl = urlOf(where), persona = personaOf(where);
+            const whereHtml = whereUrl
+                ? `<a href="${h(whereUrl)}" target="_blank" rel="noopener">${h(where)}</a>`
+                : h(where);
+            const openBtn = whereUrl && personas.length
+                ? `<button type="button" class="open" data-persona="${h(persona)}" data-to="${h(whereUrl)}" title="Открыть стенд в отдельном окне с сессией персоны">🔑 Открыть с сессией</button>`
+                : "";
+            return `<li id="${h(it.id)}" class="ai ${cls}">
+                <div class="ai-h"><b>${h(it.id)}</b><span class="chip">${it.how === "auto" ? "авто" : "руками"}</span>${autoText(st) ? `<span class="st ${cls}">${autoText(st)}</span>` : ""}</div>
+                ${where ? `<div class="ai-w">${whereHtml}${openBtn}</div>` : ""}
+                ${it.todo ? `<div class="ai-t">${h(it.todo)}</div>` : ""}
+                ${it.expect ? `<div class="ai-e"><span>должно быть:</span> ${h(it.expect)}</div>` : ""}
+                ${it.auto && it.auto.title ? `<div class="ai-a">прогон: ${h(it.auto.title)}</div>` : ""}
+            </li>`;
+        };
+        const src = "/api/accept-rec?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(rel);
+        const style =
+            "<style>body{margin:0;background:#0f1216;color:#e6e8eb;font:14px/1.45 system-ui,sans-serif}" +
+            ".wrap{max-width:1500px;margin:0 auto;padding:18px}" +
+            ".head{display:flex;gap:12px;align-items:flex-start;margin-bottom:14px}" +
+            ".head h1{margin:0;font-size:20px;line-height:1.25}" +
+            ".head .sub{color:#9aa3ad;font-size:12.5px;margin-top:3px}" +
+            ".back{margin-left:auto;color:#8ab4ff;text-decoration:none;font-size:12.5px;white-space:nowrap}" +
+            ".grid{display:grid;grid-template-columns:minmax(340px,480px) minmax(0,1fr);gap:18px;align-items:start}" +
+            ".check{background:#171b21;border:1px solid #2a3038;border-radius:14px;padding:14px 16px;max-height:calc(100vh - 120px);overflow:auto;position:sticky;top:18px}" +
+            ".check h2{margin:0 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#9aa3ad}" +
+            ".check ol{list-style:none;margin:0;padding:0}" +
+            ".ai{border-top:1px solid #262c35;padding:10px 0}" +
+            ".ai:first-child{border-top:0}" +
+            ".ai-h{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:#9aa3ad}" +
+            ".ai-h b{color:#e6e8eb;font-size:12px}" +
+            ".chip{border:1px solid #2a3038;border-radius:999px;padding:1px 7px;font-size:10.5px}" +
+            ".st.ok{color:#3fcf7d}.st.bad{color:#ff6b6f}.st.run{color:#6ea0ff}" +
+            ".ai-w{font-size:11.5px;color:#9aa3ad;margin-top:3px;overflow-wrap:anywhere}" +
+            ".ai-w a{color:#8ab4ff}" +
+            ".persona{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px;font-size:12px;color:#9aa3ad}" +
+            ".persona select{background:#0f1216;color:#e6e8eb;border:1px solid #2a3038;border-radius:6px;padding:3px 6px}" +
+            ".open{margin-left:6px;background:#1c222a;color:#e6e8eb;border:1px solid #3a4350;border-radius:999px;padding:2px 8px;font-size:11px;cursor:pointer}" +
+            ".open:hover{border-color:#6ea0ff}.open:disabled{opacity:.6;cursor:wait}" +
+            ".ai-t{font-size:13.5px;margin-top:4px}" +
+            ".ai-e{font-size:12.5px;margin-top:5px;background:#1c222a;border-left:2px solid #3fcf7d;padding:6px 8px;border-radius:6px}" +
+            ".ai.bad .ai-e{border-left-color:#ff6b6f}.ai.run .ai-e{border-left-color:#6ea0ff}" +
+            ".ai-e span{color:#9aa3ad}" +
+            ".ai-a{font-size:11px;color:#7b828d;margin-top:4px}" +
+            ".player{background:#000;border:1px solid #2a3038;border-radius:14px;overflow:hidden}" +
+            ".player video{display:block;width:100%;max-height:calc(100vh - 160px);background:#000}" +
+            ".hint{padding:8px 11px;color:#7b828d;font-size:11px;overflow-wrap:anywhere}" +
+            ".muted{color:#7b828d}.raw{white-space:pre-wrap;color:#c9ced6;font-size:12.5px}" +
+            "@media(max-width:900px){.grid{grid-template-columns:1fr}.check{position:static;max-height:none}.player video{max-height:none}}</style>";
+        const pageScript = `<script>
+const TOKEN = ${JSON.stringify(TOKEN)};
+document.addEventListener("click", async (e) => {
+    const b = e.target.closest(".open");
+    if (!b) return;
+    const sel = document.getElementById("persona");
+    const persona = b.dataset.persona || (sel && sel.value) || "";
+    if (!persona) { alert("Выберите персону"); return; }
+    const old = b.textContent;
+    b.disabled = true;
+    b.textContent = "… открываю";
+    try {
+        const r = await fetch("/api/accept-stand-open", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-dash-token": TOKEN },
+            body: JSON.stringify({ persona, to: b.dataset.to }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || "не открылось");
+        b.textContent = "✓ окно открыто";
+        setTimeout(() => { b.textContent = old; b.disabled = false; }, 2500);
+    } catch (err) {
+        b.textContent = old;
+        b.disabled = false;
+        alert(err.message);
+    }
+});
+</script>`;
+        const body = "<!doctype html><html lang=\"ru\"><meta charset=utf-8><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+            "<title>" + h(title) + "</title>" + style + "<div class=\"wrap\">" +
+            "<div class=\"head\"><div><h1>" + h(title) + "</h1><div class=\"sub\">" +
+            (items.length ? "Проверьте по видео: " + items.length + " пунктов" : "Чек-лист не найден — смотрите видео и панель приёмки") +
+            "</div></div><a class=\"back\" href=\"/\" target=\"_blank\" rel=\"noopener\">Диспетчерская ↗</a></div>" +
+            "<div class=\"grid\"><section class=\"check\">" + personaBar + "<h2>Что проверить</h2>" +
+            (items.length
+                ? "<ol>" + items.map(itemHtml).join("") + "</ol>"
+                : w && w.raw
+                  ? "<pre class=\"raw\">" + h(w.raw) + "</pre>"
+                  : "<p class=\"muted\">Пункты чек-листа не найдены. Откройте панель приёмки — там отметки и вердикт.</p>") +
+            "</section><section class=\"player\"><video controls autoplay playsinline preload=\"metadata\" src=\"" + h(src) + "\"></video>" +
+            "<div class=\"hint\">Запись прогона приёмки · " + h(rel) + "</div></section></div></div>" + pageScript + "</html>";
+        return send(res, 200, body, "text/html; charset=utf-8");
     }
     // Кадр из трассы Playwright: без загрузки страницы, только экшены — видно клики и открытия.
     if (req.method === "GET" && url.pathname === "/api/accept-frame") {
@@ -477,7 +672,9 @@ export async function api(req, res, url) {
         if (!zip.startsWith(base + path.sep) || !zip.endsWith("trace.zip") || !fs.existsSync(zip))
             return send(res, 404, { error: "нет трассы" });
         const list = spawnSync("unzip", ["-l", zip], { encoding: "utf8" }).stdout || "";
-        const frames = [...list.matchAll(/resources\/(page@[\w-]+\.jpeg)/g)].map((m) => m[1]).sort((a, b) => Number((a.match(/-(\d+)\.jpeg$/) || [])[1] || 0) - Number((b.match(/-(\d+)\.jpeg$/) || [])[1] || 0));
+        const frames = [...list.matchAll(/resources\/(page@[\w-]+\.jpeg)/g)]
+            .map((m) => m[1])
+            .sort((a, b) => Number((a.match(/-(\d+)\.jpeg$/) || [])[1] || 0) - Number((b.match(/-(\d+)\.jpeg$/) || [])[1] || 0));
         const trace = spawnSync("unzip", ["-p", zip, "test.trace"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }).stdout || "";
         const acts = [];
         let wall0 = 0, mono0 = 0;
@@ -511,9 +708,22 @@ export async function api(req, res, url) {
             if (items.length >= 120) break;
         }
         const q = (f) => "/api/accept-frame?t=" + encodeURIComponent(TOKEN) + "&z=" + encodeURIComponent(z) + "&f=" + encodeURIComponent(f);
-        const body = items.map((x, i) => `<figure><figcaption>${i + 1}. ${x.cap.replace(/[<>&]/g, "")}</figcaption><a href="${q(x.f)}" target="_blank"><img loading="lazy" src="${q(x.f)}"></a></figure>`).join("\n");
+        const body = items.map((x, i) => {
+            const cap = x.cap.replace(/[<>&]/g, "");
+            return `<figure><figcaption>${i + 1}. ${cap}</figcaption><a href="${q(x.f)}" target="_blank"><img loading="lazy" src="${q(x.f)}"></a></figure>`;
+        }).join("\n");
+        const style =
+            "<style>body{background:#14161a;color:#e6e8eb;font:13px system-ui;padding:14px}" +
+            "figure{margin:12px 0}" +
+            "img{max-width:100%;border-radius:8px;border:1px solid #2a2f36}" +
+            "figcaption{color:#9aa3ad;margin-bottom:4px}</style>";
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-        return res.end("<!doctype html><meta charset=utf-8><title>Кадры " + z + "</title><style>body{background:#14161a;color:#e6e8eb;font:13px system-ui;padding:14px}figure{margin:12px 0}img{max-width:100%;border-radius:8px;border:1px solid #2a2f36}figcaption{color:#9aa3ad;margin-bottom:4px}</style><h3>Кадры действий: " + items.length + "</h3>" + (body || "<p>Кадров нет</p>"));
+        return res.end(
+            "<!doctype html><meta charset=utf-8><title>Кадры " + z + "</title>" +
+            style +
+            "<h3>Кадры действий: " + items.length + "</h3>" +
+            (body || "<p>Кадров нет</p>"),
+        );
     }
     if (req.method === "GET" && url.pathname === "/api/shard")
         return send(res, 200, shardApi().pub());
@@ -545,6 +755,7 @@ export async function api(req, res, url) {
             hygiene: { ...hygieneNow },
             ver: stateVerNow() || 0,
             snapAgeSec: Math.round((Date.now() - snapNow().at) / 1000),
+            pulse: { at: S.pulseAt || null, ageSec: S.pulseAt ? Math.round((Date.now() - S.pulseAt) / 1000) : null },
             uiVer: uiVer(),
             shard: enabled("machines") ? shardApi().summary() : null,
             relays: relays.slice(-8),
@@ -712,7 +923,9 @@ export async function api(req, res, url) {
         const a = agents.get(key), pub = agentPublic(key);
         // Первый запрос без живой ленты — прошлые реплики сессии с диска и свежие ответы ревьюера: чат не пустой после
         // перезапуска диспетчерской.
-        const hist = since === 0 && (!a || !a.items.length) ? [...(await readHistory(agentCwd(key), (agentSession(key) || latestSession(agentCwd(key)) || {}).id)), ...recentNotes(key)] : [];
+        // Пульт не берёт чужую сессию из папки репозитория: история — только его собственная.
+        const sidOf = agentSession(key) || (isDesk(key) ? null : latestSession(agentCwd(key))) || {};
+        const hist = since === 0 && (!a || !a.items.length) ? [...(await readHistory(agentCwd(key), sidOf.id)), ...recentNotes(key)] : [];
         return send(res, 200, { ...pub, items: a ? a.items.filter((x) => x.rev > since) : [], history: hist, err: a && a.dead ? a.lastErr || "" : "" });
     }
     if (req.method === "GET" && url.pathname === "/api/station") {
@@ -843,11 +1056,12 @@ export async function api(req, res, url) {
             }
             if (b.op === "clean") {
                 const r = await shardApi().clean();
-                return send(res, 200, { message: Object.entries(r).map(([k, v]) => k + (v.ok ? ": " : " ✗: ") + v.log.replace(/\n/g, " · ")).join("  |  ") || "чистить нечего" });
+                const parts = Object.entries(r).map(([k, v]) => k + (v && v.ok ? ": " : " ✗: ") + String(v && v.log != null ? v.log : v).replace(/\n/g, " · "));
+                return send(res, 200, { message: parts.join("  |  ") || "чистить нечего" });
             }
             if (b.op === "check") {
                 const r = await shardApi().check();
-                return send(res, 200, { message: Object.entries(r).map(([k, v]) => k + (v.ok ? ": " : " ✗: ") + v.log.replace(/\n/g, " · ")).join("  |  ") });
+                return send(res, 200, { message: Object.entries(r).map(([k, v]) => k + (v && v.ok ? ": " : " ✗: ") + String(v && v.log != null ? v.log : v).replace(/\n/g, " · ")).join("  |  ") });
             }
             return send(res, 400, { error: "op: start, prep, rerun, cancel, forget, clean или check" });
         }
@@ -1899,6 +2113,40 @@ export async function api(req, res, url) {
             return send(res, 404, { error: "модуль «release» выключен" });
         const p = await preflight(b.action, b.slot);
         return send(res, 200, { checks: p.checks, ok: p.ok, cmd: preflightCmd(b.action, b.slot) });
+    }
+    // Открыть адрес стенда в браузере с сессией персоны приёмки. Сессию кладёт accept-run (storageState):
+    // cookies HttpOnly для .recca.ru; из 127.0.0.1 их не поставить, поэтому открываем отдельное окно Playwright.
+    if (url.pathname === "/api/accept-stand-open") {
+        const persona = String(b.persona || "");
+        if (!/^[a-z0-9][a-z0-9-]{1,40}$/i.test(persona))
+            return send(res, 400, { error: "persona: имя персоны" });
+        const standUrl = PROJECT.accept.standUrl || PROJECT.release.stand.url || "";
+        if (!standUrl)
+            return send(res, 400, { error: "не задан адрес стенда (accept.standUrl)" });
+        let target;
+        try {
+            target = new URL(String(b.to || standUrl), standUrl);
+        }
+        catch {
+            return send(res, 400, { error: "плохой адрес" });
+        }
+        const stand = new URL(standUrl);
+        if (target.host !== stand.host || target.protocol !== "https:")
+            return send(res, 400, { error: "можно открывать только адреса стенда" });
+        const session = path.join(DATA, "secrets", "stand-sessions", persona + ".json");
+        if (!fs.existsSync(session))
+            return send(res, 404, { error: "нет сессии персоны " + persona + " — прогоните приёмку с записью" });
+        const script = path.join(ROOT, "project", PROJECT.name, "open-stand.mjs");
+        if (!fs.existsSync(script))
+            return send(res, 404, { error: "нет project/" + PROJECT.name + "/open-stand.mjs" });
+        const child = spawnChild(process.execPath, [script, "--session", session, "--url", target.toString(), "--main", MAIN, "--log", path.join(DATA, "stand-open.log")], {
+            detached: true,
+            stdio: "ignore",
+            env: { ...process.env, DISPLAY: process.env.DISPLAY || ":0" },
+        });
+        child.unref();
+        logEvent("accept.stand.open", { persona, to: target.toString() });
+        return send(res, 200, { ok: true, message: "Открываю стенд как " + persona });
     }
     if (url.pathname === "/api/pipeline") {
         const r = await pipelineStart(b, { view: VIEW });

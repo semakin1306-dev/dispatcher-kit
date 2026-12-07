@@ -293,6 +293,18 @@ describe("счётчики эпика ", () => {
         const { runs, events } = night();
         assert.ok(epicProgress({ epic: EPIC, events, runs, now: at(20) }).counters.runs >= 3);
     });
+    test("метрики управления: WIP, cycle, очередь и инфраструктура считаются отдельно", () => {
+        const { runs, events } = night();
+        const p = epicProgress({ epic: EPIC, events, runs, now: at(20), windowMs: DAY_MS });
+        assert.ok(p.wip >= 0, "WIP — число открытых волн");
+        assert.ok(p.cycle.n >= 1, "cycle — хотя бы одна завершённая волна");
+        assert.ok(p.cycle.medianMin > 0, "cycle — медиана в минутах");
+        const infra = { id: "infra", epic: "ep", tree: "wv0998-a", task: "build", status: "fail", envFail: true, queuedAt: at(1), startedAt: at(1, 5), endedAt: at(1, 6) };
+        const c = epicCounters({ epic: EPIC, events: [], runs: [...runs, infra], from: at(0), to: at(20) });
+        assert.equal(c.infra.runs, 1, "инфраструктурный провал не смешивается с кодом");
+        assert.ok(c.queue.n >= 1, "очередь считается по постановке и старту");
+        assert.ok(c.queue.waitMin >= 0);
+    });
     test("прогоны дерева состава <поезд>-c — прогоны эпика (ревью с вопросами состава видны); стенд — не прогоны слотов", () => {
         const runs = [run("r1", "tr2-c", "review", "fail", 3, { review: { verdict: "ВОПРОСЫ" } }), run("r2", "tr2-c", "web-test", "ok", 2), run("x", "s1-c", "review", "fail", 3),
             run("st", "orchestrator-staging", "accept-run", "ok", 30, { epic: "ep" })];

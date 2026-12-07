@@ -36,6 +36,12 @@ test("память ответа: тот же вопрос узнаётся, др
     assert.deepEqual(R.answersBrief(answers, { now, n: 5 }).length, 1, "в вводную — только свежие");
 });
 
+test("безопасный дефолт: рекомендация или «по умолчанию» — «ждём, работаем» (BL-0207)", () => {
+    assert.equal(R.hasSafeDefault("1. Влить WV-1223?\n(а) Да — рекомендую\n(б) Нет"), true);
+    assert.equal(R.hasSafeDefault("Работаем по умолчанию: вариант (а)"), true);
+    assert.equal(R.hasSafeDefault("1. Влить WV-1223?\n(а) Да\n(б) Нет"), false);
+});
+
 test("подписка и возраст", () => {
     const c = { tree: "П1", asked: [] };
     R.subscribeQuestion(c, "Т2");

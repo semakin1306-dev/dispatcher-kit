@@ -30,6 +30,16 @@ test("классификация инфраструктурных провало
     assert.equal(P.classifyInfra("FAIL wv-1.test.ts"), "", "красный тест — не инфраструктура");
 });
 
+test("distGate: прогон на старой/отсутствующей сборке — «собери», на своей — ок (BL-0224)", () => {
+    const base = { task: "be-jest", distTask: true, buildNeeded: true, fp: "fp2" };
+    assert.match(P.distGate({ ...base, buildFp: "" }).why, /нет сборки/);
+    assert.match(P.distGate({ ...base, buildFp: "fp1" }).why, /на другом коде/);
+    assert.equal(P.distGate({ ...base, buildFp: "fp2" }).ok, true);
+    assert.equal(P.distGate({ ...base, buildFp: "fp1", carriedFp: "fp2" }).ok, true, "сборка перенесена на этот код");
+    assert.equal(P.distGate({ ...base, buildNeeded: false }).ok, true, "сборка не нужна");
+    assert.equal(P.distGate({ ...base, task: "build", buildFp: "" }).ok, true, "сама сборка не ждёт сборки");
+});
+
 test("советы по видам инфраструктурных провалов", () => {
     assert.match(P.infraAdvice("memory"), /частями/);
     assert.match(P.infraAdvice("path"), /PATH/);

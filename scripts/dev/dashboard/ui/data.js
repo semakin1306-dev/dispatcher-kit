@@ -9,6 +9,7 @@ import { RAILM, renderSide } from "./side.js";
 import { CHATS, pollChat, pollChats, SIDEBAR, watchRelays } from "./chat.js";
 import { renderMon } from "./monitor.js";
 import { applyGgOpen, loadGraph } from "./graph.js";
+import { healthView, modeView } from "./now-rules.js";
 
 let VER = 0, MON = null, ES = null, esUp = false, stateBusy = false, stateAgain = false, lastStateAt = 0;
 
@@ -141,6 +142,27 @@ function headerPills() {
     const off = S.serverOnline === false && wait ? " · удалённая машина не на связи" : "";
     $("queue").innerHTML = `идёт: <b>${act}</b> · ждут: <b>${wait}</b>${off}`;
     $("queue").className = "pill" + (off ? " bad" : act ? " warn" : "");
+    // 05.12: режим и здоровье — в шапке, чтобы они были видны и при закрытой панели «Сейчас».
+    const mv = modeView(S.settings || {}, { drain: S.drain });
+    const mp = $("modePill");
+    if (mp) {
+        mp.textContent = "режим: " + mv.label;
+        mp.className = "pill " + mv.tone;
+        mp.title = mv.next + (S.drain ? " Снять — кнопкой «▶»." : "");
+    }
+    const hv = healthView(S), hp = $("healthPill");
+    if (hp) {
+        hp.innerHTML = `<span class="dot ${hv.tone}"></span> ${hv.text}`;
+        hp.className = "pill " + (hv.tone === "bad" ? "bad" : hv.tone === "warn" ? "warn" : "");
+        hp.title = hv.items.filter((x) => x.tone !== "ok").map((x) => x.label + ": " + x.value).join(" · ") || "всё живо";
+    }
+    const sb = $("stopAllBtn");
+    if (sb) {
+        sb.dataset.act = S.drain ? "drainoff" : "drainon";
+        sb.textContent = S.drain ? "▶" : "■";
+        sb.className = "sm " + (S.drain ? "" : "danger");
+        sb.title = S.drain ? "Снять заморозку: новые прогоны и вливы снова пойдут" : "Стоп всё: новые прогоны и вливы не стартуют, идущее доигрывает";
+    }
     if (UI_STALE) {
         $("upd").textContent = "↻ код страницы обновился — нажмите F5";
         $("upd").className = "pill warn";

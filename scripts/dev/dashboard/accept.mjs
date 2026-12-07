@@ -28,6 +28,7 @@ import { git } from "./git.mjs";
 import { late, lateObject } from "./late.mjs";
 import { isProduct } from "./fingerprint.mjs";
 import { TASKS, globRe, stepOfTask } from "./tasks.mjs";
+import { stgRedMap } from "./regress.mjs";
 import { normWave, wavesOfMerge } from "./train-rules.mjs";
 import {
     AUTO_CLOSE_TEXT,
@@ -38,11 +39,19 @@ import {
     accFresh,
     accRestray,
     acceptAskText,
+    acceptSpecDue,
+    acceptStreak,
+    accWaveOnStand,
+    acceptanceCounts,
     carryManualMarks,
     acceptSpecAskText,
     applyResults,
     askCapReached,
+    autoAcceptKeys,
     checklistForWave,
+    foreignStagingRed,
+    rerunItemIds,
+    runIncomplete,
     itemsGrep,
     parseAcceptOutput,
     parseChecklist,
@@ -111,6 +120,8 @@ export const saveAcc = () => saveJson(ACC_FILE, S.acc, 1);
 export const mergeShas = (t) => (t.merge ? t.merge.all || [t.merge.sha] : []);
 export const accKey = (t) => accBaseKey(S.acc, t.key, mergeShas(t));
 export const accEntry = (key) => S.acc[key];
+/** Все записи приёмки — для сторожей, которым нужны вливы волн (не для правки). */
+export const accAll = () => S.acc || {};
 export const accEnsure = (t) => {
     const k = accKey(t);
     return S.acc[k] || (S.acc[k] = accFresh(t.key, mergeShas(t)));
@@ -332,7 +343,15 @@ export async function acceptAsk(keys) {
             saveAcc();
             continue;
         }
-        const text = acceptAskText(t, { specs: specsOf(t), standUrl: STAND_URL, runnable: !!PROJECT.accept.run });
+        const specs = specsOf(t), e0 = accEnsure(t);
+        // Спеки нет — это не «неприменимо»: у слота задача дописать её к сроку, автопрогон ждёт (BL-0205).
+        if (PROJECT.accept.specGlob && !specs.length && !e0.specDueAt) {
+            e0.specDueAt = acceptSpecDue();
+            e0.specAskedAt = Date.now();
+            saveAcc();
+            logEvent("accept.spec.missing", { tree: t.key, dueAt: e0.specDueAt });
+        }
+        const text = acceptAskText(t, { specs, standUrl: STAND_URL, runnable: !!PROJECT.accept.run, specGlob: PROJECT.accept.specGlob, specDueAt: e0.specDueAt || 0 });
         askPending.add(k);
         try {
         out.push(
@@ -400,6 +419,37 @@ export function acceptSpecAsk(t, e) {
     e.specAskedAt = Date.now();
     saveAcc();
     return { code: 200, body: { ok: true, message: "Агенту " + t.tag + " отправлено: дописать тесты приёмки по " + e.items.length + " пунктам" } };
+}
+
+let autoAcceptPending = false;
+/**
+ * Автоприёмка после выката на стенд: сразу прогнать волны, у которых есть чек-лист и спека (accept.autoRun).
+ * Без ключа в конфиге не делает ничего — по умолчанию приёмку запускает человек. Запись — если accept.autoRecord.
+ * Живой прогон приёмки уже идёт — второй не ставим; повтор на том же выкате отсекает autoAcceptKeys (autoRun.at).
+ */
+export async function acceptAutoRun() {
+    if (!acceptEnabled() || !PROJECT.accept || !PROJECT.accept.autoRun || !PROJECT.accept.run || autoAcceptPending)
+        return [];
+    if (jobList().some((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status)))
+        return [];
+    const keys = autoAcceptKeys(acceptPublic().waves, { standAt: (lastStand() || {}).endedAt || 0 });
+    if (!keys.length)
+        return [];
+    autoAcceptPending = true;
+    try {
+        const record = !!PROJECT.accept.autoRecord;
+        const j = await acceptRunJob(keys, false, null, null, { record });
+        logEvent("accept.auto", { epic: STAGING_TREE, waves: keys, record, jobs: Array.isArray(j) ? j.map((x) => x && x.id) : j && j.id });
+        return j;
+    }
+    catch (e) {
+        logEvent("accept.auto.err", { epic: STAGING_TREE, waves: keys, error: e.message });
+        console.error("автоприёмка:", e.message);
+        return [];
+    }
+    finally {
+        autoAcceptPending = false;
+    }
 }
 
 // ───────────────────────────── прогон приёмки ─────────────────────────────
@@ -504,9 +554,25 @@ export function applyAcceptRun(job, results, keys, onlyMap = null) {
         // иначе «зелёное» из старого прогона остаётся на пунктах, которых новый прогон не проверял.
         if (job.accShard && !job.accItem && !onlyMap)
             for (const it of e.items || []) if (it.how === "auto") { delete it.auto; }
-        const s = applyResults(e, byWave.get(n) || [], { job: job.id, only: job.accItem ? [job.accItem] : onlyMap ? onlyMap[n] || [] : null });
+        const waveResults = byWave.get(n) || [];
+        const s = applyResults(e, waveResults, { job: job.id, only: job.accItem ? [job.accItem] : onlyMap ? onlyMap[n] || [] : null });
         for (const x of Object.keys(s))
             sum[x] += s[x];
+        // Пропуск — не зелёный: прогон неполный, пока пропущенные не прогнаны (BL-0089).
+        const inc = runIncomplete(s);
+        e.lastRun = { job: job.id, at: Date.now(), ok: s.ok, bad: s.bad, skip: s.skip, incomplete: inc.incomplete };
+        if (inc.incomplete)
+            e.incomplete = { job: job.id, at: Date.now(), skip: s.skip, why: inc.why };
+        else
+            delete e.incomplete;
+        // Красные подряд на одном коде: после третьего перепрогон останавливаем и отдаём причину слоту (BL-0096).
+        e.redStreak = s.bad > 0 ? (e.redStreak || 0) + 1 : 0;
+        if (s.bad > 0) {
+            const bad = waveResults.find((r) => r.st === "bad" || r.st === "fail");
+            e.redReason = (bad && bad.title ? bad.title : "красный пункт без названия").slice(0, 300);
+        }
+        else
+            delete e.redReason;
     }
     saveAcc();
     return sum;
@@ -562,9 +628,19 @@ export const UI_AUDIT_PROMPT = [
     "Ответ: первая строка «ВЕРДИКТ: ЗА|ВОПРОСЫ|ПРОТИВ», ниже 1–5 пунктов с тем, что видно и на каком скриншоте.",
 ].join("\n");
 
-/** Скриншоты волны для UI-аудита: итоговые кадры каждого теста (не более limit). */
+/**
+ * Скриншоты волны для UI-аудита: по одному ИТОГОВОМУ кадру каждого ПРОШЕДШЕГО теста (не более limit).
+ *
+ * ⚠ Раньше брались первые `limit` .png в обходе папки — вместе с `test-failed-*.png`. Кадр упавшего теста
+ * снимается в момент падения: страница на скелетоне, в анимации, с раскрытым меню. Vision-модель читала это
+ * как «пустой экран / загружаем…» и ставила «ПРОТИВ» — волна краснела по кадру падения, а не по продукту
+ * (WV-1234: 4 из 5 кадров были test-failed, оба пункта «ПРОТИВ» — оттуда; так же WV-1271). Пункт с упавшим
+ * тестом уже помечен ✗ в авто-пунктах — UI-аудит про него молчит. Поэтому папка с `test-failed-*.png` не даёт
+ * кадров вовсе, а от прошедшего теста берётся последний `test-finished-N.png` — он снят после его действий.
+ */
 export function uiShots(wave, limit = 6) {
     const dir = path.join(ACCEPT_REC, String(wave).replace(/[^\w.-]+/g, "_")), out = [];
+    const shotNo = (f) => Number((/-(\d+)\.png$/i.exec(f) || [])[1] || 0);
     const walk = (d) => {
         let ent = [];
         try {
@@ -573,11 +649,15 @@ export function uiShots(wave, limit = 6) {
         catch {
             return;
         }
-        for (const e of ent) {
-            const p2 = path.join(d, e.name);
-            if (e.isDirectory()) walk(p2);
-            else if (/\.png$/i.test(e.name) && out.length < limit) out.push(p2);
-        }
+        const files = ent.filter((e) => !e.isDirectory()).map((e) => e.name);
+        if (files.some((f) => /^test-failed-\d+\.png$/i.test(f)))
+            return; // тест упал: его кадр — момент падения, а не итог
+        const finished = files.filter((f) => /^test-finished-\d+\.png$/i.test(f)).sort((a, b) => shotNo(a) - shotNo(b));
+        if (finished.length && out.length < limit)
+            out.push(path.join(d, finished[finished.length - 1]));
+        for (const e of ent)
+            if (e.isDirectory())
+                walk(path.join(d, e.name));
     };
     walk(dir);
     return out;
@@ -686,10 +766,10 @@ export function acceptRecordings() {
     return out;
 }
 
-/** Красные авто-пункты волны: их и перезапускаем кнопкой «только красные». */
+/** Красные авто-пункты волны (и пропущенные при них): их и перезапускаем кнопкой «только красные». */
 export function redItemsOf(t) {
     const e = S.acc[accKey(t)] || {};
-    return (e.items || []).filter((x) => x.how === "auto" && (x.auto && (x.auto.st === "bad" || x.auto.st === "fail"))).map((x) => x.id);
+    return rerunItemIds(e.items || []);
 }
 
 export async function acceptRunSharded(keys, { record = false, onlyRed = false } = {}) {
@@ -798,6 +878,42 @@ export async function acceptRunJob(keys, headed, item, only, { shard = true, bat
     if (only)
         keys = accWaves().filter((t) => only[waveNum(t)]).map((t) => t.key);
     let ws = accWaves().filter((t) => (!keys || keys.includes(t.key)) && waveNum(t));
+    // Три красных подряд на этом коде — перепрогон не ставим, причину отдаём слоту (BL-0096).
+    const stopped = ws.filter((t) => acceptStreak({ consecutiveRed: (S.acc[accKey(t)] || {}).redStreak || 0 }).stop);
+    if (stopped.length) {
+        for (const t of stopped) {
+            const e = S.acc[accKey(t)] || {}, why = acceptStreak({ consecutiveRed: e.redStreak || 0, lastReason: e.redReason || "" }).why;
+            if (e.streakTold !== e.redStreak) {
+                e.streakTold = e.redStreak;
+                sendWhenFree(t.wagonOf || t.key, "[Диспетчерская] " + why + ". Прогон приёмки больше не ставлю: покажи, что изменил, и напиши, когда стенд можно прогнать заново.");
+                logEvent("accept.streak.stop", { tree: t.key, n: e.redStreak, why: String(e.redReason || "").slice(0, 200) });
+            }
+        }
+        saveAcc();
+        ws = ws.filter((t) => !stopped.includes(t));
+        if (!ws.length)
+            throw new Error("приёмка остановлена после трёх красных подряд: " + stopped.map((t) => t.tag).join(", "));
+    }
+    // staging красный от чужого эпика — сначала атрибуция и реверт/фикс-вагон, потом приёмка (BL-0231).
+    const epicOfJob = (id) => {
+        const j = jobList().find((x) => x.id === id);
+        return j ? epicOfKey(j.tree) || "" : "";
+    };
+    const red = stgRedMap();
+    const foreign = ws.map((t) => ({ t, specs: foreignStagingRed(red, { epic: t.epic || epicOfKey(t.key) || "", epicOfJob }) }))
+        .filter((x) => x.specs.length);
+    if (foreign.length) {
+        const why = foreign.map((x) => x.t.tag + " — " + x.specs.slice(0, 3).join(", ")).join("; ");
+        logEvent("accept.blocked.staging-red", {
+            tree: foreign[0].t.key,
+            epic: foreign[0].t.epic || epicOfKey(foreign[0].t.key) || "",
+            waves: foreign.map((x) => x.t.key),
+            specs: foreign.flatMap((x) => x.specs).slice(0, 20),
+        });
+        if (foreign.length === ws.length)
+            throw new Error("staging красный от чужого эпика (" + why + "): сначала атрибуция по базе влива и реверт/фикс-вагон, потом приёмка.");
+        ws = ws.filter((t) => !foreign.some((x) => x.t === t));
+    }
     if (PROJECT.accept.specGlob)
         ws = ws.filter((t) => specsOf(t).length);
     if (!ws.length)
@@ -945,7 +1061,11 @@ export function acceptProgress(epic = "") {
     const batch = withBatch.length ? withBatch.reduce((a, b) => (Number(b.queuedAt || 0) >= Number(a.queuedAt || 0) ? b : a)).accBatch : "";
     const mine = withBatch.filter((j) => j.accBatch === batch && (!epicKeys || mineWaves(j).length));
     const live = jobs.filter((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status) && (!epicKeys || mineWaves(j).length));
-    if (!mine.length && !live.length)
+    // Ручная приёмка: вердикты и отметки пунктов. Считаем всегда, даже когда авто-прогона не было, — иначе полоса
+    // показывает 0/0 и не видно, сколько волн уже принято руками и сколько осталось.
+    const waves = accWaves().filter((t) => !epic || (t.epic || "") === epic);
+    const counts = acceptanceCounts(waves, (t) => S.acc[accKey(t)]);
+    if (!mine.length && !live.length && !waves.length)
         return null;
     const machines = {};
     let total = 0, ok = 0, fail = 0, skipped = 0;
@@ -980,7 +1100,10 @@ export function acceptProgress(epic = "") {
         m.current = ph.test || (j.accWaveNames || [])[0] || "";
         currents.push({ wave: (j.accWaveNames || [])[0] || (j.accWaves || [])[0] || "", test: ph.test, n: ph.n, of: ph.of });
     }
-    return { batch, total, ok, fail, skipped, running, currents, notrun: Math.max(0, total - ok - fail - skipped), machines };
+    return {
+        batch, total, ok, fail, skipped, running, currents, notrun: Math.max(0, total - ok - fail - skipped), machines,
+        ...counts,
+    };
 }
 
 /** Краткая приёмка для /api/state: счётчики (полная картина — acceptPublic, /api/accept-state). */
@@ -1046,7 +1169,7 @@ export function acceptPublic(epic = "") {
             color: t.color,
             branch: t.branch,
             mergeSha: String((t.merge || {}).sha || "").slice(0, 10),
-            onStand: !!(t.stages || []).find((s) => s.id === "stand" && s.done),
+            onStand: accWaveOnStand(t),
             archived: !t.exists,
             asking: !!e.asking || askLive(t),
             merges: mergeShas(t).length,
@@ -1062,6 +1185,10 @@ export function acceptPublic(epic = "") {
             specs: specsOf(t).map((f) => f.split("/").pop()),
             specsLocal: false,
             specAskedAt: e.specAskedAt || null,
+            specDueAt: e.specDueAt || null,
+            incomplete: e.incomplete || null,
+            lastRun: e.lastRun || null,
+            redStreak: e.redStreak || 0,
             autoRun: e.autoRun || null,
             autoStray: e.autoStray || [],
             ui: e.ui || null,

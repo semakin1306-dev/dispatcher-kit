@@ -1,7 +1,8 @@
 // lines.js — линии веток: карточка ветки со станциями, тесты волны, регресс, сьюты, группы и фокус. Следующий шаг и
 // группу присылает сервер (view.mjs), здесь только показ.
 import { FOCUS, IN, OPEN, OPENCHAT, PENDING, S, SEL, SELK, setState } from "./state.js";
-import { stationFx } from "./station-fx.js";
+import { wagonColor } from "./wagon-color.js";
+import { regressButtonState } from "./regress-view.js"; // BL-0087: пока агент правит красный регресс, перепрогон не предлагаем
 import { backText, stageGlyph, stageHint, stationMarks } from "./station-rules.js"; // 04.12: возврат вагона назад и снятые вручную станции
 import { $, branchLabel, commitBusy, agentIcon, agentState, dur, esc, gateTasks, hasMain, ICON, modOn, runWhen, smart, SPIN, testTasks, toast } from "./core.js";
 import { press } from "./render.js";
@@ -28,8 +29,15 @@ export function renderOrderMap() {
 
 export function renderKanban() {
     renderOrderMap();
-    const slots = S.trees.filter((t) => t.kind === "slot" && !t.archived), ref = slots.find((t) => stagesOf(t).length);
+    const slots = S.trees.filter((t) => t.kind === "slot" && !t.archived);
+    // Колонки — объединение станций всех слотов: у одной ветки «Миграций» нет, у другой есть; порядок берём у самой
+    // длинной линии, недостающие добавляем в конец. Иначе ветка с миграциями падала бы в «Пройдено».
+    const ref = slots.reduce((a, t) => (!a || stagesOf(t).length > stagesOf(a).length ? t : a), null);
     const cols = ref ? stagesOf(ref).map((x) => ({ id: x.id, label: x.label })) : [];
+    for (const t of slots)
+        for (const x of stagesOf(t))
+            if (!cols.some((c) => c.id === x.id))
+                cols.push({ id: x.id, label: x.label });
     cols.push({ id: "__done", label: "🏁 Пройдено" });
     const by = Object.fromEntries(cols.map((c) => [c.id, []]));
     for (const t of slots) {
@@ -128,7 +136,7 @@ function stagingTrack() {
         { id: "prod", label: "В проде", done: false, fixed: true, hint: "выкат в прод — только по слову владельца" },
     ];
     const st = st0.filter((x) => (x.id !== "shard" || modOn("machines")) && (x.id !== "accept" || modOn("accept")) && (x.id !== "prod" || hasMain()));
-    const tc = (x) => `<span class="tcar" data-act="wagonplan" data-tree="${esc(x.t.key)}" data-wave="${esc(x.w.wave)}" style="--w:${wagonColor(x.t, x.w.wave)}" title="${esc(x.w.wave + " · " + (x.w.title || "") + "\n" + x.t.tag + " · " + (x.w.label || ""))}">${esc(x.w.wave)}<i></i></span>`;
+    const tc = (x) => `<span class="tcar" data-act="wagonplan" data-tree="${esc(x.t.key)}" data-wave="${esc(x.w.wave)}" style="--w:${wagonColor(x.w.wave, x.t.wagons)}" title="${esc(x.w.wave + " · " + (x.w.title || "") + "\n" + x.t.tag + " · " + (x.w.label || ""))}">${esc(x.w.wave)}<i></i></span>`;
     const T = { key: "orchestrator-staging", color: "#e0663a" };
     const consist = `<span class="tcars">${wait.slice().reverse().map(tc).join("")}</span>${locoSvg(T, deploying ? "busy" : "warm")}`;
     const store = onStand.length ? `<div class="tqueue"><span class="tstg" title="Вагоны эпика, уже выкаченные на стенд: ждут приёмки или выката в прод"><span class="wgh">на стенде:</span><span class="tqrail">${onStand.map(tc).join("")}</span></span></div>` : "";
@@ -191,6 +199,10 @@ function regressBtn(t) {
     const items = t.regress || [], busy = PENDING.has("runregress|" + t.key), st = t.verdict && t.verdict.regress;
     if (!items.length)
         return "";
+    const autoTrain = !!(S.settings && S.settings.autoTrain) && !(S.settings.autoTrainOff && S.settings.autoTrainOff[t.key]);
+    const fix = regressButtonState({ hasItems: true, verdict: st === "run" ? "" : st, agentBusy: !!t.agentBusy, autoTrain });
+    if (fix.disabled)
+        return `<button class="sm" disabled title="${esc(fix.tip)}">${esc(fix.label)}</button>`;
     const lk = stLook(jobsState(t, [...new Set(items.map((x) => x.task))]), st === "run" ? "" : st), cls = lk.cls;
     return `<button class="sm ${cls} ${busy ? "busy" : ""}" data-act="runregress" data-tree="${esc(t.key)}" title="Соседи по тронутым путям: ${esc(items.map((x) => x.label + (x.input ? " " + x.input : "") + " (" + x.why + ")").join("; "))}">${busy ? SPIN : lk.ic} Регресс ${unitOf(t)}</button>`;
 }
@@ -267,56 +279,94 @@ function nextBtn(t, n) {
     return "";
 }
 
-export function attention() {
-    const out = [], P = S.pipeline;
+/**
+ * Пункты «требует внимания» как данные: k — bad/go/warn/info, group — смысловая группа, at — когда возник,
+ * owner — кто должен двинуть. Разметку собирает attentionHtml; панель «Сейчас» ранжирует и группирует эти же данные.
+ */
+export function attentionItems() {
+    const out = [], P = S.pipeline || {}, trees = S.trees || [], jobs = S.jobs || [];
+    const push = (x) => out.push(x);
     if (S.epics && !S.epics.some((e) => e.status !== "closed")) {
         const last = S.epics.find((e) => e.id === S.activeEpic) || {}, id = last.id || "";
-        out.push({ k: "info", t: `<b>Открытых эпиков нет.</b>${id ? ` Последний — «${esc(String(last.title || id).split(":")[0])}» — закрыт.` : ""} Волны, станции и оркестратор появятся с новым эпиком; staging, выкат и прод работают как обычно.`,
+        push({ k: "info", group: "Эпик", at: 0,
+            t: `<b>Открытых эпиков нет.</b>${id ? ` Последний — «${esc(String(last.title || id).split(":")[0])}» — закрыт.` : ""} Волны, станции и оркестратор появятся с новым эпиком; staging, выкат и прод работают как обычно.`,
             b: `<button class="sm primary" data-act="epicnew">+ Новый эпик</button>${id && modOn("retro") ? `<button class="sm" data-act="epicretro" data-id="${esc(id)}">📝 Ретро «${esc(String(last.title || id).split(":")[0])}»</button>` : ""}` });
     }
     if (modOn("backlog") && S.retroTriage && (S.retroTriage.open || []).length) {
         const r = S.retroTriage;
-        out.push({ k: "warn", t: `<b>Ретро «${esc(String(r.title || r.epic).split(":")[0])}»: ${r.open.length} карточ${r.open.length === 1 ? "ка ждёт" : r.open.length < 5 ? "ки ждут" : "ек ждут"} решения</b> (${esc(r.open.join(", "))}) — «берём» в эпик или «отказ» с причиной. Пока не разобраны, новый эпик не заводится.`,
+        push({ k: "warn", group: "Ретро", at: Number(r.at) || 0,
+            t: `<b>Ретро «${esc(String(r.title || r.epic).split(":")[0])}»: ${r.open.length} карточ${r.open.length === 1 ? "ка ждёт" : r.open.length < 5 ? "ки ждут" : "ек ждут"} решения</b> (${esc(r.open.join(", "))}) — «берём» в эпик или «отказ» с причиной. Пока не разобраны, новый эпик не заводится.`,
             b: `<button class="sm primary" data-act="bltriage" title="Бэклог с отбором «ретро: ждут решения»; из командной строки — node scripts/dev/backlog.mjs triage">📥 Разобрать</button>` });
     }
-    for (const t of S.trees) {
+    // Вопросы владельцу — часть очереди решений, а не отдельная вкладка: иначе владелец собирает картину из двух мест.
+    for (const c of S.inbox || []) {
+        if (!c || c.kind !== "ownerq" || c.closed || c.answered)
+            continue;
+        const asked = Array.isArray(c.asked) && c.asked.length ? ` <span class="sub">спрошено также ${esc(c.asked.filter((x) => x !== c.tree).join(", "))}</span>` : "";
+        push({ k: "warn", group: "Вопросы", at: Number(c.at) || 0, owner: "владелец",
+            t: `<b>Вопрос владельцу:</b> ${esc(String(c.text || "").slice(0, 200))}${asked}`,
+            b: `<button class="sm primary" data-act="focuschat" data-tree="${esc(c.tree || "orchestrator")}" data-open="1">Открыть</button>` });
+    }
+    for (const t of trees) {
         const ag = (S.agents || {})[t.key];
         if (ag && ag.pending)
-            out.push({ k: "warn", t: `${t.emoji} <b>${esc(t.tag)}:</b> агент просит разрешение (${ag.pending}) — ждёт вашего «Разрешить» в чате`, b: `<button class="sm primary" data-act="chat" data-tree="${esc(t.key)}" data-open="1">Открыть чат</button>` });
+            push({ k: "warn", group: "Разрешения", at: Number(ag.turnAt || ag.lastAt) || 0, owner: t.tag,
+                t: `${t.emoji} <b>${esc(t.tag)}:</b> агент просит разрешение (${ag.pending}) — ждёт вашего «Разрешить» в чате`,
+                b: `<button class="sm primary" data-act="chat" data-tree="${esc(t.key)}" data-open="1">Открыть чат</button>` });
     }
     if (hasMain() && !P.invariantOk)
-        out.push({ k: "bad", t: "<b>main не предок staging.</b> После выката в прод (или hotfix) коммит main не влит обратно: нужен merge main → staging (после выката он файлов не меняет)." });
+        push({ k: "bad", group: "staging", at: 0, t: "<b>main не предок staging.</b> После выката в прод (или hotfix) коммит main не влит обратно: нужен merge main → staging (после выката он файлов не меняет)." });
     {
         const sv = P.stagingVsOrigin || [0, 0], up = esc(P.upStaging || "remote"), li = (a) => (a || []).map((c) => `<div class="mono" style="font-size:11.5px">${esc(c)}</div>`).join("");
         const btn = (lab) => `<button class="sm primary ${PENDING.has("syncstg") ? "busy" : ""}" data-act="syncstg">${lab}</button>`;
         if (sv[0] && sv[1])
-            out.push({ k: "bad", t: `<b>staging разошёлся с ${up}:</b> локально ${sv[1]} своих коммита(ов), в ${up} ${sv[0]} чужих. git fetch этого не исправит: нужно слить ${up} в локальный staging (merge-коммит). Вливать ветки до этого нельзя.<div class="sub">только в ${up}:</div>${li(P.stgBehind)}<div class="sub">только локально:</div>${li(P.stgAhead)}`, b: btn("Слить " + up + " в локальный") });
+            push({ k: "bad", group: "staging", at: 0, t: `<b>staging разошёлся с ${up}:</b> локально ${sv[1]} своих коммита(ов), в ${up} ${sv[0]} чужих. git fetch этого не исправит: нужно слить ${up} в локальный staging (merge-коммит). Вливать ветки до этого нельзя.<div class="sub">только в ${up}:</div>${li(P.stgBehind)}<div class="sub">только локально:</div>${li(P.stgAhead)}`, b: btn("Слить " + up + " в локальный") });
         else if (sv[0])
-            out.push({ k: "warn", t: `<b>${up} впереди локального staging на ${sv[0]}:</b> кто-то пушил. Нужно перемотать локальный staging (без коммитов).${li(P.stgBehind)}`, b: btn("Догнать " + up) });
+            push({ k: "warn", group: "staging", at: 0, t: `<b>${up} впереди локального staging на ${sv[0]}:</b> кто-то пушил. Нужно перемотать локальный staging (без коммитов).${li(P.stgBehind)}`, b: btn("Догнать " + up) });
         else if (sv[1])
-            out.push({ k: "warn", t: `<b>staging не запушен:</b> локально впереди ${up} на ${sv[1]} коммит(а).${li(P.stgAhead)}` });
+            push({ k: "warn", group: "staging", at: 0, t: `<b>staging не запушен:</b> локально впереди ${up} на ${sv[1]} коммит(а).${li(P.stgAhead)}` });
     }
     if (hasMain() && P.mainVsOrigin && P.mainVsOrigin[0])
-        out.push({ k: "warn", t: `<b>${esc(P.upMain || "remote")} впереди локального main на ${P.mainVsOrigin[0]}.</b> Возможен hotfix.` });
+        push({ k: "warn", group: "staging", at: 0, t: `<b>${esc(P.upMain || "remote")} впереди локального main на ${P.mainVsOrigin[0]}.</b> Возможен hotfix.` });
     if (S.mem && S.mem.freeCommitGB < 3)
-        out.push({ k: "bad", t: `<b>Мало памяти:</b> свободно ${S.mem.freeCommitGB.toFixed(1)} ГБ памяти. Тяжёлые прогоны будут ждать.` });
-    for (const j of S.jobs.filter((x) => x.status === "waiting")) {
+        push({ k: "bad", group: "Память", at: 0, t: `<b>Мало памяти:</b> свободно ${S.mem.freeCommitGB.toFixed(1)} ГБ памяти. Тяжёлые прогоны будут ждать.` });
+    for (const j of jobs.filter((x) => x.status === "waiting")) {
         const t = treeOf(j.tree);
-        out.push({ k: "warn", t: `${t ? t.emoji + " " + esc(t.tag) : ""} <b>${esc(j.label)}</b> ждёт память. ${esc(j.waitReason || "")}`, b: `<button class="sm" data-act="force" data-id="${j.id}">всё равно</button><button class="sm ghost" data-act="cancel" data-id="${j.id}">стоп</button>` });
+        push({ k: "warn", group: "Очередь", at: Number(j.queuedAt || j.startedAt) || 0, owner: t ? t.tag : j.tree,
+            t: `${t ? t.emoji + " " + esc(t.tag) : ""} <b>${esc(j.label)}</b> ждёт память. ${esc(j.waitReason || "")}`,
+            b: `<button class="sm" data-act="force" data-id="${j.id}">всё равно</button><button class="sm ghost" data-act="cancel" data-id="${j.id}">стоп</button>` });
     }
     const stand = [];
-    for (const t of S.trees.filter((x) => x.exists && x.kind === "slot")) {
+    for (const t of trees.filter((x) => x.exists && x.kind === "slot")) {
         const n = nextStep(t);
         if (n.stand) {
             stand.push(t);
             continue;
         }
         if (["bad", "go", "warn"].includes(n.kind))
-            out.push({ k: n.kind, t: `${t.emoji} <b>${esc(t.tag)} · ${esc(t.title)}:</b> ${esc(n.text)}`, b: n.btn || "" });
+            push({ k: n.kind, group: "Слоты", at: Number(t.next && t.next.at) || 0, owner: t.tag,
+                t: `${t.emoji} <b>${esc(t.tag)} · ${esc(t.title)}:</b> ${esc(n.text)}`, b: n.btn || "" });
     }
     if (stand.length)
-        out.push({ k: "go", t: `<b>Выкатить staging на стенд и принять</b> — один выкат на ${stand.length} ${stand.length === 1 ? "волну" : stand.length < 5 ? "волны" : "волн"}:${stand.map((t) => `<div style="margin-top:2px">${t.emoji} ${esc(t.tag)} · ${esc(t.title)}</div>`).join("")}`, b: `<button class="sm primary" data-act="pl" data-action="deploy-staging">Выкатить стенд…</button>${S.jobs.some((x) => x.task === "deploy-staging") ? `<button class="sm" data-act="standfx" title="Станции выката и паровоз с волнами">🚂 Экран выката</button>` : ""}` });
-    return out.length ? out.map((x) => `<div class="it ${x.k}"><div class="tx">${x.t}</div><div class="chips">${x.b || ""}</div></div>`).join("") : '<div class="calm">Всё спокойно: ничего не упало, ничего не ждёт вашего решения.</div>';
+        push({ k: "go", group: "Выкат", at: 0,
+            t: `<b>Выкатить staging на стенд и принять</b> — один выкат на ${stand.length} ${stand.length === 1 ? "волну" : stand.length < 5 ? "волны" : "волн"}:${stand.map((t) => `<div style="margin-top:2px">${t.emoji} ${esc(t.tag)} · ${esc(t.title)}</div>`).join("")}`,
+            b: `<button class="sm primary" data-act="pl" data-action="deploy-staging">Выкатить стенд…</button>${jobs.some((x) => x.task === "deploy-staging") ? `<button class="sm" data-act="standfx" title="Станции выката и паровоз с волнами">🚂 Экран выката</button>` : ""}` });
+    return out;
+}
+
+const ATT_RANK = { bad: 3, go: 2, warn: 1, info: 0 };
+
+/** Разметка внимания: сначала последствие, потом возраст. Один список — без «пяти мест». */
+export function attentionHtml(items = attentionItems()) {
+    const ageOf = (x) => (Number(x.at) > 0 ? Number(x.at) : Number.POSITIVE_INFINITY);
+    const list = [...items].sort((a, b) => (ATT_RANK[b.k] || 0) - (ATT_RANK[a.k] || 0) || ageOf(a) - ageOf(b));
+    return list.length
+        ? list.map((x) => `<div class="it ${x.k}"><div class="tx">${x.t}</div><div class="chips">${x.b || ""}</div></div>`).join("")
+        : '<div class="calm">Всё спокойно: ничего не упало, ничего не ждёт вашего решения.</div>';
+}
+
+export function attention() {
+    return attentionHtml();
 }
 
 function driverIcon(state, size) {
@@ -338,14 +388,6 @@ export function locoSvg(t, cs) {
 }
 
 
-
-/** Кран у станции: мачта, стрела, трос и крюк. Движение крюка задаёт JS (crane-fx.js) через --hook. */
-export function craneSvg() {
-    const bar = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1"/>`;
-    return `<svg class="cranesvg" viewBox="0 0 44 46" aria-hidden="true">${bar(2, 6, 4, 38)}${bar(0, 42, 12, 3)}` +
-        `<g class="jib">${bar(2, 6, 34, 4)}<g class="hook"><rect x="33" y="10" width="1.5" height="12"/>` +
-        `<path d="M31.5 22h4.5v3h-1.5v2.5h-1.5V25h-1.5z" fill="currentColor"/></g></g></svg>`;
-}
 
 const LOCO_AT = new Map();
 
@@ -374,27 +416,29 @@ function track(t) {
     // снятые вручную — «снято вручную», иначе зелёная галочка на «Тестах» при вагоне на «Коде» читается как поломка
     const marks = stationMarks(st0, cur), st = marks;
     const back = backText(st0, cur), curLabel = (st[cur] || {}).label || "";
-    const running = S.jobs.some((j) => j.tree === t.key && j.status === "running"), queued = !running && S.jobs.some((j) => j.tree === t.key && ["queued", "waiting"].includes(j.status));
+    // На вагоне — номер волны (WV-…), а не номер слота: слот виден по названию станции и подписи дерева.
+    // Номер волны: у поездов он в wagon, у обычных слотов — в wave (wv-1224 → WV-1224); тег слота (П1) — запасной.
+    const wave = String(t.wave || "").replace(/^wv-?/i, "").toUpperCase();
+    const tag = String(t.wagon || (wave ? "WV-" + wave : "") || t.tag || "");
+    // Приёмка волны идёт общей задачей проекта (accWaves — ключ вагона «дерево#WV-…»), а не задачей дерева:
+    // станция «Приёмка» тоже живая (крутится «идёт прогон»), пока прогон этой волны на машине.
+    const accJobs = (S.jobs || []).filter((j) => (j.task === "accept-run" || j.task === "accept-shard") && (j.accWaves || []).some((k) => k === t.key || k === tag || k.endsWith("#" + tag)));
+    const running = accJobs.some((j) => j.status === "running") || S.jobs.some((j) => j.tree === t.key && j.status === "running");
+    const queued = !running && (S.jobs.some((j) => j.tree === t.key && ["queued", "waiting"].includes(j.status)) || accJobs.some((j) => ["queued", "waiting"].includes(j.status)));
     return `<div class="track" data-k="${esc(t.key)}" style="--c:${t.color}">${st.map((x, k) => {
         const cls = [x.done ? "done" : "", x.q ? "q" : "", k === cur ? "cur" : "", !x.done && k < far ? "skip" : "", x.behind ? "behind" : "", x.cancelled ? "cancel" : "", x.optional ? "na" : "", running && k === cur ? "run" : "", queued && k === cur ? "qd" : "", k === cur && far >= 0 ? "reach" : ""].join(" ");
         const tip = `${x.label}: ${stageHint(x, curLabel)}\nКлик: ${x.source === "manual" ? "вернуть автоматическую отметку" : x.done ? "снять отметку вручную" : "отметить пройденной вручную"}`;
-        // На станции стоит вагон волны, как в ленте «В staging»: тот же цветной вагон с колёсами, без паровоза.
+        // На станции стоит вагон волны, как в ленте «В staging»: тот же вагон и тот же цвет по номеру волны.
+        // Сцен станции (кран, пульс точки, крутящиеся колёса) нет: вагон просто стоит у станции и переезжает к следующей.
         const busy = running || ((S.agents || {})[t.key] || {}).busy;
-        const fx = stationFx(x.id), here = k === cur;
-        // На вагоне — номер волны (WV-…), а не номер слота: слот виден по названию станции и подписи дерева.
-        // Номер волны: у поездов он в wagon, у обычных слотов — в wave (wv-1224 → WV-1224); тег слота (П1) — запасной.
-        const wave = String(t.wave || "").replace(/^wv-?/i, "").toUpperCase();
-        const tag = String(t.wagon || (wave ? "WV-" + wave : "") || t.tag || "");
-        // Крайние станции: вагон и кран сдвигаем внутрь, иначе карточка с overflow:hidden обрезает их по краю.
+        const here = k === cur;
+        // Крайние станции: вагон сдвигаем внутрь, иначе карточка с overflow:hidden обрезает его по краю.
         const edge = k === 0 ? " edge-l" : k === st.length - 1 ? " edge-r" : "";
-        // Вагон стоит у станции: колёса крутятся только когда идёт процесс. Рядом кран: он и работает с вагоном.
         const backMark = here && back ? `<span class="wagback" title="${esc(back)}">↩ назад</span>` : "";
         const wagon = here
-            ? backMark + `<span class="wagchip${busy ? " go" : ""}${edge}" style="--w:${t.color}" title="${esc(tag + (busy ? ": в работе" : ": ждёт действия") + (back ? " · " + back : ""))}"><b>${esc(tag)}</b></span>` +
-              `<span class="cranefx${busy ? " go" : ""}${edge}" data-fx="${fx.cls}" title="${esc(busy ? fx.what : "кран ждёт: процесс не идёт")}">${craneSvg()}</span>`
+            ? backMark + `<span class="wagchip${edge}" style="--w:${wagonColor(tag, t.wagons)}" title="${esc(tag + (busy ? ": в работе" : ": ждёт действия") + (back ? " · " + back : ""))}"><b>${esc(tag)}</b></span>`
             : "";
-        const dotCls = here && busy ? " fx-" + fx.cls : "";
-        return `<button class="st ${cls}" data-act="stage" data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${wagon}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d${dotCls}">${stageGlyph(x)}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !x.done && k < far && !x.cancelled ? " ?" : ""}</span></button>`;
+        return `<button class="st ${cls}" data-act="stage" data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${wagon}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d">${stageGlyph(x)}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !x.done && k < far && !x.cancelled ? " ?" : ""}</span></button>`;
     }).join("")}</div>`;
 }
 
@@ -426,7 +470,7 @@ function trainQueue(t) {
     const waitedBy = (w) => (S.trees || []).filter((o) => o.train && o.key !== t.key).flatMap((o) => (o.wagonsView || []).filter((z) => (z.waitFor || []).includes(w.wave + "@" + t.tag)).map((z) => o.tag + " · " + z.wave));
     const car = (w, dnd = false) => {
         const dl = depLabel(w), wb = waitedBy(w);
-        return `<span class="tcar ${w.tone === "wait" ? "wait" : ""} ${dl || wb.length ? "hasdep" : ""}" data-act="wagonplan" data-tree="${esc(t.key)}" data-wave="${esc(w.wave)}" ${dnd ? `draggable="true" data-dnd="depot"` : ""} style="--w:${wagonColor(t, w.wave)}" title="${esc("Клик — план вагона" + (dnd ? ", перетаскивание — порядок очереди" : "") + "\n" + w.wave + " · " + (w.title || "") + "\n" + (WG_TONE[w.tone] || w.state) + (w.label ? " · " + w.label : "") + (w.after && w.after.length ? "\nпосле: " + w.after.join(", ") : "") + (wb.length ? "\nего ждут: " + wb.join(", ") : ""))}">${dl ? `<span class="tdep">${esc(dl)}</span>` : wb.length ? `<span class="tdep rev">ждёт ${esc(wb.join(", "))}</span>` : ""}${esc(w.wave)}<i></i></span>`;
+        return `<span class="tcar ${w.tone === "wait" ? "wait" : ""} ${dl || wb.length ? "hasdep" : ""}" data-act="wagonplan" data-tree="${esc(t.key)}" data-wave="${esc(w.wave)}" ${dnd ? `draggable="true" data-dnd="depot"` : ""} style="--w:${wagonColor(w.wave, t.wagons)}" title="${esc("Клик — план вагона" + (dnd ? ", перетаскивание — порядок очереди" : "") + "\n" + w.wave + " · " + (w.title || "") + "\n" + (WG_TONE[w.tone] || w.state) + (w.label ? " · " + w.label : "") + (w.after && w.after.length ? "\nпосле: " + w.after.join(", ") : "") + (wb.length ? "\nего ждут: " + wb.join(", ") : ""))}">${dl ? `<span class="tdep">${esc(dl)}</span>` : wb.length ? `<span class="tdep rev">ждёт ${esc(wb.join(", "))}</span>` : ""}${esc(w.wave)}<i></i></span>`;
     };
     const started = (w) => w.tone === "done" || w.commits > 0 || w.wave === t.issued;
     const done = all.filter((w) => w.tone === "done"), cur = all.find((w) => w.tone !== "done" && started(w)), queue = all.filter((w) => w.tone !== "done" && w !== cur);
@@ -436,17 +480,6 @@ function trainQueue(t) {
     ${queue.length ? `<span class="wgh">очередь:</span><span class="tqrail" data-dnd-tree="${esc(t.key)}" title="Вагоны идут строго по одному: следующий уйдёт агенту, когда вагон ветки вольётся в staging; перетащите не начатый вагон, чтобы сменить порядок">${queue.map((w) => car(w, !started(w))).join("")}</span>` : ""}
   </div></div>`;
 }
-
-/**
- * Цвет вагона — по его номеру, а не по месту в списке (04.12, владелец: «цвета вагонов отличаются»). Место в списке
- * менялось при добавлении, снятии и перестановке вагонов, и один и тот же вагон перекрашивался; вдобавок первый вагон
- * каждого поезда был одного цвета — в полосе staging пять разных вагонов выглядели одинаково.
- * Номер не меняется никогда: WV-1210 всегда один и тот же цвет, и соседние номера — разные цвета.
- */
-export const wagonColor = (t, wave) => {
-    const n = Number(String(wave || "").replace(/\D/g, ""));
-    return WAGON_COLORS[(Number.isFinite(n) ? n : 0) % WAGON_COLORS.length];
-};
 
 export function expandTrainWagons(list) {
     const out = [], seen = new Set(), trees = S.trees || [], add = (o) => {
@@ -465,7 +498,7 @@ export function expandTrainWagons(list) {
         }
         for (const wv of waves) {
             const w = (t.wagonsView || []).find((z) => z.wave === wv) || {};
-            add({ key: t.key + "|" + wv, tag: wv.replace(/^WV-/, ""), color: wagonColor(t, wv), title: wv + (w.title ? " · " + w.title : "") + " (" + t.tag + ")" });
+            add({ key: t.key + "|" + wv, tag: wv.replace(/^WV-/, ""), color: wagonColor(wv, t.wagons), title: wv + (w.title ? " · " + w.title : "") + " (" + t.tag + ")" });
         }
     }
     return out;
@@ -474,10 +507,8 @@ export function expandTrainWagons(list) {
 export function jobCarsHtml(t, w) {
     if (!t || !w || !(w.waves || []).length)
         return "";
-    return `<span class="jobcars wagon" title="${esc("Проверка вагона " + w.waves[0])}" style="--c:${t.color}">${w.waves.map((x) => `<span class="tcar mini" style="--w:${wagonColor(t, x)}">${esc(x)}<i></i></span>`).join("")}</span>`;
+    return `<span class="jobcars wagon" title="${esc("Проверка вагона " + w.waves[0])}" style="--c:${t.color}">${w.waves.map((x) => `<span class="tcar mini" style="--w:${wagonColor(x, t.wagons)}">${esc(x)}<i></i></span>`).join("")}</span>`;
 }
-
-const WAGON_COLORS = ["#16a34a", "#2563eb", "#9333ea", "#ea580c", "#ca8a04", "#db2777", "#0891b2", "#92400e"];
 
 function autoTrainSwitch(t) {
     const all = !!(S.settings && S.settings.autoTrain), off = !!(S.settings && S.settings.autoTrainOff && S.settings.autoTrainOff[t.key]), on = all && !off;

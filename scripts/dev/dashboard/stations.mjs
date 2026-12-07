@@ -36,7 +36,7 @@ import { branchOfMerge, wavesOfMerge } from "./train-rules.mjs";
 import { ACC_SPEC_RE, DOC_RE, SPEC_RE, specOnlyOf, buildInput, DIST_TASKS, buildStampOf, codeFp, jobFresh, productFiles, setBuildStamp } from "./fingerprint.mjs";
 import { firstCommitAt, git, stagingTreeSha, untrackedShim, withGitPriority } from "./git.mjs";
 import { addCard, ibId, inboxCards, keepCards, addOwnerQuestion, ownerAnswers } from "./inbox.mjs";
-import { ownerReuseText, recallAnswer } from "./inbox-rules.mjs";
+import { hasSafeDefault, ownerReuseText, recallAnswer, sameQuestion } from "./inbox-rules.mjs";
 import { late } from "./late.mjs";
 import { verdictJob } from "./loops.mjs";
 import { depsOf } from "./pipeline.mjs";
@@ -273,6 +273,17 @@ export function afterSlotTurn(key, text) {
     }
     else if (!q)
         return;
+    // Тот же вопрос этого дерева уже висит без ответа: не заводим заново и не сбрасываем возраст (BL-0079).
+    if (q && !DRY) {
+        const same = inboxCards().find((c) => c && c.kind === "ownerq" && c.tree === key && !c.closed && !c.answered && sameQuestion(c.text, q));
+        if (same) {
+            same.text = q;
+            same.lastAt = Date.now();
+            same.repeats = (same.repeats || 0) + 1;
+            logEvent("owner.question.repeat", { tree: key, n: same.repeats, safe: !!same.safe });
+            return;
+        }
+    }
     // Новый ответ заменяет прежнюю карточку вопросов этого дерева: старые вопросы либо повторены, либо уже не нужны.
     keepCards((x) => !(x.kind === "ownerq" && x.tree === key));
     // Тот же вопрос владельцу уже отвечали (память переживает сессии и перезапуски): отдаём агенту прежнее слово и
@@ -304,8 +315,9 @@ export function afterSlotTurn(key, text) {
         }
     }
     if (q) {
-        addOwnerQuestion({ id: ibId(), kind: "ownerq", tree: key, text: q, at: Date.now(), sid: (agents.get(key) || {}).sessionId || null });
-        logEvent("owner.question", { tree: key, n: (q.match(/^\s*\d+[.)]\s/gm) || []).length || 1, chars: q.length, brief: brief(q) });
+        const safe = hasSafeDefault(q);
+        addOwnerQuestion({ id: ibId(), kind: "ownerq", tree: key, text: q, at: Date.now(), safe, sid: (agents.get(key) || {}).sessionId || null });
+        logEvent("owner.question", { tree: key, safe, n: (q.match(/^\s*\d+[.)]\s/gm) || []).length || 1, chars: q.length, brief: brief(q) });
     }
 }
 
@@ -932,17 +944,35 @@ export const stationOn = (id) => !STATION_MODULE[id] || enabled(STATION_MODULE[i
  * прямо. Тексты — ровно те, что кладут `auto.secrets/copy/a11y/perf/migrations/rollback` выше.
  */
 export const NOTHING_TO_CHECK = new RegExp(
-    "^(секретов в правке нет|читательских текстов не касались|экранов не касались[^·]*|" +
-        "бандл и страницы не трогались|миграций и SQL нет|решается перед выкатом в прод)$",
+    "^(" +
+        "секретов в правке нет|" +
+        "читательских текстов не касались|" +
+        "экранов не касались[^·]*|" +
+        "бандл и страницы не трогались|" +
+        "миграций и SQL нет|" +
+        "решается перед выкатом в прод|" +
+        "сборка не нужна.*|" +
+        "продуктовый код не тронут — гарды не нужны.*|" +
+        "слоту разведки гарды не нужны|" +
+        "слоту разведки тесты не нужны.*|" +
+        "слоту разведки регресс не нужен|" +
+        "у вагона .+ нет своих тестов — станция не нужна.*|" +
+        "разведке ревью не нужно|" +
+        "тронутые пути не задевают соседей|" +
+        "в конфиге проекта нет гардов|" +
+        "быстрый путь:.*" +
+        ")$",
 );
 
 export function stagesOf(t, auto, mk) {
-    return STATIONS.filter((s) => stationOn(s.id)).map((s) => {
+    const list = STATIONS.filter((s) => stationOn(s.id)).map((s) => {
         const man = mk[s.id], a = auto[s.id] || "";
         // Мягкая станция (секреты, тексты, доступность, перф, миграции, откат) не блокирует, пока не доказано,
         // что правка её касается: авто-факт появляется только тогда (см. withStages) — иначе вагон просто идёт дальше.
         const done = man === true || (man !== false && (!!a || (!!s.soft && !(s.id in auto))));
-        const optional = !!s.soft && done && man !== true && !!a && NOTHING_TO_CHECK.test(a);
+        // «Проверять нечего» — не мягкая станция с бледной галочкой, а станция, которой в работе ветки нет:
+        // дальше она не выводится вовсе. Ручная отметка владельца возвращает станцию в путь.
+        const optional = done && man !== true && !!a && NOTHING_TO_CHECK.test(a);
         const q = s.id === "plan" && !!t.ownerQ;
         return {
             id: s.id,
@@ -967,6 +997,9 @@ export function stagesOf(t, auto, mk) {
                       `не пройдено · авто: ${s.how}`,
         };
     });
+    // Владелец 05.12.2026: «станции, которые не участвуют в работе ветки, просто убираем». optional — авто-отметка
+    // прямо говорит «проверять нечего» (нет миграций, не тронуты экраны, сборка/тесты/ревью/регресс не нужны и т.п.).
+    return list.filter((x) => !x.optional);
 }
 
 export const SUMMARY_FILE = path.join(DATA, "summaries.json");

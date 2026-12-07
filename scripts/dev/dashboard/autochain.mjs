@@ -16,7 +16,7 @@
 // Ворота перед прогоном (runTaskNow): красные спеки прошлых прогонов дописываются к набору, затем «волна закоммичена —
 // дальше проверяет поезд влива», затем runGate из loops.mjs (то же уже прошло или упало на этом коде).
 import { mergedBranches, stuckMark, stuckSteps, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
-import { NO_GATE, canonInput, carryRedSpecs, runGate } from "./loops.mjs";
+import { NO_GATE, canonInput, carryRedSpecs, runGate, twoRedGateAct } from "./loops.mjs";
 import { drainState } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { jobList } from "./jobs.mjs";
@@ -39,9 +39,10 @@ import { autoMerge, autoMergeReady } from "./auto-merge.mjs";
 import { prompt } from "../prompts.mjs";
 import { inboxCards } from "./inbox.mjs";
 
-const { agentCommit, gateFeedback, deadlockClear, gateScope, testReqsOf, reqItemStatus } = late("relay.mjs", [
+const { agentCommit, gateFeedback, gateHint, deadlockClear, gateScope, testReqsOf, reqItemStatus } = late("relay.mjs", [
     "agentCommit",
     "gateFeedback",
+    "gateHint",
     "deadlockClear",
     "gateScope",
     "testReqsOf",
@@ -105,7 +106,9 @@ export async function runTaskNow(key, taskId, input, by, more) {
     const dup = jobList().find((j) => j.tree === key && j.task === taskId && (j.input || "") === (task.input ? input || "" : "") && ["queued", "waiting", "running"].includes(j.status));
     if (dup)
         return dup;
-    if (!more.envRetryOf) {
+    // Явная строка «ПРОГНАТЬ» собирает фильтр только из себя: чужие имена прошлого падения не подмешиваем (BL-0213).
+    const ownFilterOnly = by === "просьба оркестратора" && !!(task.input && String(input || "").trim());
+    if (!more.envRetryOf && !ownFilterOnly) {
         let inp = task.input ? input || "" : "";
         const fp = await codeFp(tree.path, true);
         // Набор расширяется красными спеками прошлого прогона до ворот: ворота видят уже расширенный набор, и прогон
@@ -191,6 +194,12 @@ export async function runTaskNow(key, taskId, input, by, more) {
                 console.log("ворота прогона:", key, taskId, inp, "—", g.why);
                 logEvent("gate.blocked", { tree: key, task: taskId, input: inp, by, why: String(g.why || "").slice(0, 200), job: g.job ? g.job.id : null });
                 gateFeedback({ tree: key, task: taskId, input: inp, by, why: String(g.why || ""), fp });
+                // Блок «дважды красный» не должен быть тихим: мёртвого агента поднимаем, живому доставляем причину (BL-0208).
+                const tr = twoRedGateAct({ why: g.why, agentAlive: !!a && !a.dead });
+                if (tr.act === "restart" || (tr.act === "send" && by !== "просьба агента")) {
+                    sendWhenFree(key, "[Диспетчерская] Ворота не пустили прогон: " + g.why + ". " + gateHint(String(g.why), key) + " Продолжай правкой кода.");
+                    logEvent("gate.agent", { tree: key, task: taskId, act: tr.act, why: tr.why });
+                }
             }
             else if (seen === 3) {
                 // Тот же отказ на том же коде третий раз: говорим один раз и в журнал, и в ленту — дальше молчим.

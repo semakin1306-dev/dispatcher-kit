@@ -3,7 +3,8 @@
 // порядок уходит командой реестра.
 import { S } from "./state.js";
 import { esc, ls } from "./core.js";
-import { buildOrderMap, mayMergeNow } from "./order-rules.js";
+import { buildOrderMap, mayMergeNow, preparingLabel } from "./order-rules.js";
+import { etaText, mergeMedian, trainEta, wagonEta, wagonMedian } from "./train-eta.js";
 
 export const OMFOLD = (() => {
     try {
@@ -33,11 +34,12 @@ const depTxt = (x) => {
 
 const num = (wave) => String(wave).replace(/^WV-0*/, "");
 
-function car(t, w, { staged = false, extra = "" } = {}) {
+function car(t, w, { staged = false, extra = "", etaMin = null } = {}) {
     const dnd = !staged && ["depot", "wait"].includes(w.tone) && !(w.commits > 0) && t.issued !== w.wave;
     const deps = (w.after || []).map((x) => String(x).split("@")[0]), wait = (w.waitFor || []).map((x) => String(x).split("@")[0]);
     const st = staged ? "в staging" : ["work", "check"].includes(w.tone) ? w.label || TONE[w.tone] : TONE[w.tone] || w.state || "";
-    const tip = w.wave + (w.title ? " · " + w.title : "") + "\n" + t.tag + " · " + st + ((w.after || []).length ? "\nпосле: " + w.after.map(depTxt).join(", ") : "") + ((w.waitFor || []).length ? "\nещё ждёт: " + w.waitFor.map(depTxt).join(", ") : "") + "\nклик — план вагона" + (dnd ? "; перетащить — порядок депо" : "");
+    const eta = !staged && etaMin > 0 ? "\nETA " + etaText(etaMin) + " (оценка по прошлым вагонам, не обещание)" : "";
+    const tip = w.wave + (w.title ? " · " + w.title : "") + "\n" + t.tag + " · " + st + ((w.after || []).length ? "\nпосле: " + w.after.map(depTxt).join(", ") : "") + ((w.waitFor || []).length ? "\nещё ждёт: " + w.waitFor.map(depTxt).join(", ") : "") + eta + "\nклик — план вагона" + (dnd ? "; перетащить — порядок депо" : "");
     return `<span class="omc ${staged ? "staged" : w.tone || ""} ${dnd ? "dnd" : ""}" data-act="wagonplan" data-tree="${esc(t.key)}" data-wave="${esc(w.wave)}" data-wv="${esc(w.wave)}" data-deps="${esc(deps.join(" "))}" data-wait="${esc(wait.join(" "))}" ${dnd ? `draggable="true" data-omrow="${esc(t.key)}"` : ""} style="--w:${colorOf(t, w.wave)}" title="${esc(tip)}"><b>${esc(num(w.wave))}</b><small>${esc(staged ? t.tag : st)}</small>${extra}<i class="cpl"></i></span>`;
 }
 
@@ -45,6 +47,7 @@ const slotCar = (t, staged) => `<span class="omc slot ${staged ? "staged" : ""}"
 
 export function orderMapHtml(loco, seg = "") {
     const m = buildOrderMap(S.trees), c = m.counts, now = mayMergeNow(m);
+    const at = Date.now(), wMin = wagonMedian(S.trees), mMin = mergeMedian(S.jobs);
     const slots = (S.trees || []).filter((t) => t.kind === "slot" && !t.archived);
     if (!slots.length)
         return "";
@@ -56,7 +59,12 @@ export function orderMapHtml(loco, seg = "") {
             if (w.tone === "done")
                 staged.push(car(t, w, { staged: true }));
         const live = ws.filter((w) => w.tone !== "done");
-        rows.push({ t, cars: live.slice().reverse().map((w) => car(t, w)).join(""), n: live.length });
+        rows.push({
+            t,
+            cars: live.slice().reverse().map((w) => car(t, w, { etaMin: wagonEta(w, { now: at, wagonMin: wMin, mergeMin: mMin, position: ws.indexOf(w) }) })).join(""),
+            n: live.length,
+            eta: trainEta(t, { now: at, wagonMin: wMin, mergeMin: mMin }),
+        });
     }
     for (const t of plain) {
         if (t.verdict && t.verdict.merged)
@@ -70,13 +78,10 @@ export function orderMapHtml(loco, seg = "") {
         return `<div class="omap fold">${head}</div>`;
     const row = (label, sub, color, cars, cls = "") => `<div class="omrow ${cls}"><div class="omlab" style="--c:${esc(color)}"><b>${label}</b><small>${sub}</small></div><div class="omtrack"><span class="omcars2">${cars}</span><span class="omloco2 loco" style="--c:${esc(color)}">${loco || ""}</span></div></div>`;
     // Папка поезда ещё готовится: пишем это, а не «вагонов нет» — вагоны уже в реестре (BL-0100).
-    const prep = (t) => {
-        const j = (S.jobs || []).filter((x) => x.task === "slot-up" && (x.tree === t.key || x.tree === t.wagonOf) && ["queued", "waiting", "running"].includes(x.status)).slice(-1)[0];
-        return j ? "папка готовится (" + j.id + (j.pos ? ", место в очереди " + j.pos : "") + ")" : "";
-    };
+    const prep = (t) => preparingLabel(S.jobs || [], [t.key, t.wagonOf]);
     const stg = row("staging", "влитые вагоны", "#e0663a", staged.length ? staged.join("") : `<span class="mute">пока пусто</span>`, "stg");
-    const body = rows.map(({ t, cars, n }) => row(esc(t.tag), esc((t.title || "").slice(0, 34)) + (t.train ? " · вагонов " + n : ""), t.color || "#8b929c", cars || (prep(t) ? `<span class="sub">${esc(prep(t))}</span>` : `<span class="mute">вагонов нет</span>`))).join("");
-    return `<div class="omap omap2">${head}<div class="omwrap"><svg class="omlinks" aria-hidden="true"></svg>${stg}${body}</div>${m.cycle ? '<div class="chip fail">⚠ в зависимостях есть цикл — проверьте «после» в реестре</div>' : ""}<div class="omleg mute">Ближе к паровозу — едет раньше. Линия — зависимость: <span style="color:#f59e0b">━</span> ещё ждёт, <span style="color:#22c55e">┅</span> уже в staging. Не начатые вагоны перетаскиваются мышью внутри своей строки; клик — план вагона. Наведите на вагон — подсветятся его связи.</div></div>`;
+    const body = rows.map(({ t, cars, n, eta }) => row(esc(t.tag), esc((t.title || "").slice(0, 34)) + (t.train ? " · вагонов " + n : "") + (eta ? " · ETA " + etaText(eta) : ""), t.color || "#8b929c", cars || (prep(t) ? `<span class="sub">${esc(prep(t))}</span>` : `<span class="mute">вагонов нет</span>`))).join("");
+    return `<div class="omap omap2">${head}<div class="omwrap"><svg class="omlinks" aria-hidden="true"></svg>${stg}${body}</div>${m.cycle ? '<div class="chip fail">⚠ в зависимостях есть цикл — проверьте «после» в реестре</div>' : ""}<div class="omleg mute">Ближе к паровозу — едет раньше. Линия — зависимость: <span style="color:#f59e0b">━</span> ещё ждёт, <span style="color:#22c55e">┅</span> уже в staging. ETA — оценка по прошлым вагонам, не обещание. Не начатые вагоны перетаскиваются мышью внутри своей строки; клик — план вагона. Наведите на вагон — подсветятся его связи.</div></div>`;
 }
 
 export function drawOrderLinks() {

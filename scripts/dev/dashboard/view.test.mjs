@@ -22,7 +22,13 @@ after(async () => {
     fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const FP = "08f5cdfc403bd6da", KEY = "wv0000-sample";
-const CHECK_AUTO = { build: "сборка не нужна", guards: "гарды зелёные", tests: "зелёные на текущем коде", review: "независимый ревьюер «ЗА»", regress: "тронутые пути не задевают соседей" };
+const CHECK_AUTO = {
+    build: "сборка зелёная на текущем коде: apps/web",
+    guards: "гарды зелёные",
+    tests: "зелёные на текущем коде",
+    review: "независимый ревьюер «ЗА»",
+    regress: "соседи зелёные на текущем коде: Витрина",
+};
 
 const tree = (o = {}) => ({
     key: KEY,

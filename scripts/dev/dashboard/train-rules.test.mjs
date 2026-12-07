@@ -20,6 +20,7 @@ import {
     trainMergeMessage,
     trainNext,
     trainNextAct,
+    standDeployDue,
     trainSlotName,
     wagonOfTree,
     wagonStation,
@@ -282,4 +283,27 @@ test("автопоезд: смена тестов волны меняет клю
     const a = { presets: [{ task: "api-test", input: "wv-1072" }] }, b = { presets: [{ task: "web-test", input: "wv-1072" }] };
     assert.notEqual(presetSig(a, "tests"), presetSig(b, "tests"));
     assert.equal(presetSig(a, "guards"), "");
+});
+
+describe("автовыкат стенда: ждём волну со всех слотов", () => {
+    const slot = (o = {}) => ({ key: "tr-a", kind: "slot", archived: false, merge: { sha: "a" }, ahead: 0, dirtyTracked: 0, dirtyUntracked: 0,
+        stages: [{ id: "stand", done: false }, { id: "prod", done: false }], wagons: [], ...o });
+    test("все слоты с работой в staging ждут стенда — пора выкатывать", () => {
+        const a = slot(), b = slot({ key: "tr-b" });
+        assert.equal(standDeployDue([a, b], { now: 10_000_000 }), true);
+    });
+    test("один слот ещё пишет код — не выкатываем: ждём все", () => {
+        const a = slot(), b = slot({ key: "tr-b", merge: null, ahead: 2 });
+        assert.equal(standDeployDue([a, b], { now: 10_000_000 }), false);
+    });
+    test("слот без работы и уже на стенде не держит; выкат идёт или только прошёл — не ставим второй", () => {
+        const idle = slot({ key: "tr-c", merge: { sha: "c" }, stages: [{ id: "stand", done: true }, { id: "prod", done: false }] });
+        assert.equal(standDeployDue([slot(), idle], { now: 10_000_000 }), true);
+        assert.equal(standDeployDue([slot()], { deploying: true, now: 10_000_000 }), false);
+        assert.equal(standDeployDue([slot()], { lastOkAt: 10_000_000 - 30000, now: 10_000_000 }), false);
+    });
+    test("следующий вагон уже в работе — выкат не ждёт его: первый доехал, стенд выкатывается", () => {
+        const t = slot({ wagons: [{ wave: "WV-1", state: "work" }] });
+        assert.equal(standDeployDue([t], { now: 10_000_000 }), true);
+    });
 });

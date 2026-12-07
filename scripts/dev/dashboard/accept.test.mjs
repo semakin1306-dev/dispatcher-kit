@@ -73,6 +73,26 @@ process.exit(1);
     assert.ok(fs.existsSync(A.ACC_FILE), "записи сохранены в папке данных");
 });
 
+test("UI-аудит: кадры упавших тестов не идут в приговор, от прошедшего — последний кадр", () => {
+    // ⚠ Дефект 06.12.2026: брались первые .png обхода вместе с test-failed-*; кадр падения (скелетон, анимация)
+    // vision-модель читала как «пустой экран» и ставила ПРОТИВ. Волна краснела по кадру падения, а не по продукту.
+    const root = path.join(process.env.DASH_DATA, "accept-rec", "WV-9901");
+    const put = (dir, file) => {
+        fs.mkdirSync(path.join(root, dir), { recursive: true });
+        fs.writeFileSync(path.join(root, dir, file), "png");
+    };
+    put("a-failed", "test-failed-1.png");
+    put("a-failed", "test-finished-1.png");
+    put("b-passed", "test-finished-1.png");
+    put("b-passed", "test-finished-2.png");
+    put("c-passed", "test-finished-1.png");
+    const shots = A.uiShots("WV-9901");
+    assert.deepEqual(shots.map((p) => path.basename(path.dirname(p))), ["b-passed", "c-passed"], "упавший тест — без кадра; прошедшие — по одному");
+    assert.match(path.basename(shots[0]), /test-finished-2\.png$/, "от теста берётся последний кадр, а не первый");
+    assert.deepEqual(A.uiShots("WV-9901", 1).length, 1, "предел кадров соблюдается");
+    fs.rmSync(root, { recursive: true, force: true });
+});
+
 test("перепрогон одного пункта: прежние итоги остальных пунктов остаются", () => {
     const e = S.acc["wv0001-a|s1"];
     A.applyAcceptRun({ id: "j8", accItem: "i2" }, [{ wave: "WV-0001", id: "i2", st: "ok", title: "[i2] форма" }], { "0001": "wv0001-a|s1" });

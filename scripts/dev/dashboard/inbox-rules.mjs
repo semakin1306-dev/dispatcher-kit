@@ -91,6 +91,10 @@ export function answersBrief(answers, { now = Date.now(), n = 6, maxAgeMs = 14 *
         .map((a) => "— " + String(a.q).replace(/\s+/g, " ").slice(0, 140) + " → " + String(a.a).replace(/\s+/g, " ").slice(0, 180));
 }
 
+/** Вопрос с безопасным дефолтом (рекомендация/«по умолчанию») не блокирует волну: метка «ждём, работаем» (BL-0207). */
+export const SAFE_DEFAULT_RE = /рекоменд|по умолчанию|безопасн/i;
+export const hasSafeDefault = (text) => SAFE_DEFAULT_RE.test(String(text || ""));
+
 /** Возраст ожидания ответа: «14 ч», «2 сут», «35 мин» (BL-0079). */
 export function waitAge(at, now = Date.now()) {
     const ms = Math.max(0, now - Number(at || 0));

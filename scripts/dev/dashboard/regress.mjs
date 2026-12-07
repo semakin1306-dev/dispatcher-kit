@@ -7,6 +7,7 @@
 // (parsers.mjs specInput); иначе регресс области — задачей целиком, а автоповтор и сужение для неё не делаются.
 import { MAIN, PROJECT } from "../slots.mjs";
 import { retrySpecs } from "./loops.mjs";
+import { oomAfter } from "./resources-rules.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { readJson, saveJson } from "./store.mjs";
@@ -389,7 +390,7 @@ export function foreignRedBaseline(job) {
 
 /** Красное от окружения, а не от кода: обрыв связи, снятие по времени, отказ запуска. */
 export const ENV_FAIL_RE =
-    /Connection timed out|снимок не отправился|УПЁРЛОСЬ В ПОТОЛОК|СНЯТ ПО ВРЕМЕНИ|spawn (?:ENOENT|UNKNOWN)|ENOENT|ECONNRESET|banner exchange|kex_exchange_identification|подготовка не прошла|dk_prepare|pnpm: not found|command not found|Timeout, server [\w.:-]+ not responding|Read from remote host [\w.:-]+: Connection reset by peer|client_loop: send disconnect: Connection reset/i;
+    /Connection timed out|снимок не отправился|УПЁРЛОСЬ В ПОТОЛОК|СНЯТ ПО ВРЕМЕНИ|SIGTERM|SIGKILL|JavaScript heap out of memory|Reached heap limit|FATAL ERROR:.*heap|spawn (?:ENOENT|UNKNOWN)|ENOENT|ECONNRESET|banner exchange|kex_exchange_identification|подготовка не прошла|dk_prepare|pnpm: not found|command not found|Timeout, server [\w.:-]+ not responding|Read from remote host [\w.:-]+: Connection reset by peer|client_loop: send disconnect: Connection reset/i;
 
 /**
  * Красное от неподготовленной папки слота — признаки в САМОМ журнале (итог прогона часто лишь «ELIFECYCLE … exit 1»):
@@ -517,6 +518,18 @@ export function flakyList() {
 export function autoRetry(job) {
     if (job.status !== "fail" || job.baseline || job.retryOf || job.train || job.hung || !SUITE_FAM[job.task] || /^orchestrator/.test(job.tree))
         return;
+    // Второй OOM подряд — не повторяем: менять конфигурацию запуска (BL-0067).
+    const oom = (j) => j && j.status === "fail" && (j.envFail === "memory" || /heap out of memory|УПЁРЛОСЬ В ПОТОЛОК/i.test(j.summary || ""));
+    if (oom(job)) {
+        const n = jobList().filter((j) => j.tree === job.tree && oom(j)).length, r = oomAfter(n);
+        const a = agents.get(job.tree);
+        if (r.act === "config") {
+            logEvent("job.oom.config", { tree: job.tree, n, why: r.why });
+            if (a)
+                push(a, { id: "oom-" + a.rev, t: "status", text: r.why + " — повторять прогон не буду до смены конфигурации." });
+            return;
+        }
+    }
     const si = specInput(job.task);
     if (!si)
         return;

@@ -77,6 +77,12 @@ test("упавшие спеки прошли позже на нынешнем к
     assert.equal(R.specsPassedSince([], "s1", "fpA", 0, hist), false);
 });
 
+test("SIGTERM воркера и heap out of memory — сбой окружения, а не красный кода (BL-0021)", () => {
+    for (const s of ["Worker SIGTERM", "JavaScript heap out of memory", "FATAL ERROR: Reached heap limit"])
+        assert.equal(R.realFail({ status: "fail", task: "lint", summary: s }), false, s);
+    assert.equal(R.realFail({ status: "fail", task: "lint", summary: "expect(received).toBe(1)" }), true, "обычное падение — код");
+});
+
 test("прогон спек задачи: с вводом-регуляркой — имена, без ввода из спек — null", () => {
     assert.deepEqual(R.suiteRunArgs("api-test", ["a.spec.ts", "b.spec.ts"]), { task: "api-test", input: "a\\.spec\\.ts|b\\.spec\\.ts" });
     assert.equal(R.suiteRunArgs("web-test", ["a.spec.ts"]), null);

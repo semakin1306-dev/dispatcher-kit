@@ -12,9 +12,13 @@
 import fs from "node:fs"
 import path from "node:path"
 
-/** Кто уступит место: молчащий агент (не в ходе, без вопросов разрешения), молчащий дольше всех; нет такого — null. */
-export function evictable(live) {
-  return live.filter((a) => !a.busy && !(a.pending && a.pending.size)).sort((x, y) => (x.lastActive || 0) - (y.lastActive || 0))[0] || null
+/**
+ * Кто уступит место: молчащий агент (не в ходе, без вопросов разрешения), молчащий дольше всех; нет такого — null.
+ * sameEpic(a) — уступать можно только своего эпика: слоты чужого эпика не гасим под новый (BL-0232).
+ */
+export function evictable(live, { sameEpic = null } = {}) {
+  const pool = sameEpic ? live.filter(sameEpic) : live
+  return pool.filter((a) => !a.busy && !(a.pending && a.pending.size)).sort((x, y) => (x.lastActive || 0) - (y.lastActive || 0))[0] || null
 }
 
 const PLACE_RE = /^slot-(\d+)\.lock$/

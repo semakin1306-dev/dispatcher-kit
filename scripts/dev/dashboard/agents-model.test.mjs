@@ -67,3 +67,14 @@ test("настройки эпика: модель и харнес эпика в 
     // свой харнес слота сильнее эпика
     assert.equal(A.runtimeNameFor("wv-rt"), "opencode");
 });
+
+test("Пульт: свой чат правит саму диспетчерскую — папка установки, роль оркестратора, та же модель Go", async () => {
+    const { DESK_KEY } = await import("./desk-rules.mjs");
+    const { ROOT } = await import("./config.mjs");
+    assert.equal(A.agentCwd(DESK_KEY), ROOT, "папка чата — корень диспетчерской, а не проект");
+    assert.equal(A.modelFor(DESK_KEY), A.DEFAULT_MODEL.orch, "модель роли оркестратора (DeepSeek Flash Go)");
+    assert.equal(A.runtimeNameFor(DESK_KEY), (PROJECT.agent.runtimes && PROJECT.agent.runtimes.orch) || PROJECT.agent.runtime, "харнес оркестратора");
+    const p = A.agentSystemPrompt(DESK_KEY);
+    assert.match(p, /диспетчерск/i, "подсказка про правку самой диспетчерской");
+    assert.ok(p.includes(ROOT.replace(/\\/g, "/")), "в подсказке папка установки");
+});

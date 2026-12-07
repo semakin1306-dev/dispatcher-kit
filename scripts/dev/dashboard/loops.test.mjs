@@ -11,6 +11,7 @@ import {
     deployWriteWhy,
     staleRed,
     factsDelta,
+    twoRedGateAct,
     relayDecision,
     retrySpecs,
     reviewRouteError,
@@ -101,6 +102,14 @@ describe("runGate — ворота автоматического прогона
             }).run,
             false,
         );
+    });
+    test("ворота «дважды красный»: живому доставить причину, мёртвого поднять (BL-0208)", () => {
+        assert.deepEqual(twoRedGateAct({ why: "дважды красный на этом же коде (j1, j2)", agentAlive: true }), {
+            act: "send",
+            why: "агент жив — доставить причину и ждать правки",
+        });
+        assert.equal(twoRedGateAct({ why: "дважды красный на этом же коде (j1, j2)", agentAlive: false }).act, "restart");
+        assert.deepEqual(twoRedGateAct({ why: "зелёный на этом же коде", agentAlive: true }), { act: "", why: "" });
     });
     test("дважды красный на этом же коде — третий без правки не ставится", () => {
         const a = job({ status: "fail" }), b = job({ status: "fail" }), r = gate([a, b]);

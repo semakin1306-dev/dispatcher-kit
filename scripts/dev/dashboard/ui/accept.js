@@ -9,7 +9,7 @@ import { PENDING, S, TOKEN } from "./state.js";
 import { esc, ls, SPIN } from "./core.js";
 import { loadAccept, treeOf } from "./data.js";
 import { renderSide } from "./side.js";
-import { FILTERS, acceptTotals, acceptView, itemShown, isManual, quickVerdict, waveNo } from "./accept-view.js";
+import { FILTERS, acceptTotals, acceptView, itemShown, isManual, quickVerdict, videoReady, waveNo } from "./accept-view.js";
 import { progBar } from "./tasks.js";
 
 // Свитчер «с записью»: включён — все прогоны приёмки пишут видео/скриншоты/трассы, выключен — обычный прогон.
@@ -29,6 +29,9 @@ const accHref = (w) => {
     return m ? (m[1].startsWith("/") ? (standBase() ? standBase() + m[1] : "") : m[1]) : "";
 };
 const fmt = (t) => (t ? new Date(t).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
+// Видео открываем в плеере с чек-листом волны сверху/слева; картинки и трассы — как файл.
+const recHref = (rel) => `/api/accept-rec?t=${encodeURIComponent(TOKEN)}&p=${encodeURIComponent(rel)}`;
+const videoHref = (rel) => `/api/accept-video?t=${encodeURIComponent(TOKEN)}&p=${encodeURIComponent(rel)}`;
 const live = (j) => j && ["queued", "waiting", "running"].includes(j.status);
 
 // Что раскрыто — помнится в браузере: ключ волны, «ключ|auto» (авто-пункты волны), «__empty» (волны без чек-листа). По умолчанию свёрнуто.
@@ -97,8 +100,21 @@ function accBar(p) {
         .map(([, m]) => `<span class="chip ${m.fail ? "fail" : m.running ? "queued" : "ok"}">${esc(m.label)}: ✓ ${m.done || 0}${m.fail ? " ✗ " + m.fail : ""}${m.running ? " · идёт " + m.running : ""}</span>`)
         .join(" ");
     const runNow = Math.max(p.running || 0, live.filter((j) => j.status === "running").length);
-    const w = (n) => (p.total ? (n * 100) / p.total : 0).toFixed(2) + "%";
-    return `<div class="acc-prog"><div class="acc-bar2"><i style="width:${w(p.ok)};background:var(--good)"></i><i style="width:${w(p.fail)};background:var(--bad)"></i><i style="width:${w(p.running)};background:var(--run)"></i><i style="width:${w(p.skipped)};background:var(--rail)"></i><i class="nr" style="flex:1"></i></div><div class="sub" style="font-size:11px">✓ ${p.ok} · ✗ ${p.fail} · идёт ${runNow} · пропущено ${p.skipped} · всего ${p.total}</div><div class="chips acc-currow acc-machrow">${chips}</div></div>`;
+    const pct = (n, total) => (total ? (n * 100) / total : 0).toFixed(2) + "%";
+    const wt = p.wavesTotal || 0, wa = p.wavesAccepted || 0, wr = p.wavesRejected || 0, ww = Math.max(0, wt - wa - wr);
+    const acc = wt
+        ? `<div class="acc-bar2 acc-bar-acc" title="Принятые руками волны: зелёное — принято, красное — не принято, штриховка — ещё ждут решения"><i style="width:${pct(wa, wt)};background:var(--good)"></i><i style="width:${pct(wr, wt)};background:var(--bad)"></i><i class="nr" style="flex:1"></i></div>` +
+          `<div class="sub" style="font-size:11px">волн: ✓ принято ${wa} · ✗ не принято ${wr} · ждут ${ww} · всего ${wt}</div>`
+        : "";
+    const man = p.manualTotal
+        ? `<div class="acc-bar2 acc-bar-man" title="Ручные пункты чек-листов: отмечено / всего"><i style="width:${pct(p.manualDone, p.manualTotal)};background:var(--accent)"></i><i class="nr" style="flex:1"></i></div>` +
+          `<div class="sub" style="font-size:11px">руками: ${p.manualDone} из ${p.manualTotal} · осталось ${p.manualTotal - p.manualDone}</div>`
+        : "";
+    const auto = p.total
+        ? `<div class="acc-bar2"><i style="width:${pct(p.ok, p.total)};background:var(--good)"></i><i style="width:${pct(p.fail, p.total)};background:var(--bad)"></i><i style="width:${pct(p.running, p.total)};background:var(--run)"></i><i style="width:${pct(p.skipped, p.total)};background:var(--rail)"></i><i class="nr" style="flex:1"></i></div>` +
+          `<div class="sub" style="font-size:11px">авто: ✓ ${p.ok} · ✗ ${p.fail} · идёт ${runNow} · пропущено ${p.skipped} · всего ${p.total}</div>`
+        : "";
+    return `<div class="acc-prog">${acc}${man}${auto}<div class="chips acc-currow acc-machrow">${chips}</div></div>`;
 }
 
 function toolsHTML(A) {
@@ -118,6 +134,30 @@ function toolsHTML(A) {
     return `<div class="acc-tools">${stand}${stale}${auto}${bar}</div>`;
 }
 
+/** Запись приёмки волны: первое видео прогона (владелец смотрит одно видео, а не список файлов). */
+function waveVideo(w) {
+    const all = (S.accept && S.accept.records) || {};
+    const list = all[waveLabel(w)] || all[String(waveLabel(w)).replace(/[^\w.-]+/g, "_")] || [];
+    return (list || []).find((r) => r.kind === "video") || null;
+}
+
+/**
+ * Карточки «приёмка пройдена · видео»: волна прошла автоприёмку (авто зелёные, красного нет) и у неё есть запись.
+ * Владелец нажимает видео, смотрит прогон и принимает волну кнопкой — без раскрытия чек-листа.
+ */
+function readyCardsHTML(ws) {
+    const ready = videoReady(ws, (w) => !!waveVideo(w));
+    if (!ready.length)
+        return "";
+    const cards = ready
+        .map(({ w, c }) => {
+            const v = waveVideo(w), href = v.kind === "video" ? videoHref(v.rel) : recHref(v.rel);
+            return `<div class="acc-rc" style="--c:${esc(w.color || "var(--line)")}"><b class="acc-n">${esc(w.emoji ? w.emoji + " " : "")}${esc(waveLabel(w))}</b><span class="acc-rt" title="${esc(w.title || "")}">${w.tag ? esc(w.tag) + " · " : ""}${esc(shortTitle(w))}</span><span class="acc-rc-v">запись прогона · авто ✓${c.autoOk}</span><a class="sm primary" href="${href}" target="_blank" rel="noopener" title="Открыть видеозапись прохождения приёмки этой волны">▶ Видео</a><button class="sm good" data-act="accverdict" data-key="${esc(w.key)}" data-v="accepted" title="Принять волну по видео (авто-пункты зелёные, ручные — на ваш взгляд)">✓ Принять</button><button class="sm ghost" data-act="accverdict" data-key="${esc(w.key)}" data-v="rejected" title="Не принять волну">✗</button></div>`;
+        })
+        .join("");
+    return `<div class="acc-ready"><div class="acc-ready-h"><b>🎬 Приёмка пройдена</b><span class="sub">смотрите запись и принимайте одной кнопкой</span></div>${cards}</div>`;
+}
+
 /** Ссылка на запись приёмки по пункту: видео/скриншот, если прогон писал артефакты. */
 function recLink(w, x) {
     const all = (S.accept && S.accept.records) || {};
@@ -125,7 +165,7 @@ function recLink(w, x) {
     const hit = (list || []).filter((r) => r.id === x.id && (r.kind === "video" || r.kind === "screenshot"));
     if (!hit.length) return "";
     const v = hit.find((r) => r.kind === "video") || hit[0];
-    return `<a class="lnk acc-rec" target="_blank" rel="noopener" href="/api/accept-rec?t=${encodeURIComponent(TOKEN)}&p=${encodeURIComponent(v.rel)}" title="Открыть запись приёмки этого пункта">▶ ${v.kind === "video" ? "видео" : "скриншот"}</a>`;
+    return `<a class="lnk acc-rec" target="_blank" rel="noopener" href="${v.kind === "video" ? videoHref(v.rel) : recHref(v.rel)}" title="Открыть запись приёмки этого пункта">▶ ${v.kind === "video" ? "видео" : "скриншот"}</a>`;
 }
 
 // ── липкая панель: фильтр, поиск, вид эпиков, группировка ──
@@ -168,7 +208,7 @@ function waveBody(A, w, c) {
     const spec = (w.specs || []).length
         ? `<div class="acc-auto"><span class="chip queued" title="${w.specsLocal ? "Спека взята из папки слота: в staging её ещё нет или в слоте она изменена позже. Прогон возьмёт её оттуда; чтобы она жила как регрессия — коммит и влив." : "Спека в staging"}">🤖 ${esc(w.specs.join(", "))}${w.specsLocal ? " · из папки слота" : ""}</span>${w.autoRun ? `<span class="mute">прогон ${esc(w.autoRun.job || "")}</span>` : ""}<button class="sm" data-act="accaskspec" data-key="${esc(w.key)}" title="Перезаказать спеку приёмки только этой волны: агент перепишет тесты [iN] по её чек-листу в своей ветке. Другие волны не тронутся">🧪 спека заново</button>${running ? `<span class="chip queued">${SPIN} идёт прогон ${esc(spinners[0].id)}${spinners[0].live && spinners[0].live.n ? " · тест " + spinners[0].live.n + "/" + spinners[0].live.of : ""}${my.length > 1 ? " · ещё " + (my.length - 1) : ""}</span>` : `<button class="sm" data-act="accrun" data-key="${esc(w.key)}" title="Прогнать спеку приёмки только этой волны">🤖 прогнать</button>`}</div>`
         : !w.autoClosed && items.length
-          ? `<div class="acc-auto"><span class="mute">спеки приёмки нет${w.specAskedAt ? " · заказана " + fmt(w.specAskedAt) : ""}</span><button class="sm" data-act="accaskspec" data-key="${esc(w.key)}" title="Агент волны напишет спеку приёмки в своей ветке: тесты [iN] по пунктам этого чек-листа. После коммита и влива «🤖 прогнать» закроет «авто»-пункты">🧪 ${w.specAskedAt ? "заказать снова" : "заказать спеку"}</button></div>`
+          ? `<div class="acc-auto"><span class="mute">спеки приёмки нет${w.specDueAt ? " · дописать к " + fmt(w.specDueAt) : ""}${w.specAskedAt ? " · заказана " + fmt(w.specAskedAt) : ""}</span><button class="sm" data-act="accaskspec" data-key="${esc(w.key)}" title="Агент волны напишет спеку приёмки в своей ветке: тесты [iN] по пунктам этого чек-листа. После коммита и влива «🤖 прогнать» закроет «авто»-пункты">🧪 ${w.specAskedAt ? "заказать снова" : "заказать спеку"}</button></div>`
           : "";
     const stray = (w.autoStray || []).length ? `<div class="sub">Тесты спеки без пункта в чек-листе: ${w.autoStray.map((a) => (a.st === "ok" ? "✓ " : "✗ ") + esc(a.title)).join("; ")}</div>` : "";
     const wait = w.asking ? `<div class="sub">${SPIN} агент составляет чек-лист…</div>` : "";
@@ -177,7 +217,7 @@ function waveBody(A, w, c) {
     const autoOpen = ACC_OPEN.has(w.key + "|auto") !== c.autoBad > 0;
     const autoLine = au.length ? `<button class="acc-al ${c.autoBad ? "bad" : c.autoNone ? "" : "ok"}" data-act="accopenk" data-k="${esc(w.key + "|auto")}" title="Пункты, которые проверяет спека приёмки">${autoOpen ? "▾" : "▸"} 🤖 авто ✓ ${c.autoOk} · ✗ ${c.autoBad}${c.autoNone ? " · не проверено " + c.autoNone : ""}</button>${autoOpen ? au.map((x) => itemHTML(w, x)).join("") : ""}` : "";
     const vcOpen = !!w.comment || CM_OPEN.has(w.key + "|__vc");
-    return `<div class="acc-wb">${w.reopened ? `<div class="sub">⚠ ${esc(accReopenText(w.reopened))}</div>` : ""}<div class="mute" style="font-size:11px">${esc(w.epicTitle || w.epic || "")}${w.tag ? " · " + esc(w.tag) : ""} · влив ${esc(w.mergeSha || "")}${w.merges > 1 ? " · вливов волны: " + w.merges + " (приёмка одна на волну)" : ""}${w.onStand ? " · на стенде" : " · ещё НЕ выкачено на стенд"}${w.archived ? " · слот в архиве" : ""}${w.gotAt ? " · чек-лист " + fmt(w.gotAt) : ""}</div>
+    return `<div class="acc-wb">${w.reopened ? `<div class="sub">⚠ ${esc(accReopenText(w.reopened))}</div>` : ""}${w.incomplete ? `<div class="sub">⚠ прогон неполный: ${esc(w.incomplete.why || "пропущенные пункты не проверены")} — вердикт не ставится, пока они не прогнаны</div>` : ""}${w.redStreak >= 2 ? `<div class="sub">⚠ красных прогонов подряд: ${w.redStreak}${w.redStreak >= 3 ? " — перепрогон остановлен, ждём правку слота" : ""}</div>` : ""}<div class="mute" style="font-size:11px">${esc(w.epicTitle || w.epic || "")}${w.tag ? " · " + esc(w.tag) : ""} · влив ${esc(w.mergeSha || "")}${w.merges > 1 ? " · вливов волны: " + w.merges + " (приёмка одна на волну)" : ""}${w.onStand ? " · на стенде" : " · ещё НЕ выкачено на стенд"}${w.archived ? " · слот в архиве" : ""}${w.gotAt ? " · чек-лист " + fmt(w.gotAt) : ""}</div>
     ${w.autoClosed ? `<div class="sub">🤖 ${esc(w.autoClosed)}</div>` : ""}${spec}${stray}${wait}
     ${man.length ? `<div class="acc-sec">✋ Ручные · ${c.manualDone}/${c.manual} отмечено</div>` + man.map((x) => itemHTML(w, x)).join("") : ""}${autoLine}
     ${w.ui || (w.specs || []).length ? `<div class="acc-auto"><span class="mute">UI-аудит${w.ui ? ": " + esc(w.ui.verdict) + " · скриншотов " + (w.ui.shots || 0) + " · " + esc(w.ui.model || "") : " — скриншоты смотрит vision-модель"}</span><button class="sm" data-act="accui" data-key="${esc(w.key)}" title="Прогнать UI-аудит скриншотов этой волны: наложения, кривые таблицы, обрезанный текст">👁 ${w.ui ? "проверить снова" : "UI-аудит"}</button>${w.ui && w.ui.text ? `<div class="sub" style="white-space:pre-wrap;font-size:11.5px;margin-top:4px">${esc(w.ui.text.slice(0, 1200))}</div>` : ""}</div>` : ""}
@@ -264,7 +304,7 @@ export function acceptPanel() {
     if (A.syncing)
         return `<div class="calm acc-sync">${SPIN} Сводятся записи приёмки… После запуска сервера git считает файлы вливов волн (обычно 1–3 мин): до этого чек-листы и вердикты не показываются, отметки ставить нельзя.</div>` + toolsHTML(A);
     if (!ws.length) return toolsHTML(A) + '<div class="sub" style="margin-top:8px">Волн, которые ждут приёмки, нет: всё, что в staging, уже в проде.</div>';
-    return toolsHTML(A) + barHTML(ws) + `<div id="acclist">${accListHTML()}</div>`;
+    return toolsHTML(A) + readyCardsHTML(ws) + barHTML(ws) + `<div id="acclist">${accListHTML()}</div>`;
 }
 // ── действия колонки (main.js) ──
 export const ACC_ACTS = new Set(["accf", "accgroup", "accscope", "accfold", "accopenk", "accall", "acccmo"]);

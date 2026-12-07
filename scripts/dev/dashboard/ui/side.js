@@ -3,15 +3,18 @@
 import { FILTER, PENDING, S } from "./state.js";
 import { $, branchLabel, agentIcon, agentState, dur, esc, gateTasks, hasMain, ls, modOn, pageScrollTop, runWhen, setHTML, SPIN } from "./core.js";
 import { lastJobOf, loadAccept, treeOf } from "./data.js";
-import { chipOf, extraChips, farOf, GROUPS, nextStep, reviewBtn, slotGroup } from "./lines.js";
+import { attentionItems, chipOf, extraChips, farOf, GROUPS, nextStep, reviewBtn, slotGroup } from "./lines.js";
+import { nowCount, nowPanel } from "./now.js";
 import { failedUnresolved, flakyCards, FLY_MS, pendingCards, prodSteps, stgCards, taskCard, trainCard, trainStatusCard } from "./tasks.js";
 import { setSidebar, SIDEBAR, sideChatKey } from "./chat.js";
+import { DESK_TREE, isDesk } from "./desk.js";
 import { DISP_KEY, dispHeader } from "./dispatcher-chat.js";
 import { NOTES } from "./dialogs.js";
 import { ACCF, acceptPanel } from "./accept.js";
 import { waveInScope } from "./accept-view.js"; // колонка «Приёмка» — фильтры, поиск, эпики, свёрнутые волны (ui/accept.js)
 
 export const ICONS = { "modules": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-linejoin=\"round\" stroke-width=\"1.5\" d=\"M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z\"/></svg>", "orch": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\" d=\"M20.25 8.511c.884.284 1.5 1.128 1.5 2.097v4.286c0 1.136-.847 2.1-1.98 2.193q-.51.041-1.02.072v3.091l-3-3q-2.031 0-4.02-.163a2.1 2.1 0 0 1-.825-.242m9.345-8.334a2 2 0 0 0-.476-.095a48.6 48.6 0 0 0-8.048 0c-1.131.094-1.976 1.057-1.976 2.192v4.286c0 .837.46 1.58 1.155 1.951m9.345-8.334V6.637c0-1.621-1.152-3.026-2.76-3.235A48.5 48.5 0 0 0 11.25 3c-2.115 0-4.198.137-6.24.402c-1.608.209-2.76 1.614-2.76 3.235v6.226c0 1.621 1.152 3.026 2.76 3.235q.865.113 1.74.194V21l4.155-4.155\"/></svg>", "slots": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\" d=\"M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 0 1 0 3.75H5.625a1.875 1.875 0 0 1 0-3.75\"/></svg>", "runs": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\"><path d=\"M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0\"/><path d=\"M15.91 11.672a.375.375 0 0 1 0 .656l-5.603 3.113a.375.375 0 0 1-.557-.328V8.887c0-.286.307-.466.557-.327z\"/></g></svg>", "review": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\" d=\"M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m5.231 13.481L15 17.25m-4.5-15H5.625c-.621 0-1.125.504-1.125 1.125v16.5c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9m3.75 11.625a2.625 2.625 0 1 1-5.25 0a2.625 2.625 0 0 1 5.25 0\"/></svg>", "ship": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\" d=\"M15.59 14.37q.159.666.16 1.38a6 6 0 0 1-6 6v-4.8m5.84-2.58a14.98 14.98 0 0 0 6.16-12.12A14.98 14.98 0 0 0 9.631 8.41m5.96 5.96a14.9 14.9 0 0 1-5.841 2.58m-.119-8.54a6 6 0 0 0-7.381 5.84h4.8m2.581-5.84a14.9 14.9 0 0 0-2.58 5.84m2.699 2.7q-.155.032-.311.06a15 15 0 0 1-2.448-2.448l.06-.312m-2.24 2.39a4.49 4.49 0 0 0-1.757 4.306q.341.054.696.054a4.5 4.5 0 0 0 3.61-1.812M16.5 9a1.5 1.5 0 1 1-3 0a1.5 1.5 0 0 1 3 0\"/></svg>", "health": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\" d=\"M9.75 3.104v5.714a2.25 2.25 0 0 1-.659 1.591L5 14.5M9.75 3.104q-.376.034-.75.082m.75-.082a24.3 24.3 0 0 1 4.5 0m0 0v5.714c0 .597.237 1.17.659 1.591L19.8 15.3M14.25 3.104q.377.034.75.082M19.8 15.3l-1.57.393A9.07 9.07 0 0 1 12 15a9.07 9.07 0 0 0-6.23-.693L5 14.5m14.8.8l1.402 1.402c1.232 1.232.65 3.318-1.067 3.611A48.3 48.3 0 0 1 12 21a48 48 0 0 1-8.135-.687c-1.718-.293-2.3-2.379-1.067-3.61L5 14.5\"/></svg>", "keys": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\" d=\"M9.879 7.519c1.172-1.025 3.071-1.025 4.243 0c1.171 1.025 1.171 2.687 0 3.712q-.308.268-.67.442c-.746.361-1.452.999-1.452 1.827v.75M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0m-9 5.25h.008v.008H12z\"/></svg>", "settings": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\"><path d=\"M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87q.11.06.22.127c.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.7 7.7 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.5 6.5 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.5 6.5 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.9 6.9 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124q.108-.066.22-.128c.332-.183.582-.495.644-.869l.214-1.28Z\"/><path d=\"M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z\"/></g></svg>" };
+ICONS.now = '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><circle cx="12" cy="12" r="8.25"/><path d="M12 7.5V12l3 1.8"/></g></svg>';
 const icon = (k) => ICONS[k] || "";
 function orchBranchChip() {
     const t = (S.trees || []).find((x) => x.key === "orchestrator");
@@ -25,9 +28,10 @@ function orchBranchChip() {
 
 // Разделы рейла: [id, значок, название, подсказка, модуль]. Раздел с модулем виден, только когда модуль включён.
 export const RAIL = [
-    ["orch", "💬", "Оркестратор", "чат эпика"],
+    ["now", "◉", "Сейчас", "обстановка: режим, здоровье, очередь решений, смена"],
     ["slots", "🌿", "Ветки", "все слоты по группам: сводка, следующий шаг, переход в фокус"],
     ["runs", "▶", "Запуски", "что идёт, ждёт, упало, и все запуски с фильтром"],
+    ["orch", "💬", "Оркестратор", "чат эпика"],
     ["review", "🔍", "Ревью", "вердикты ревьюера, конфликты, замечания к диффу", "review"],
     ["ship", "🚂", "Выкат", "поезд, staging ↔ remote, стенд и прод", "release"],
     ["health", "🩺", "Здоровье", "красное в самом staging, карантин, последние сверки"],
@@ -46,10 +50,17 @@ export const RAIL_PANELS = {};
 export let RAILM = (() => {
     try {
         const m = localStorage.getItem("dash.rail");
-        return RAIL.some((x) => x[0] === m) ? m : "orch";
+        // 05.12: первый экран — обстановка, а не чат. Один раз переводим старую установку с «orch» на «now»;
+        // дальше выбор владельца не трогаем.
+        if (!localStorage.getItem("dash.nowDefault")) {
+            localStorage.setItem("dash.nowDefault", "1");
+            if (!m || m === "orch")
+                return "now";
+        }
+        return RAIL.some((x) => x[0] === m) ? m : "now";
     }
     catch {
-        return "orch";
+        return "now";
     }
 })();
 
@@ -70,6 +81,8 @@ export function setRail(m) {
 function railBadge(m) {
     if (RAIL_PANELS[m])
         return RAIL_PANELS[m].badge ? RAIL_PANELS[m].badge() : 0;
+    if (m === "now")
+        return nowCount(attentionItems());
     if (m === "orch") {
         const a = (S.agents || {}).orchestrator || {};
         return (S.inbox || []).filter((x) => x.tree === "orchestrator" && x.kind === "ownerq").length + (a.pending ? 1 : 0);
@@ -123,8 +136,14 @@ export function renderSide() {
     if (!side || !S)
         return;
     if (!railList().some((x) => x[0] === RAILM))
-        RAILM = "orch";
+        RAILM = "now";
     const orch = RAILM === "orch";
+    // 05.12: чат «Пульт» — ремонтный люк, а не операционная консоль. Пока он открыт, страница говорит об этом прямо.
+    const deskMode = orch && SIDEBAR && isDesk(sideChatKey());
+    document.body.classList.toggle("desk-mode", deskMode);
+    const mb = document.getElementById("maintenance");
+    if (mb)
+        mb.hidden = !deskMode;
     side.classList.toggle("mode-panel", !orch);
     const noEpic = !!(S.epics && !S.epics.some((e) => e.status !== "closed"));
     side.classList.toggle("noepic", orch && noEpic);
@@ -132,7 +151,9 @@ export function renderSide() {
     const hh = orch && noEpic ? `🟥 Оркестратор <span class="sub" style="font-weight:400">открытых эпиков нет — у нового эпика будет свой оркестратор («+ новый эпик» вверху)</span>`
         : orch && sideChatKey() === DISP_KEY ? dispHeader()
         : orch && sideChatKey() !== "orchestrator" ? (() => {
-            const t = S.trees.find((x) => x.key === sideChatKey());
+            const k = sideChatKey(), t = S.trees.find((x) => x.key === k) || (isDesk(k) ? DESK_TREE : null);
+            if (!t)
+                return "Пульт";
             return `<span class="dotc" style="background:${esc(t.color || "var(--accent)")}"></span>${esc(t.tag)} · ${esc(t.title)}<span class="sub" style="font-weight:400">${esc(t.branch || "")}${t.wagon ? " · вагон " + esc(t.wagon) : ""}</span>`;
         })()
             : orch ? `🟥 Оркестратор ${orchBranchChip()}<span class="sub" style="font-weight:400">чат прямо здесь · папка эпика + staging для чтения</span>` : `<span class="shic">${icon(r[0])}</span>${esc(r[2])} <span class="sub" style="font-weight:400">${esc(r[3])}</span>`;
@@ -142,6 +163,10 @@ export function renderSide() {
     }
     if (orch)
         return;
+    if (RAILM === "now") {
+        setHTML(panel, nowPanel(attentionItems()));
+        return;
+    }
     if (RAIL_PANELS[RAILM]) {
         RAIL_PANELS[RAILM].render(panel);
         return;
@@ -253,20 +278,34 @@ function jobsTable() {
     const rows = [...S.jobs].reverse().filter((j) => FILTER === "all" || j.tree === FILTER).slice(0, 30).map((j) => {
         const t = treeOf(j.tree);
         const who = t ? `<span class="dotc" style="--c:${t.color}"></span>${esc(t.tag)}` : j.tree === "orchestrator-staging" ? "staging" : j.tree === "orchestrator-main" ? "main" : esc(j.tree);
-        const ctl = (j.status === "waiting" ? `<button class="sm" data-act="force" data-id="${j.id}">всё равно</button> ` : "") + (["queued", "running", "waiting"].includes(j.status) ? `<button class="sm ghost" data-act="cancel" data-id="${j.id}">стоп</button>` : "") + (["fail", "interrupted"].includes(j.status) ? `<button class="sm" data-act="report" data-id="${j.id}" title="Отправить причину падения агенту этой ветки">→ агенту</button> ` : "") + (["ok", "fail", "interrupted"].includes(j.status) ? `<button class="sm ghost" data-act="copy" data-id="${j.id}" title="скопировать итог и хвост лога, чтобы вставить агенту">📋</button>` : "");
-        return `<tr class="j" data-act="log" data-id="${j.id}"><td class="mono mute">${j.id}<div class="jwhen" title="начало прогона">${runWhen(j)}</div></td><td>${who}</td><td>${esc(j.label)}${j.input ? ` <span class="mono mute">${esc(j.input)}</span>` : ""}</td><td>${chipOf(j)}</td><td class="mute">${dur(j)}${j.peakMB ? `<div style="font-size:11px">пик ${j.peakMB} МБ</div>` : ""}</td><td class="sum" title="${esc(j.waitReason || j.summary || "")}">${esc(j.waitReason || j.summary || "")}</td><td style="text-align:right;white-space:nowrap">${ctl}</td></tr>`;
+        const ctl = (j.status === "waiting" ? `<button class="sm" data-act="force" data-id="${j.id}">всё равно</button>` : "") + (["queued", "running", "waiting"].includes(j.status) ? `<button class="sm ghost" data-act="cancel" data-id="${j.id}">стоп</button>` : "") + (["fail", "interrupted"].includes(j.status) ? `<button class="sm" data-act="report" data-id="${j.id}" title="Отправить причину падения агенту этой ветки">→ агенту</button>` : "") + (["ok", "fail", "interrupted"].includes(j.status) ? `<button class="sm ghost" data-act="copy" data-id="${j.id}" title="скопировать итог и хвост лога, чтобы вставить агенту">📋</button>` : "");
+        const summary = j.waitReason || j.summary || "";
+        // Строка вместо таблицы: в узкой панели семь колонок сжимались в вертикальные лесенки.
+        return `<div class="jr ${esc(j.status)}" data-act="log" data-id="${j.id}">
+            <div class="jr-top"><b>${who}</b><span class="mono mute">${j.id}</span>${chipOf(j)}<span class="sp"></span><span class="mute jr-when">${runWhen(j)}</span><span class="mute">${dur(j)}</span>${j.peakMB ? `<span class="mute">пик ${j.peakMB} МБ</span>` : ""}</div>
+            <div class="jr-l">${esc(j.label || j.task || "")}${j.input ? ` <span class="mono mute">${esc(j.input)}</span>` : ""}</div>
+            ${summary ? `<div class="jr-s" title="${esc(summary)}">${esc(summary)}</div>` : ""}
+            ${ctl ? `<div class="jr-ctl">${ctl}</div>` : ""}
+        </div>`;
     }).join("");
-    return rows ? `<table><thead><tr><th>#</th><th>слот</th><th>что</th><th>итог</th><th>время</th><th>выжимка</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="sub">Запусков нет.</div>';
+    return rows ? `<div class="jrows">${rows}</div>` : '<div class="sub">Запусков нет.</div>';
 }
 
 export const PM_Q = matchMedia("(max-width:1199px), (pointer:coarse)");
 
 let PV = (() => {
     try {
-        return localStorage.getItem("dash.pv") || "lines";
+        const m = localStorage.getItem("dash.pv");
+        // 05.12: на узком экране первый экран — тоже обстановка, а не линии. Старый «lines» переводим один раз.
+        if (!localStorage.getItem("dash.pvDefault")) {
+            localStorage.setItem("dash.pvDefault", "1");
+            if (!m || m === "lines")
+                return "now";
+        }
+        return m || "now";
     }
     catch {
-        return "lines";
+        return "now";
     }
 })();
 
@@ -279,6 +318,11 @@ export function setPv(v) {
     catch { }
     for (const b of document.querySelectorAll("#bnav button"))
         b.classList.toggle("on", b.dataset.pv === v);
+    if (v === "now") {
+        RAILM = "now";
+        if (!SIDEBAR)
+            setSidebar(true);
+    }
     if (v === "orch") {
         RAILM = "orch";
         if (!SIDEBAR)
@@ -318,4 +362,5 @@ export function bnavBadges() {
     set("bd-tasks", fail || you || run, fail ? "bad" : you ? "warn" : "");
     const att = document.querySelectorAll("#att > .it").length;
     set("bd-lines", att, "warn");
+    set("bd-now", nowCount(attentionItems()), "warn");
 }

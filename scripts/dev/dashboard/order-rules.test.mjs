@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildOrderMap, mayMergeNow } from "./ui/order-rules.js";
+import { buildOrderMap, mayMergeNow, preparingLabel } from "./ui/order-rules.js";
 
 const MERGED = { ahead: 0, stages: [{ id: "commit", done: true }, { id: "staging", done: true }] };
 const T = (tag, deps = [], o = {}) => ({
@@ -15,6 +15,17 @@ const T = (tag, deps = [], o = {}) => ({
     ...o,
 });
 const tags = (ns) => ns.map((n) => n.tag).join(",");
+
+test("папка поезда готовится: подпись вместо «вагонов нет», место в очереди (BL-0100)", () => {
+    const jobs = [
+        { id: "j1", task: "slot-up", tree: "wv0001-a", status: "ok" },
+        { id: "j2", task: "slot-up", tree: "wv0001-a", status: "queued", pos: 3 },
+    ];
+    assert.equal(preparingLabel(jobs, ["wv0001-a"]), "папка готовится (j2, место в очереди 3)");
+    assert.equal(preparingLabel(jobs, ["other"]), "");
+    assert.equal(preparingLabel([{ id: "j3", task: "slot-up", tree: "x", status: "running" }], ["x"]), "папка готовится (j3)");
+    assert.equal(preparingLabel([{ id: "j4", task: "slot-up", tree: "x", status: "ok" }], ["x"]), "", "законченная подготовка — не «готовится»");
+});
 
 test("серые — без зависимостей (любой порядок); цветные — в цепочках; волна = 1 + самая поздняя зависимость", () => {
     const m = buildOrderMap([T("П1"), T("П2"), T("П7"), T("П6", [["П7"]]), T("П9", [["П7"], ["П6"]]), T("П5", [["П9"]])]);

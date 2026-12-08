@@ -9,7 +9,7 @@ process.env.DASH_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "dash-ready-"));
 process.env.DASH_DRY = "1";
 after(() => fs.rmSync(process.env.DASH_DATA, { recursive: true, force: true }));
 await import("./wiring.mjs");
-const { waitStandReady } = await import("./accept.mjs");
+const { waitStandReady, standPassport, STAND_FACTS_FILE } = await import("./accept.mjs");
 
 test("стенд отвечает 502, потом 200 — ждём; все попытки 502 — не готов; без адреса и команды — сразу готов", async () => {
     const seq = [502, 502, 200], logs = [];
@@ -24,4 +24,23 @@ test("стенд отвечает 502, потом 200 — ждём; все по�
     const byCmd = [1, 0];
     const c = await waitStandReady({ ready: { cmd: "probe", tries: 3, pauseSec: 0 }, run: async () => byCmd.shift(), sleepMs: async () => { } });
     assert.deepEqual([c.ok, c.tries], [true, 2]);
+});
+
+test("паспорт стенда: файла нет — null; не готов — блокеры; готов — ready и source", () => {
+    assert.equal(standPassport(), null);
+    fs.writeFileSync(STAND_FACTS_FILE, JSON.stringify({ at: 1, source: "тест", facts: { standUrl: true, acceptRun: true, personas: false, seedIdempotent: false } }));
+    const bad = standPassport();
+    assert.equal(bad.ready, false);
+    assert.equal(bad.at, 1);
+    assert.equal(bad.source, "тест");
+    assert.match(bad.blockers.join("; "), /Персоны стенда/);
+    const readyButNoShop = {
+        standUrl: true, acceptRun: true, personas: true, seedIdempotent: true,
+        secondShop: false, secondNetwork: true, demoHost: true, demoEnv: true, missingSpecs: 0,
+    };
+    fs.writeFileSync(STAND_FACTS_FILE, JSON.stringify(readyButNoShop));
+    const ok = standPassport();
+    assert.equal(ok.ready, true);
+    assert.equal(ok.warnings.length, 1);
+    fs.rmSync(STAND_FACTS_FILE, { force: true });
 });

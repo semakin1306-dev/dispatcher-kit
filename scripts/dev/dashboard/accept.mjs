@@ -31,6 +31,7 @@ import { TASKS, globRe, stepOfTask } from "./tasks.mjs";
 import { stgRedMap } from "./regress.mjs";
 import { normWave, wavesOfMerge } from "./train-rules.mjs";
 import { triageAcceptFailure, triageSummary } from "./accept-triage-rules.mjs";
+import { standReadiness } from "./readiness-rules.mjs";
 import {
     AUTO_CLOSE_TEXT,
     STAND_ASK as STAND_ASK_TEXT,
@@ -84,6 +85,22 @@ const agents = lateObject("agents.mjs", "agents");
 /** Модуль `accept` включён у этой установки (ключ `modules` конфига и наличие accept.run). */
 export const acceptEnabled = () => enabled("accept");
 export const STAND_URL = PROJECT.accept.standUrl || PROJECT.release.stand.url || "";
+
+/** Файл фактов стенда: его кладёт проект/ops, диспетчерская только читает и показывает паспорт. */
+export const STAND_FACTS_FILE = path.join(DATA, "stand-facts.json");
+/**
+ * Паспорт стенда по файлу фактов. Файла нет — null (старое поведение, паспорт не мешает).
+ * Формат: { at, source, facts:{ standUrl, acceptRun, personas, seedIdempotent, secondShop, secondNetwork, demoHost, demoEnv, missingSpecs } }
+ * или просто объект фактов.
+ */
+export function standPassport() {
+    const o = readJson(STAND_FACTS_FILE, null);
+    if (!o || typeof o !== "object")
+        return null;
+    const facts = o.facts && typeof o.facts === "object" ? o.facts : o;
+    const r = standReadiness(facts);
+    return { ...r, at: Number(o.at || 0) || 0, source: String(o.source || ""), facts };
+}
 export const STAND_ASK = STAND_ASK_TEXT;
 const STAGING_TREE = "orchestrator-staging";
 const waveNum = (t) => (normWave(t.wave || t.branch || t.key) || "").slice(3);
@@ -423,14 +440,26 @@ export function acceptSpecAsk(t, e) {
 }
 
 let autoAcceptPending = false;
+let standBlockedSig = "";
 /**
  * Автоприёмка после выката на стенд: сразу прогнать волны, у которых есть чек-лист и спека (accept.autoRun).
  * Без ключа в конфиге не делает ничего — по умолчанию приёмку запускает человек. Запись — если accept.autoRecord.
  * Живой прогон приёмки уже идёт — второй не ставим; повтор на том же выкате отсекает autoAcceptKeys (autoRun.at).
+ * Паспорт стенда (DATA/stand-facts.json) не готов — автоприёмку не ставим: сначала блокеры, потом прогон.
  */
 export async function acceptAutoRun() {
     if (!acceptEnabled() || !PROJECT.accept || !PROJECT.accept.autoRun || !PROJECT.accept.run || autoAcceptPending)
         return [];
+    const pass = standPassport();
+    if (pass && !pass.ready) {
+        const sig = pass.at + "|" + pass.blockers.join(";");
+        if (sig !== standBlockedSig) {
+            standBlockedSig = sig;
+            logEvent("accept.blocked.stand", { why: pass.blockers.join("; ").slice(0, 300), at: pass.at, source: pass.source });
+        }
+        return [];
+    }
+    standBlockedSig = "";
     if (jobList().some((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status)))
         return [];
     const keys = autoAcceptKeys(acceptPublic().waves, { standAt: (lastStand() || {}).endedAt || 0 });
@@ -1150,6 +1179,7 @@ export function acceptBrief(epic = "") {
         ...common(),
         waves: ws,
         waiting: ws.filter((w) => !w.verdict && w.itemsN).length,
+        readiness: standPassport(),
         tiles: [],
         runs: liveRuns(),
         records: acceptRecordings(),
@@ -1210,7 +1240,7 @@ export function acceptPublic(epic = "") {
         };
     });
     const run = lastRun();
-    return { ...common(), waves, stand: { ...(dep ? { job: dep.id, at: dep.endedAt } : {}), ...standFreshness() }, shard: null, tiles: [],
+    return { ...common(), waves, stand: { ...(dep ? { job: dep.id, at: dep.endedAt } : {}), ...standFreshness() }, readiness: standPassport(), shard: null, tiles: [],
         runs: liveRuns(),
         records: acceptRecordings(),
         progress: acceptProgress(epic),

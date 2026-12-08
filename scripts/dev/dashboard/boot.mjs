@@ -73,6 +73,7 @@ import {
     relayAfterPrep,
     slotPromptText,
     startOffered,
+    startQueuedSlots,
     testReqsPublic,
 } from "./relay.mjs"
 import { TASKS as TASK_DEFS } from "./tasks.mjs"
@@ -510,6 +511,9 @@ setInterval(() => {
   try { relayAfterPrep() } catch (e) { console.error("передачи после подготовки:", e.message) }
   try { nudgeIdleSlots() } catch (e) { console.error("толчок по готовому слоту без агента:", e.message) }
 }, 30000).unref()
+// очередь старта слотов: карточки «слот готов», которым не хватило места агента. Предел отпускает по одному ходу,
+// поэтому проверяем часто и поднимаем столько, сколько влезет, — без повторного нажатия владельца.
+setInterval(() => { startQueuedSlots().catch((e) => console.error("очередь старта слотов:", e.message)) }, 15000).unref()
 // очередь передач к агенту: страховка на случай, если ход кончился без результата или сервер перезапускался
 setInterval(() => { for (const to of new Set(inboxCards().filter((x) => x.kind === "relay" && x.queued).map((x) => x.to))) drainQueued(to) }, 20000).unref()
 // ── пауза эпика (04.12) ──

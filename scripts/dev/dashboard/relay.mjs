@@ -67,6 +67,7 @@ import {
     turnEdits,
 } from "./agents.mjs";
 import { relayToSlot, rerunByChain, slotIdleNudge, slotIdleText, startHeldByStub } from "./slot-rules.mjs";
+import { slotLimitError } from "./agent-places.mjs";
 import { autoChain, autoTrainOffFor, nextHint, runTask } from "./autochain.mjs";
 import { workChanges } from "./changes.mjs";
 import { ANSI, DATA, DRY, FINAL, logEvent, logPath, readLog, settings, short } from "./config.mjs";
@@ -2186,6 +2187,8 @@ export function inboxPublic() {
             ((!!x.sending && relayFlight.has(relayHash(x.tree, x.to, x.text))) ||
                 (!!settings.autoTrain && !x.note && !x.queued && Date.now() - x.at < 60000)),
         queued: !!(x.kind === "relay" && x.queued),
+        waitingStart: x.kind === "slotstart" ? !!x.waitingStart : undefined,
+        waitWhy: x.kind === "slotstart" ? x.waitWhy || "" : undefined,
         len: x.text ? x.text.length : 0,
         preview: x.text ? x.text.slice(0, 240) : "",
         full: x.kind === "ownerq" ? x.text : undefined,
@@ -2474,7 +2477,21 @@ export async function inboxSend(id, now = false, via = "auto") {
         const p = slotPromptText(it.tree);
         if (!p)
             return { code: 404, body: { error: "стартового промпта нет: нет плана волны" } };
-        const r = await sendToAgent(it.tree, p);
+        let r;
+        try {
+            r = await sendToAgent(it.tree, p);
+        }
+        catch (e) {
+            // Предел агентов — не ошибка запуска, а очередь: карточка остаётся и поднимется сама (startQueuedSlots).
+            if (!slotLimitError(e.message))
+                throw e;
+            it.waitingStart = true;
+            it.waitWhy = e.message;
+            it.waitAt = it.waitAt || Date.now();
+            saveInbox();
+            logEvent("slot.start.queued", { tree: it.tree, why: e.message.slice(0, 160) });
+            return { code: 202, body: { ok: true, waiting: true, why: e.message } };
+        }
         if (r.code === 200) {
             keepCards((x) => x.id !== id);
             saveInbox();
@@ -2486,6 +2503,46 @@ export async function inboxSend(id, now = false, via = "auto") {
     if (it.kind === "result")
         return sendBatch(it.tree);
     return { code: 400, body: { error: "у этой карточки нет отправки" } };
+}
+
+/**
+ * Поднять слоты, которые ждали места агента. Зовёт таймер boot.mjs: предел отпускает по одному ходу,
+ * поэтому очередь идёт от старшей карточки. Карточка сама снимается при удачном старте (inboxSend).
+ */
+export async function startQueuedSlots() {
+    if (DRY)
+        return [];
+    const queue = inboxCards()
+        .filter((x) => x.kind === "slotstart" && x.waitingStart)
+        .sort((a, b) => (a.waitAt || a.at || 0) - (b.waitAt || b.at || 0));
+    const started = [];
+    let dirty = false;
+    for (const it of queue) {
+        if (inboxStale(it)) {
+            keepCards((x) => x.id !== it.id);
+            dirty = true;
+            continue;
+        }
+        try {
+            const r = await inboxSend(it.id);
+            if (r.code === 200)
+                started.push(it.tree);
+            else if (r.code !== 202 && r.body && r.body.error) {
+                it.waitWhy = r.body.error;
+                dirty = true;
+            }
+        }
+        catch (e) {
+            it.waitWhy = e.message;
+            dirty = true;
+        }
+    }
+    if (dirty)
+        saveInbox();
+    if (started.length)
+        for (const tree of started)
+            logEvent("slot.start.queue.drained", { tree });
+    return started;
 }
 
 /** Просьба агенту о коммите: правила из подсказки, у поезда — номер вагона в работе, список изменённых файлов (до 80). */

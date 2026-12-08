@@ -96,3 +96,19 @@ test("проверка простоя слотов подключена к та�
     assert.match(relay, /slot-nudges\.json/);
     assert.match(boot, /nudgeIdleSlots\(\)/);
 });
+
+test("предел агентов слотов — отказ на очередь, а не навсегда: различаем свой и общий предел", async () => {
+    const { slotLimitError } = await import("./agent-places.mjs");
+    assert.equal(slotLimitError("предел агентов слотов проекта — 8 (`limits.slots`), все в работе: a, b"), true);
+    assert.equal(slotLimitError("общий предел агентов слотов нескольких проектов — 8 (`shared.limits.slots`), места заняты: дом: a"), true);
+    assert.equal(slotLimitError("мало памяти для агента: свободно 0.7 ГБ лимита выделения"), false, "память — не место агента");
+    assert.equal(slotLimitError(""), false);
+});
+
+test("слоты, которым не хватило места, ждут в карточке и поднимаются сами по таймеру", () => {
+    const relay = fs.readFileSync(new URL("./relay.mjs", import.meta.url), "utf8"), boot = fs.readFileSync(new URL("./boot.mjs", import.meta.url), "utf8");
+    assert.match(relay, /export async function startQueuedSlots/);
+    assert.match(relay, /waitingStart = true/);
+    assert.match(relay, /code: 202, body: \{ ok: true, waiting: true/);
+    assert.match(boot, /startQueuedSlots\(\)/);
+});

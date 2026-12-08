@@ -1,11 +1,12 @@
 // main.js — вход страницы: обработчики кнопок и клавиш (делегирование по data-act), таймеры и цикл данных.
-import { BTN_BUSY, CUR_BTN, drawer, FILTER, FOCUS, GGOPEN, IN, logAt, logFinal, OPEN, OPENCHAT, REM_ADD_OPEN, S, SEL, SELK, setState, SFX_HIDE, SFX_OPEN, VIEW, VIEW_EPIC } from "./state.js";
+import { BTN_BUSY, CUR_BTN, drawer, FILTER, FOCUS, GGOPEN, IN, logAt, logFinal, OPEN, OPENCHAT, PENDING, REM_ADD_OPEN, S, SEL, SELK, setState, SFX_HIDE, SFX_OPEN, VIEW, VIEW_EPIC } from "./state.js";
 import { $, applyBusy, applyTheme, btnKey, call, CK_ICON, copyText, CP_ICON, ls, gateTasks, pageScrollToEl, RAW, smart, SPIN, tickTimers, toast } from "./core.js";
 import { applyView, press, render } from "./render.js";
 import { manyMsg, runAsk, runMany, runPayload, started } from "./run.js";
 import { refresh, startData, treeOf } from "./data.js";
 import { GFOLD, linesList, renderKanban, runRegress, slotGroup, stgTasks } from "./lines.js";
 import { agentCommit, DISM, failedUnresolved, openNewEpic, renderTasks, runGuards } from "./tasks.js";
+import { readySlotCards, startAllSlots } from "./slotstart-rules.js";
 import { actBtn, applyPm, bnavBadges, ICONS, openKeyHelp, PM_Q, RAILM, railList, renderSide, setPv, setRail } from "./side.js";
 import { markShiftRead } from "./now.js";
 import { ACC_ACTS, accAct, accJump, accRec, accSearch } from "./accept.js"; // колонка «Приёмка»: фильтры, поиск, эпики, свёртка волн
@@ -857,6 +858,10 @@ document.addEventListener("click", async (e) => {
             const id = el.dataset.id, ib = (S.inbox || []).find((x) => x.id === id);
             press("ib|" + id, async () => {
                 const r = await call("/api/inbox", { id, op: "send" });
+                if (r.waiting) {
+                    toast("Мест для агентов нет: слот поднимется сам, когда кто-то закончит ход");
+                    return r;
+                }
                 if (r.queued) {
                     toast("В очереди к " + r.toTag + " (" + r.pos + "-я): уйдёт сама");
                     return r;
@@ -877,6 +882,22 @@ document.addEventListener("click", async (e) => {
                 }
                 return r;
             }, "Отправлено");
+        }
+        else if (a === "start-all-slots") {
+            e.stopPropagation();
+            const cards = readySlotCards(S.inbox || [], PENDING);
+            if (!cards.length)
+                return toast("Готовых слотов нет — обновите страницу");
+            // По очереди: одновременно поднятые агенты бьются за память, а сервер и так стартует их быстро.
+            press("slots|all", async () => {
+                const r = await startAllSlots(cards, (c) => call("/api/inbox", { id: c.id, op: "send" }));
+                if (r.bad.length)
+                    throw new Error("Запущено " + r.ok + (r.queued ? ", в очереди " + r.queued : "") + " из " + r.total +
+                        ". Не удалось — " + r.bad.map((x) => ((treeOf(x.card.tree) || {}).tag || x.card.tree || x.card.id) + ": " + x.error.message).join("; "));
+                return r;
+            }, (r) => r.queued
+                ? "Запущено: " + r.ok + ", ждут места: " + r.queued + " — поднимутся сами, когда кто-то закончит ход"
+                : "Запущено слотов: " + r.ok);
         }
         else if (a === "inbox-dismiss") {
             e.stopPropagation();

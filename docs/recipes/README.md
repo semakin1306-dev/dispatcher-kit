@@ -13,6 +13,7 @@
 | [Службы для тестов: БД, Redis](test-services.md) | `machines.*.services` |
 | [Удалённая машина прогонов](remote-machine.md) | `machines.*`, `tasks.*.lane`, `remoteCmd()` |
 | [Приёмка на стенде](stand-acceptance.md) | `accept.run`, `accept.specGlob`, `accept.standUrl` |
+| [Стенд как воспроизводимый продукт](stand-reproducible.md) | `stand:up`/`stand:reset`, факты стенда, `tools/readiness-passport.mjs` |
 | [Выкат стенда и прода, проверка после выката](release.md) | `release.stand`, `release.prod`, папка `_main` |
 | [Агент на удалённой машине](remote-agent.md) | — (не входит в ядро) |
 | [Граф знаний и разведка перед волной](knowledge-graph.md) | — (идея) |

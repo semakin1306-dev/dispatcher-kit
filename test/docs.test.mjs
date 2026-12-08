@@ -104,3 +104,17 @@ test("README и рецепты: названные ключи конфига с�
   assert.equal(resolves("release.prod.rollback"), false)
   assert.equal(resolves("modules.nope"), false)
 })
+
+test("стартовый агент: AGENTS.md и SETUP.md ведут к навыку dispatcher-setup, шаги настройки на месте", () => {
+  // Навык — точка входа для нового пользователя: без ссылки на него агент пойдёт по короткому SETUP.md
+  // и не сделает разведку проекта. Проверяем не текст целиком, а то, без чего настройка не доказана.
+  for (const file of ["AGENTS.md", "SETUP.md"]) assert.match(read(file), /dispatcher-setup/, file)
+  const skill = read("skills/dispatcher-setup/SKILL.md")
+  assert.match(skill, /^---\nname: dispatcher-setup\n/, "шапка навыка: name")
+  assert.match(skill, /\ndescription: \S/, "шапка навыка: description")
+  for (const needle of ["detect --repo", "--dry-run", "doctor", "Пробный прогон"]) assert.ok(skill.includes(needle), "в навыке нет: " + needle)
+  // ссылки на файлы диспетчерской — через заглушку: после установки она станет путём дома
+  for (const rel of ["SETUP.md", "docs/recipes/README.md", "scripts/dev/project.mjs"])
+    assert.ok(skill.includes("<дом диспетчерской>/" + rel), "нет ссылки на " + rel)
+  for (const rel of ["SETUP.md", "docs/recipes/README.md", "scripts/dev/project.mjs"]) assert.ok(fs.existsSync(path.join(HOME, rel)), "нет файла " + rel)
+})

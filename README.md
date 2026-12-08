@@ -1,8 +1,8 @@
 # Диспетчерская
 
-**In English.** Dispatcher Kit is a local dashboard and toolkit for running several AI coding agents (Claude Code or Codex CLI) in parallel on one git repository: every task gets its own git worktree, its own checks and its own merge queue, and a human decides what gets merged and deployed. Zero dependencies, Node 22+, works with any stack. Status: early (0.1.x), used daily on Windows; Linux and macOS are covered by CI tests only, the Codex adapter is untested with a real binary. Language: the documentation, the UI and code comments are in Russian; issues and pull requests in English are welcome. See [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md).
+**In English.** Dispatcher Kit is a local dashboard and toolkit for running several AI coding agents (Claude Code, Codex CLI, DeepSeek Harness or opencode) in parallel on one git repository: every task gets its own git worktree, its own checks and its own merge queue, and a human decides what gets merged and deployed. Zero dependencies, Node 22+, works with any stack. Status: early (0.1.x), used daily on Linux and Windows; macOS is covered by CI tests only, the Codex adapter is untested with a real binary. Language: the documentation, the UI and code comments are in Russian; issues and pull requests in English are welcome. See [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md).
 
-Инструмент, который ведёт параллельную работу нескольких агентов (Claude Code или Codex CLI) над одним git-репозиторием. Каждая задача получает свою рабочую копию, свои проверки и свою очередь на влив; человек видит всё на одной странице и решает, что вливать и что выкатывать.
+Инструмент, который ведёт параллельную работу нескольких агентов (Claude Code, Codex CLI, DeepSeek Harness или opencode) над одним git-репозиторием. Каждая задача получает свою рабочую копию, свои проверки и свою очередь на влив; человек видит всё на одной странице и решает, что вливать и что выкатывать.
 
 Для кого: для разработчика или небольшой команды, у которых агенты уже пишут код, и хочется вести сразу несколько задач без путаницы в ветках, папках и прогонах тестов. Подходит любой стек: диспетчерская запускает ваши команды и ничего не знает о языке проекта.
 
@@ -29,14 +29,15 @@
 
 - **Node.js 22** или новее.
 - **git 2.31** или новее.
-- **Агент в PATH**: `claude` (Claude Code), `codex` (Codex CLI) или `dsh` (DeepSeek Harness, рантайм `acp`). Если агент установлен не в PATH — путь к нему пишется в ключ `agent.bin` конфига: полный, `~/…` (от домашней папки) или относительный (от папки конфига); голое имя ищется в PATH.
+- **Агент в PATH**: `claude` (Claude Code), `codex` (Codex CLI), `dsh` (DeepSeek Harness, рантайм `acp`) или `opencode`. Если агент установлен не в PATH — путь к нему пишется в ключ `agent.bin` конфига: полный, `~/…` (от домашней папки) или относительный (от папки конфига); голое имя ищется в PATH. Рецепты — [ACP](docs/recipes/acp.md) и [opencode](docs/recipes/opencode.md).
 - Проект — git-репозиторий с remote.
 - На Windows — Git Bash: через него идут задачи с вводом, у которых команда — пускатель `.cmd` (`npx`, `npm`), и команды служб для тестов (`machines.*.services`).
 
 ## Где проверено
 
 - **Windows 10 и 11** — здесь диспетчерская писалась и здесь ею пользуются каждый день, с Claude Code.
-- **Linux и macOS** — вживую не проверялись. CI гоняет все тесты (`node --test`) на Ubuntu, macOS и Windows с Node 22 и 24; текущее состояние — на вкладке Actions. На этих системах проверено то, что покрывают тесты, и не больше.
+- **Linux (Ubuntu)** — здесь идёт живая установка автора с рантаймом `opencode`: эпики, слоты, прогоны, приёмка. CI гоняет все тесты (`node --test`) на Ubuntu, macOS и Windows с Node 22 и 24; текущее состояние — на вкладке Actions.
+- **macOS** — вживую не проверялась: только CI. На этой системе проверено то, что покрывают тесты, и не больше.
 - **Ярлыки запуска и раскладка окон по слотам** — только Windows (модуль `win-desktop`: `desktop/*.bat`, `scripts/dev/slot-windows.ps1`). На Linux и macOS модуль не включается; сервер запускается командой `node scripts/dev/dashboard/server.mjs`, останавливается — `Ctrl+C` в его окне, безопасный перезапуск — `node tools/restart-dashboard.mjs`. Чтобы страница поднималась сама после перезагрузки — служба systemd, [рецепт](docs/recipes/linux-systemd.md).
 - **Удалённые машины прогонов** (модуль `machines`) — машина с `/proc`, то есть Linux; macOS удалённой машиной не годится (подробнее — [рецепт](docs/recipes/remote-machine.md)).
 - **Codex CLI** — вживую не проверялся, см. раздел «Codex — экспериментально».
@@ -51,7 +52,7 @@
    ~/code/demo-shop-wt       ← рабочие копии слотов (создаст диспетчерская)
    ```
 
-2. Откройте папку диспетчерской в Claude Code или Codex. Агент прочитает `AGENTS.md` (Claude Code — через `CLAUDE.md`, который его импортирует), увидит, что `dispatcher.project.json` ещё нет, и проведёт настройку по [SETUP.md](SETUP.md): сам определит стек, области, ветки и CI, спросит то, что по коду не узнать, покажет итог и после вашего согласия запишет конфиг.
+2. Откройте папку диспетчерской в Claude Code или Codex. Агент прочитает `AGENTS.md` (Claude Code — через `CLAUDE.md`, который его импортирует), увидит, что `dispatcher.project.json` ещё нет, и проведёт настройку по стартовому навыку `dispatcher-setup` и [SETUP.md](SETUP.md): сам исследует проект, определит стек, области, ветки и CI, спросит то, что по коду не узнать, покажет итог и после вашего согласия запишет конфиг, а затем докажет установку пробным прогоном.
 3. Проверка установки — `node setup.mjs doctor`. Он же печатает, какие модули включены и почему остальные выключены.
 4. Запустите страницу (раздел «Страница и тесты» ниже) и заведите первый эпик: в окне оркестратора — навык `/new-epic`, или командой `node scripts/dev/epic.mjs new --id <id> --title "<название>"`.
 

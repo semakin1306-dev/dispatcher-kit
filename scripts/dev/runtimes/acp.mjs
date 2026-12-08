@@ -296,6 +296,9 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
   let buf = ""
   proc.stdout.on("data", (d) => { buf += dec.write(d); let i; while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line) rpc.handle(line) } })
   proc.stderr.on("data", (d) => { const s = String(d || "").trim(); if (s) emit({ type: "stderr", text: clip(s, 400) }) })
+  // Запоздалая запись в stdin уже закрытого процесса на Windows приходит асинхронным EPIPE, а не исключением
+  // из write(); без слушателя он становится uncaughtException и роняет сервер (и тест).
+  proc.stdin.on("error", () => { /* процесс закрыт: писать больше некуда */ })
   proc.on("error", (e) => emit({ type: "error", message: String((e && e.message) || e) }))
   proc.on("close", (code) => { dead = true; rpc.failAll(new Error("ACP-процесс закрыт (код " + code + ")")); if (!exitSent) { exitSent = true; emit({ type: "exit", code: code ?? null }) } })
 

@@ -148,7 +148,8 @@ describe("ходы-процессы на поддельном бинарнике
     assert.ok(!a1.includes("resume")); assert.equal(a1[a1.length - 1], "-", "задание — из stdin")
     assert.ok(!a1.some((x) => /network_access/.test(x)), "сеть по умолчанию выключена")
     assert.ok(c[0].input.startsWith("РОЛЬ: слот\n\n") && c[0].input.endsWith("привет"))
-    await new Promise((r) => setTimeout(r, 50))
+    // Процесс хода закрывается асинхронно; на Windows close приходит заметно позже turn.end — ждём его.
+    for (let i = 0; i < 40 && h.proc; i++) await new Promise((r) => setTimeout(r, 50))
     assert.equal(h.proc, null, "между ходами процесса нет")
 
     // ход 2 + очередь: пока идёт ход, два сообщения копятся и уходят одним ходом

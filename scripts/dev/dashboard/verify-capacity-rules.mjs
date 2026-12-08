@@ -35,16 +35,16 @@ export function slotStartCapacity({
     );
     if (active >= limit)
         return { ok: false, level: "queue", load, why: "предел агентов слотов: " + active + " из " + limit };
-    if (deploying)
+    if (deploying && !urgent)
         return { ok: false, level: "busy", load, why: "идёт выкат стенда — новый слот подождёт" };
-    if (accepting && !urgent)
-        return { ok: false, level: "busy", load, why: "идёт приёмка — новый слот подождёт её итога" };
     if ((Number(waitingAcceptance) || 0) >= maxAcceptance && !urgent)
         return { ok: false, level: "queue", load, why: "очередь приёмки " + waitingAcceptance + " волн (порог " + maxAcceptance + ")" };
     if ((Number(waitingManual) || 0) >= maxManual && !urgent)
         return { ok: false, level: "queue", load, why: "ручных пунктов в очереди " + waitingManual + " (порог " + maxManual + ")" };
     if (urgent && (accepting || deploying))
         return { ok: true, level: "busy", load, why: "срочная волна: одна вне очереди, проверка продолжается" };
+    if (accepting)
+        return { ok: true, level: "busy", load, why: "приёмка идёт, но очередь не перегружена — работать можно" };
     return { ok: true, level: "free", load, why: "проверка не перегружена" };
 }
 

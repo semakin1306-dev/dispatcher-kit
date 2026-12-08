@@ -17,9 +17,12 @@ test("предел агентов — очередь, а не ошибка", () 
     assert.match(r.why, /предел агентов/);
 });
 
-test("идёт выкат или приёмка — новый слот ждёт единственный канал проверки", () => {
+test("идёт выкат — новый слот ждёт; идёт приёмка при свободной очереди — работать можно", () => {
     assert.match(slotStartCapacity({ deploying: true }).why, /выкат стенда/);
-    assert.match(slotStartCapacity({ accepting: true }).why, /идёт приёмка/);
+    const acc = slotStartCapacity({ accepting: true, waitingAcceptance: 1 });
+    assert.equal(acc.ok, true);
+    assert.equal(acc.level, "busy");
+    assert.match(acc.why, /приёмка идёт, но очередь не перегружена/);
 });
 
 test("очередь приёмки и ручных пунктов — тоже повод подождать, а не плодить WIP", () => {

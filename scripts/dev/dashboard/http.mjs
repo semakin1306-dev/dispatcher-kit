@@ -45,6 +45,7 @@ import {
     sendWhenFree,
     setAgentModel,
     slotOf,
+    slotAgentKey,
     startAgent,
     stopAgent,
 } from "./agents.mjs";
@@ -125,6 +126,7 @@ import { tgPublic, tgSettingsChanged } from "./tg.mjs";
 import { pipelineAction, wordGrants } from "./owner-word.mjs";
 import { caps } from "../runtimes/index.mjs";
 import { enabled, moduleHandler, moduleOfPath, modulesPublic, routeGate } from "./modules.mjs";
+import { slotStartCapacity } from "./verify-capacity-rules.mjs";
 import { closeWindow } from "./monitor-win.mjs";
 import { standStagesDef } from "./deploy-stages.mjs";
 import { killPosixTree } from "./proc-tree.mjs";
@@ -358,6 +360,20 @@ export function pauseBlocked(pathname, b, req, url) {
         return id ? pauseRefusalFor("orchestrator@" + id, b.op === "merge" ? "влив поездом" : "поезд") : "";
     }
     return "";
+}
+
+/** Загрузка проверки для решения о старте нового слота: очередь приёмки, ручные пункты, выкат/приёмка, живые агенты. */
+function verificationCapacityNow() {
+    if (!enabled("accept"))
+        return null;
+    const waves = (acceptPublic().waves || []).filter((w) => !w.verdict && (w.items || []).length);
+    const waitingAcceptance = waves.length;
+    const waitingManual = waves.reduce((n, w) => n + (w.items || []).filter((x) => x.how !== "auto" && x.state === "todo").length, 0);
+    const jobs = jobList();
+    const accepting = jobs.some((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status));
+    const deploying = jobs.some((j) => j.task === "deploy-staging" && ["queued", "waiting", "running"].includes(j.status));
+    const activeSlots = [...agents.values()].filter((a) => !a.dead && !a.stopping && slotAgentKey(a.key) && (a.rt || a.ready)).length;
+    return slotStartCapacity({ activeSlots, slotLimit: PROJECT.limits.slots, accepting, deploying, waitingAcceptance, waitingManual });
 }
 
 export async function api(req, res, url) {
@@ -1313,6 +1329,13 @@ document.addEventListener("click", async (e) => {
         }
         let a = agents.get(key);
         if (op === "send") {
+            // Новый слот не стартует поверх перегруженной проверки: работа встаёт в очередь и поднимется сама,
+            // когда очередь приёмки/ручных пунктов спадёт. Сообщения уже живому агенту не трогаем.
+            if (!a || a.dead) {
+                const cap = verificationCapacityNow();
+                if (cap && !cap.ok)
+                    return send(res, 202, { waiting: true, why: cap.why, message: cap.why });
+            }
             const byDispatcher = b.from === "dispatcher";
             const text0 = String(b.text || "").trim();
             if (!text0)

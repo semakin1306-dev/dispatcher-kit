@@ -29,16 +29,19 @@ test("имя эпика для текстов — до двоеточия", () =
 });
 
 test("отказ говорит, что именно стоит и как это снять — один текст на все места", () => {
-    const on = pausePatch(EPIC, true, { at: "2026-12-04T06:29:00.000Z" });
-    const why = pauseRefusal(on, "прогон", new Date("2026-12-04T06:35:00.000Z"));
+    // Время — местное, как его показывает человеку диспетчерская: строим дату из местных частей,
+    // иначе на CI с UTC тест ждал бы 07:29 при 06:29 UTC.
+    const at = new Date(2026, 11, 4, 7, 29, 0);
+    const on = pausePatch(EPIC, true, { at: at.toISOString() });
+    const why = pauseRefusal(on, "прогон", new Date(2026, 11, 4, 12, 0, 0));
     assert.match(why, /эпик «Кабинет без вранья» на паузе/);
     assert.match(why, /прогон не запускается/);
     assert.match(why, /с сегодня 07:29/); // тот же день — без даты, время местное
     assert.match(why, /▶ на вкладке эпика/);
     // другой день — с датой
-    assert.match(pauseRefusal(on, "влив", new Date("2026-12-05T06:35:00.000Z")), /с 04\.12, 07:29/);
+    assert.match(pauseRefusal(on, "влив", new Date(2026, 11, 5, 12, 0, 0)), /с 04\.12, 07:29/);
     // до паузы отказ не врёт про время
-    assert.match(pauseRefusal(on, "влив", new Date("2026-12-05T06:35:00.000Z")), /влив не запускается/);
+    assert.match(pauseRefusal(on, "влив", new Date(2026, 11, 5, 12, 0, 0)), /влив не запускается/);
     // без паузы отказа нет вовсе
     assert.equal(pauseRefusal(EPIC, "прогон"), "");
     assert.equal(pauseBadge(EPIC), "");

@@ -158,7 +158,7 @@ test("чужой agent.bin (dsh от acp) не запускается: ищем 
   const fake = path.join(dir, "opencode")
   fs.writeFileSync(fake, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
   const b = C.findBin({ bin: "dsh", env: { PATH: dir }, platform: "linux" })
-  assert.equal(b.cmd, fake)
+  assert.equal(b.cmd, fake.replace(/\\/g, "/"))
   assert.deepEqual(C.findBin({ bin: "/opt/oc/opencode", env: { PATH: dir }, platform: "linux" }), { cmd: "/opt/oc/opencode", pre: [] })
 })
 

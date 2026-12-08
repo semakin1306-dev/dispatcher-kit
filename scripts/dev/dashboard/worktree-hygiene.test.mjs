@@ -107,7 +107,11 @@ const REG = [
     { id: "demo", status: "open", orch: { branch: "dev/epic-demo", path: path.join(PWT, "epic-demo") }, slots: [{ slot: "wv0008-live" }] },
     { id: "gone", status: "closed", orch: { branch: "dev/epic-gone", path: path.join(PWT, "epic-gone") }, slots: [{ slot: "custom-old" }] },
 ];
-const names = (ws) => ws.map((w) => path.relative(TMP, w.p).split(path.sep).join("/").toLowerCase()).sort();
+const names = (ws) => {
+    // git отдаёт раскрытый путь (macOS /private/var, Windows длинное имя вместо 8.3), поэтому оба конца — realpath.
+    const root = fs.realpathSync(TMP);
+    return ws.map((w) => path.relative(root, fs.realpathSync(w.p)).split(path.sep).join("/").toLowerCase()).sort();
+};
 
 test("план на настоящем репозитории: лишние — только свои слоты; чужие показаны отдельно, основная и служебные — нигде", async () => {
     const p = await hygienePlan(REG, { wtRoot: PWT, main: PROJ });

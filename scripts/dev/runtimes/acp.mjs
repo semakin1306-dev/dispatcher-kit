@@ -450,8 +450,7 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
  * Профиль — приложение headless (`agent.acpOnceProfile`, иначе `headless`); маршрут роли ставится патчем, скиллы
  * диспетчерской — тем же способом, что у постоянного процесса; прокси снимает onceEnv (directNetwork).
  */
-export function onceCommand({ prompt = "", model = "" } = {}) {
-  const bin = findBin()
+export function onceCommand({ prompt = "", model = "", bin = findBin() } = {}) {
   if (!bin) throw new Error(NO_BIN)
   const args = [...bin.pre, "--profile", PROJECT.agent.acpOnceProfile || DEFAULT_ONCE_PROFILE]
   const skills = skillsPatchFile()

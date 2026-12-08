@@ -62,7 +62,7 @@ export const PROBE = 'set -e; [ -f "$HOME/dk/env.sh" ] && . "$HOME/dk/env.sh"; f
  * Проверить окружение перед дорогой станцией. `run` подменяется в тестах.
  * @returns {{ok:boolean, problems:string[], probeOut:string}}
  */
-export function preflight({ task, runOn = "", run = null, timeoutMs = 15000 } = {}) {
+export function preflight({ task, runOn = "", run = null, timeoutMs = 15000, disk = null } = {}) {
     if (!PREFLIGHT_TASKS.has(String(task))) return { ok: true, problems: [], probeOut: "не требуется" };
     if (runOn && runOn !== "local") return { ok: true, problems: [], probeOut: "на удалённой машине" };
     const r = run
@@ -71,7 +71,8 @@ export function preflight({ task, runOn = "", run = null, timeoutMs = 15000 } = 
     const out = String((r && (r.stdout || r.stderr)) || "").trim();
     if (r && r.status === 0) {
         // Место на диске: забитый диск — такой же отказ окружения, как отсутствие pnpm (BL-0007/BL-0020).
-        const d = diskGate(diskNow() || {});
+        // disk — подмена замера в тестах: `df` на macOS BSD-другой и в тесте не должен решать исход.
+        const d = diskGate(disk ? disk() : diskNow() || {});
         if (!d.ok && d.why !== "нет свежих замеров диска") return { ok: false, problems: [d.why], probeOut: d.why, kind: "disk" };
         return { ok: true, problems: [], probeOut: out.slice(0, 200) };
     }

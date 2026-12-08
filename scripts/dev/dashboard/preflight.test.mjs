@@ -6,7 +6,7 @@ const P = await import("./preflight.mjs");
 
 test("дорогие станции проверяются, дешёвые — нет", () => {
     assert.equal(P.preflight({ task: "commit", run: () => ({ status: 0, stdout: "ok" }) }).ok, true);
-    assert.equal(P.preflight({ task: "build", run: () => ({ status: 0, stdout: "ok" }) }).ok, true);
+    assert.equal(P.preflight({ task: "build", run: () => ({ status: 0, stdout: "ok" }), disk: () => ({ freeGB: 100 }) }).ok, true);
     assert.equal(P.preflight({ task: "build", run: () => ({ status: 3, stdout: "нет pnpm" }) }).ok, false);
 });
 

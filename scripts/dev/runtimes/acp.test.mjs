@@ -184,7 +184,7 @@ describe("ACP-рантайм", () => {
   })
 
   test("разовый запуск — headless с заданием в stdin", () => {
-    const c = A.onceCommand({ prompt: "проверь" })
+    const c = A.onceCommand({ prompt: "проверь", bin: BIN })
     assert.match(c.cmd, /node$|dsh$/)
     assert.ok(c.args.includes("--profile") && c.args.includes("headless"))
     assert.equal(c.args[c.args.length - 1], "-", "задание читается из stdin")
@@ -199,7 +199,7 @@ describe("ACP-рантайм", () => {
     assert.match(text, /id: agent-default-model/)
     assert.match(text, /provider: "polza"/)
     assert.match(text, /model: "deepseek\/deepseek-v4\.1-flash"/)
-    const c = A.onceCommand({ prompt: "п", model: route })
+    const c = A.onceCommand({ prompt: "п", model: route, bin: BIN })
     assert.ok(c.args.includes("--patch") && c.args.includes(file), "патч уходит в dsh")
     assert.equal(c.args[c.args.length - 1], "-")
   })
@@ -208,7 +208,7 @@ describe("ACP-рантайм", () => {
     assert.equal(A.onceRoutePatch("", ACPDIR), "")
     assert.equal(A.onceRoutePatch("deepseek-flash", ACPDIR), "", "имя модели без провайдера — не маршрут")
     assert.equal(A.onceRoutePatch('["polza"]', ACPDIR), "")
-    assert.equal(A.onceCommand({ prompt: "п" }).args.filter((x) => /once\.yml$/.test(x)).length, 0)
+    assert.equal(A.onceCommand({ prompt: "п", bin: BIN }).args.filter((x) => /once\.yml$/.test(x)).length, 0)
   })
 
   test("прямая сеть: туннель Anthropic в разовый запуск не протекает, DASH_ACP_PROXY — можно", () => {

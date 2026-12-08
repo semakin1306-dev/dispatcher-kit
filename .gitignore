@@ -1,24 +1,43 @@
 # Своё у каждой установки: конфиг проекта, его код-надстройка и папка проекта.
 # Ядро пользователь не правит — поэтому `git pull` конструктора остаётся возможным.
+# Широкие строки `.*` закрывают бэкапы и черновики рядом с конфигом (`.prev`, `.bak-*`, `.local`).
 /dispatcher.project.json
+/dispatcher.project.json.*
 /dispatcher.project.json.prev
 /dispatcher.project.mjs
+/dispatcher.project.mjs.*
 /project/
 /setup/answers.json
+/setup/answers*.json
 
 # Дом нескольких проектов (setup.mjs add): файл дома, конфиги проектов дома и данные хаба — свои у установки.
 /dispatcher.home.json
+/dispatcher.home.json.*
 /dispatcher.home.json.prev
 /projects/
 /.hub/
 
 # Список частных слов для ворот публикации: сам список публиковать нельзя.
 /.private-denylist
+*.private-denylist
 
-node_modules/
-*.log
-.DS_Store
-Thumbs.db
+# Данные диспетчерской: если папку данных положили внутрь репозитория, она не публикуется.
+**/_dashboard/
+
+# Секреты и ключи: в конструкторе их нет, но случайно положенный файл не должен уехать в git.
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+/secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+id_rsa*
+id_ed25519*
 
 # Передачи между сессиями: внутренние заметки, в публичный репозиторий не идут.
 HANDOFF-*.md
@@ -26,5 +45,33 @@ HANDOFF-*.md
 # Инструменты разового переноса из исходного репозитория (нужен TypeScript как разборщик; в конструктор не входит).
 /.import/
 
-# бэкапы конфига, которые делают руками и агенты
+# Бэкапы и следы слияний, которые делают руками и агенты.
+*.bak
 *.bak-*
+*.prev
+*.orig
+*.rej
+*~
+
+# Мусор редакторов, ОС и агентов на этой машине.
+node_modules/
+*.log
+logs/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+.claude/settings.local.json
+.claude/*.local.json
+/AGENTS.override.md
+
+# Артефакты прогонов и сборки: их создаёт запуск, а не исходники.
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+dist/
+build/
+*.tsbuildinfo

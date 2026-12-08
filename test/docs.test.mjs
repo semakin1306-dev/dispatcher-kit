@@ -4,6 +4,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
+import { spawnSync } from "node:child_process"
 import { HOME, CODE_HOOKS, DEMO_PROJECT, normalizeProject } from "../scripts/dev/project.mjs"
 import { MODULE_IDS } from "../scripts/dev/modules-catalog.mjs"
 import { settings } from "../scripts/dev/dashboard/config.mjs"
@@ -57,6 +58,19 @@ test("файлы установки, которые пользователь н�
   const ignore = read(".gitignore")
   const own = ["/dispatcher.project.json", "/dispatcher.project.mjs", "/project/", "/dispatcher.home.json", "/projects/", "/.hub/", "/.private-denylist"]
   for (const p of own) assert.ok(ignore.split("\n").includes(p), p)
+  // Сторож не по строкам, а по действию: git сам говорит, что игнорирует. Проверяем и «своё»,
+  // и то, что случайно оказалось рядом: бэкапы, секреты, данные, следы агентов.
+  const mustIgnore = [
+    "dispatcher.project.json.prev", "dispatcher.project.json.bak-20260101", "dispatcher.project.mjs.prev",
+    "dispatcher.home.json.bak-20260101", "projects/demo/dispatcher.project.json", "project/answers.json",
+    "setup/answers.draft.json", ".hub/x", ".private-denylist", "secrets/tg.json",
+    ".env", ".env.local", "_dashboard/settings.json", "HANDOFF-x.md", "a.log", "coverage/x",
+    "dist/x", "build/x", ".claude/settings.local.json", "AGENTS.override.md", "x.pem", "x.key",
+  ]
+  const ignored = (p) => spawnSync("git", ["check-ignore", "--no-index", "-q", p], { cwd: HOME }).status === 0
+  for (const p of mustIgnore) assert.ok(ignored(p), p + " не закрыт .gitignore")
+  // Самопроверка: обычные файлы и примеры окружения не должны быть закрыты, иначе .gitignore прячет нужное.
+  for (const p of ["README.md", "skills/dispatcher-setup/SKILL.md", ".env.example"]) assert.ok(!ignored(p), p + " ошибочно закрыт")
 })
 
 test("README: таблица модулей совпадает с каталогом в обе стороны", () => {

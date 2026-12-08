@@ -341,9 +341,10 @@ test("толчок автопоезда: у станции без названи
 
 describe("сканеры станций «Секреты», «Тексты», «Миграции»", () => {
     test("секреты: ключи и токены в добавленных строках ловятся, в удалённых — нет", () => {
-        assert.deepEqual(scanSecrets("+const key = 'AKIAABCDEFGHIJKLMNOP'"), ["AKIAABCDEFGH…"]);
+        assert.deepEqual(scanSecrets("+const key = 'AKIAABCDEFGHIJKLMNOP'"), ["AKIAABCDEFGH…"]); // publish-check: allow — учебный ключ
         assert.deepEqual(scanSecrets("+password: 'hunter2hunter2'"), ["password: 'h…"]);
-        assert.deepEqual(scanSecrets("-const old = 'AKIAABCDEFGHIJKLMNOP'"), [], "удалённый секрет уже не в коде");
+        assert.deepEqual(
+            scanSecrets("-const old = 'AKIAABCDEFGHIJKLMNOP'"), [], "удалённый секрет уже не в коде"); // publish-check: allow — учебный ключ
         assert.deepEqual(scanSecrets("+const x = 1"), []);
     });
 

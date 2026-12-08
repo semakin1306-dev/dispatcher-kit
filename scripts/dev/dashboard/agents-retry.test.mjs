@@ -51,7 +51,7 @@ test("429/402/сеть — разные паузы: баланс не повто
 test("детектор «агент гоняет задачу диспетчерской»", () => {
     assert.equal(A.selfRunOf("pnpm security:check 2>&1 | tail -25"), "security:check");
     assert.equal(A.selfRunOf("npx tsc -p apps/backend/tsconfig.json"), "tsc");
-    assert.equal(A.selfRunOf("pnpm --filter @recca/cpa build 2>&1 | tail -5"), "сборка пакетов");
+    assert.equal(A.selfRunOf("pnpm --filter @demo/app build 2>&1 | tail -5"), "сборка пакетов");
     assert.equal(A.selfRunOf("npx jest __tests__/a.spec.ts"), "jest");
     assert.equal(A.selfRunOf("git status --short | head -20"), "", "обычные команды не трогаем");
     assert.equal(A.selfRunOf(""), "");

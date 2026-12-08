@@ -2115,7 +2115,7 @@ document.addEventListener("click", async (e) => {
         return send(res, 200, { checks: p.checks, ok: p.ok, cmd: preflightCmd(b.action, b.slot) });
     }
     // Открыть адрес стенда в браузере с сессией персоны приёмки. Сессию кладёт accept-run (storageState):
-    // cookies HttpOnly для .recca.ru; из 127.0.0.1 их не поставить, поэтому открываем отдельное окно Playwright.
+    // cookies HttpOnly для домена стенда; из 127.0.0.1 их не поставить, поэтому открываем отдельное окно Playwright.
     if (url.pathname === "/api/accept-stand-open") {
         const persona = String(b.persona || "");
         if (!/^[a-z0-9][a-z0-9-]{1,40}$/i.test(persona))

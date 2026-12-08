@@ -797,7 +797,7 @@ export async function acceptRunSharded(keys, { record = false, onlyRed = false }
                             args: ["-lc", PROJECT.accept.run],
                             show: PROJECT.accept.run + " · " + (wave || t.tag),
                             cwd: MAIN,
-                            env: { ...acceptEnv([t], onlyRed ? { items: itemsGrep(reds) } : {}), ...(recDir ? { RECCA_ACCEPT_OUTPUT: recDir } : {}) },
+                            env: { ...acceptEnv([t], onlyRed ? { items: itemsGrep(reds) } : {}), ...(recDir ? { DISPATCHER_ACCEPT_OUTPUT: recDir } : {}) },
                         },
                     ],
                     extra: {
@@ -926,7 +926,7 @@ export async function acceptRunJob(keys, headed, item, only, { shard = true, bat
         );
     const ids = item ? [item] : only ? Object.values(only).flat() : [];
     const recDir = record ? path.join(ACCEPT_REC, String(ws[0].wave || ws[0].branch || ws[0].key).replace(/[^\w.-]+/g, "_")) : "";
-    const env = { ...acceptEnv(ws, { items: ids.length ? itemsGrep(ids) : "" }), ...(recDir ? { RECCA_ACCEPT_OUTPUT: recDir } : {}) };
+    const env = { ...acceptEnv(ws, { items: ids.length ? itemsGrep(ids) : "" }), ...(recDir ? { DISPATCHER_ACCEPT_OUTPUT: recDir } : {}) };
     const accKeys = Object.fromEntries(ws.map((t) => [waveNum(t), accKey(t)]));
     for (const t of ws)
         accEnsure(t);

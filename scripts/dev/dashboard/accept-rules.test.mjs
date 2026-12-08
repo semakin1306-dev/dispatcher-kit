@@ -315,7 +315,7 @@ describe("приёмка после выката: готовность стен�
 });
 
 describe("напоминания «после выката» с командой не вида «задача проекта»", () => {
-    const ex = { ssh: "stand", dir: "/srv/recca", env: "set -a; . ./.env; set +a;", deny: ["nginx", "\\bsudo\\b"] };
+    const ex = { ssh: "stand", dir: "/srv/demo", env: "set -a; . ./.env; set +a;", deny: ["nginx", "\\bsudo\\b"] };
     test("medusa exec — на стенде; nginx-apply и sudo — только показать; без release.stand.exec — не запускается", () => {
         assert.equal(R.remRawMode("cd apps/backend && npx medusa exec ./src/scripts/rollup.ts", ex).mode, "stand");
         assert.equal(R.remRawMode("bash deploy/nginx-apply.sh", ex).mode, "deny");
@@ -326,7 +326,7 @@ describe("напоминания «после выката» с командой
     test("ssh: в папке стенда, с префиксом окружения, одной строкой bash -lc", () => {
         const [file, args] = R.standExecArgs("cd apps/backend && npx medusa exec ./x.ts", ex);
         assert.equal(file, "ssh");
-        assert.deepEqual(args.slice(-2), ["stand", "bash -lc 'cd '\\''/srv/recca'\\'' && set -a; . ./.env; set +a; cd apps/backend && npx medusa exec ./x.ts'"]);
+        assert.deepEqual(args.slice(-2), ["stand", "bash -lc 'cd '\\''/srv/demo'\\'' && set -a; . ./.env; set +a; cd apps/backend && npx medusa exec ./x.ts'"]);
     });
 });
 

@@ -57,7 +57,7 @@ test("решения эпика: запись заменяет ту же обл�
 test("смоук: расхождение заголовков стенд/прод ловится", () => {
     const p = S.headerParity({
         stand: { "/api": { "access-control-allow-origin": "*", "x-frame-options": "DENY" } },
-        prod: { "/api": { "access-control-allow-origin": "https://recca.ru", "x-frame-options": "DENY" } },
+        prod: { "/api": { "access-control-allow-origin": "https://shop.example.com", "x-frame-options": "DENY" } },
     });
     assert.equal(p.same, false);
     assert.equal(p.diffs.length, 1);

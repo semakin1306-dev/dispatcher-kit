@@ -102,6 +102,7 @@ import { installViewer, startLaptopView } from "./laptop-view.mjs"
 import { initMachines } from "./machines.mjs"
 import { enabled, onModuleBoot, startModules } from "./modules.mjs"
 import { standDeployDue } from "./train-rules.mjs"
+import { latest, standBatchDecision } from "./deploy-batch-rules.mjs"
 import { lostStagingMerges } from "./staging-watch-rules.mjs"
 
 // ── папка данных и файлы состояния ──
@@ -584,6 +585,20 @@ async function autoStandTick() {
   if (!standDeployDue(snap.trees || [], { deploying, lastOkAt }))
     return;
   const waves = (snap.trees || []).filter((t) => t.kind === "slot" && t.merge && !((t.stages || []).find((s) => s.id === "stand") || {}).done).map((t) => t.wagon || t.tag || t.key);
+  // Автовыкат не на каждый влив и не во время приёмки: иначе получается петля «выкат → приёмка → красный → выкат».
+  // 08.12 так вышло 43 выката и 128 нарезок приёмки за сутки; правила — deploy-batch-rules.mjs.
+  const accJobs = jobList().filter((j) => j.task === "accept-run" || j.task === "accept-shard");
+  const accepting = accJobs.some((j) => ["queued", "waiting", "running"].includes(j.status));
+  const lastAcc = [...accJobs].reverse().find((j) => j.status === "ok" || j.status === "fail");
+  const batch = standBatchDecision({
+    due: true, deploying, accepting, pending: waves.length,
+    lastOkAt, lastAttemptAt: latest(dep),
+    lastAcceptAt: latest([lastAcc]), lastAcceptRed: !!lastAcc && lastAcc.status === "fail",
+  });
+  if (!batch.ok) {
+    // Журнал не засоряем: причина видна в карточке выката, а событий за сутки и так много.
+    return;
+  }
   const sig = waves.slice().sort().join(",") + "|" + String(snap.staging || "");
   if (sig === standAuto.sig && Date.now() - standAuto.at < 10 * 60000)
     return; // та же волна и тот же staging: после отказа ждём 10 минут, а не долбим каждую минуту

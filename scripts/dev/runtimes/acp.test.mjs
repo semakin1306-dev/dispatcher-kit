@@ -185,7 +185,7 @@ describe("ACP-рантайм", () => {
 
   test("разовый запуск — headless с заданием в stdin", () => {
     const c = A.onceCommand({ prompt: "проверь", bin: BIN })
-    assert.match(c.cmd, /node$|dsh$/)
+    assert.equal(c.cmd, process.execPath, "поддельный агент запускается тем же node")
     assert.ok(c.args.includes("--profile") && c.args.includes("headless"))
     assert.equal(c.args[c.args.length - 1], "-", "задание читается из stdin")
     assert.equal(c.input, "проверь")

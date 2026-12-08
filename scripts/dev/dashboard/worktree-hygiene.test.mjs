@@ -109,8 +109,10 @@ const REG = [
 ];
 const names = (ws) => {
     // git отдаёт раскрытый путь (macOS /private/var, Windows длинное имя вместо 8.3), поэтому оба конца — realpath.
-    const root = fs.realpathSync(TMP);
-    return ws.map((w) => path.relative(root, fs.realpathSync(w.p)).split(path.sep).join("/").toLowerCase()).sort();
+    // native обязателен на Windows: обычный realpathSync не разворачивает короткие имена 8.3 (RUNNER~1 → runneradmin).
+    const real = (p) => (fs.realpathSync.native || fs.realpathSync)(p);
+    const root = real(TMP);
+    return ws.map((w) => path.relative(root, real(w.p)).split(path.sep).join("/").toLowerCase()).sort();
 };
 
 test("план на настоящем репозитории: лишние — только свои слоты; чужие показаны отдельно, основная и служебные — нигде", async () => {

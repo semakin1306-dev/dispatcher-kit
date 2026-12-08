@@ -17,7 +17,9 @@ const g = (...a) => execFileSync("git", a, { cwd: repo, encoding: "utf8", env: E
 const put = (f, t) => fs.writeFileSync(path.join(repo, f), t);
 g("init", "-q", "-b", "staging");
 // Слияние внутри followStaging идёт своим вызовом git без ENV теста: без имени почты на CI оно падает.
+// autocrlf на Windows-раннере превратил бы LF в CRLF и сломал сравнение содержимого.
 g("config", "user.name", "t"); g("config", "user.email", "t@t");
+g("config", "core.autocrlf", "false"); g("config", "core.eol", "lf");
 put("a.txt", "a\n"); put("b.txt", "b\n");
 g("add", "."); g("commit", "-qm", "base");
 g("switch", "-q", "-c", "dev/epic-x");

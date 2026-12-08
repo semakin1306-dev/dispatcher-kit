@@ -36,7 +36,7 @@ const DATA_RE = new RegExp([
 const SPEC_RE = new RegExp([
     "expect\\s*\\(", "toBe", "toEqual", "toContain", "toHave", "received", "expected",
     "AssertionError", "strict mode violation", "locator", "selector", "getByRole", "getByText",
-    "\\[i\\d", "test\\s*\\(|it\\s*\\(", "Cannot find module", "is not a function",
+    "test\\s*\\(|it\\s*\\(", "Cannot find module", "is not a function",
     "Test timeout", "hook", "beforeAll", "afterAll", "serial",
 ].join("|"), "i");
 

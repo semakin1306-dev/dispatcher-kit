@@ -75,6 +75,12 @@ test("пустой вывод — человеку, ручные пункты б
     assert.match(r.why, /ручные пункты/);
 });
 
+test("метка пункта [iN] не делает любой красный «спекой»", () => {
+    assert.equal(triageAcceptFailure("[i1] 500 Internal Server Error").kind, "product");
+    assert.equal(triageAcceptFailure("[i1] getByRole('heading') not found").kind, "spec");
+    assert.equal(triageAcceptFailure("[i1] просто упало без причины").kind, "unknown");
+});
+
 test("порядок классов: окружение важнее assertion, данные важнее assertion", () => {
     assert.equal(triageAcceptFailure("expected 0 to be 1, но net::ERR_CONNECTION_CLOSED").kind, "env");
     assert.equal(triageAcceptFailure("expected 0 to be 1, но таблица пуста: нет данных").kind, "data");

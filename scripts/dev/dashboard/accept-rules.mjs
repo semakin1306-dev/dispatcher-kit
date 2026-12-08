@@ -310,6 +310,17 @@ export function autoAcceptKeys(waves, { standAt = 0 } = {}) {
     return (waves || [])
         .filter((w) => w && w.onStand && !w.verdict && (w.items || []).length && (w.specs || []).length)
         .filter((w) => !(w.autoRun && Number(w.autoRun.at || 0) >= Number(standAt || 0)))
+        .filter((w) => {
+            // Тот же merge-sha уже прогоняли: авто-повтор не ставим, чтобы не крутить петлю на одном коде.
+            // Исключение — первый красный по окружению: один повтор без правки кода (BL-0021), дальше только руками.
+            if (!w.mergeSha || !w.autoRun || w.autoRun.sha !== w.mergeSha)
+                return true;
+            const tr = w.triage || {};
+            const envOnly = Number(tr.total || 0) > 0 && Number((tr.by || {}).env || 0) > 0 &&
+                !Number((tr.by || {}).data || 0) && !Number((tr.by || {}).spec || 0) &&
+                !Number((tr.by || {}).product || 0) && !Number((tr.by || {}).unknown || 0);
+            return envOnly && Number(w.redStreak || 0) <= 1;
+        })
         .map((w) => w.key);
 }
 
@@ -409,7 +420,7 @@ export function foreignStagingRed(red = {}, { epic = "", epicOfJob = () => "" } 
  * Результаты прогона → на пункты записи. results — [{ id, st, title }] этой волны; job — id прогона; only — id пунктов,
  * которые гонялись (остальным прежний итог оставить). Пункт без метки в чек-листе — в e.autoStray.
  */
-export function applyResults(e, results, { job, at = Date.now(), only = null } = {}) {
+export function applyResults(e, results, { job, at = Date.now(), sha = "", only = null } = {}) {
     const items = e.items || [];
     if (only)
         for (const it of items) {
@@ -441,7 +452,7 @@ export function applyResults(e, results, { job, at = Date.now(), only = null } =
         else
             sum.bad++;
     }
-    e.autoRun = { job, at };
+    e.autoRun = { job, at, ...(sha ? { sha } : {}) };
     return sum;
 }
 

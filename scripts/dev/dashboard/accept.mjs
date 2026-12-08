@@ -30,6 +30,7 @@ import { isProduct } from "./fingerprint.mjs";
 import { TASKS, globRe, stepOfTask } from "./tasks.mjs";
 import { stgRedMap } from "./regress.mjs";
 import { normWave, wavesOfMerge } from "./train-rules.mjs";
+import { triageAcceptFailure, triageSummary } from "./accept-triage-rules.mjs";
 import {
     AUTO_CLOSE_TEXT,
     STAND_ASK as STAND_ASK_TEXT,
@@ -555,7 +556,17 @@ export function applyAcceptRun(job, results, keys, onlyMap = null) {
         if (job.accShard && !job.accItem && !onlyMap)
             for (const it of e.items || []) if (it.how === "auto") { delete it.auto; }
         const waveResults = byWave.get(n) || [];
-        const s = applyResults(e, waveResults, { job: job.id, only: job.accItem ? [job.accItem] : onlyMap ? onlyMap[n] || [] : null });
+        const s = applyResults(e, waveResults, { job: job.id, sha: (job.accShas || {})[n] || "", only: job.accItem ? [job.accItem] : onlyMap ? onlyMap[n] || [] : null });
+        // Класс красного: окружение / данные / спека / продукт. Нужен карточке и авто-повтору: env повторяем один раз,
+        // остальное отдаём владельцу класса, а не агенту продукта (ретро 2.0.0: почти все красные были не продуктом).
+        const fails = waveResults.filter((r) => r.st === "bad" || r.st === "fail");
+        if (fails.length) {
+            const rows = fails.map((r) => ({ id: r.id, ...triageAcceptFailure(r.title || "", { wave: "WV-" + n }) }));
+            const tri = triageSummary(rows);
+            e.triage = { at: Date.now(), job: job.id, ...tri, rows: rows.map((x) => ({ id: x.id, kind: x.kind, action: x.action, why: x.why })) };
+        }
+        else
+            delete e.triage;
         for (const x of Object.keys(s))
             sum[x] += s[x];
         // Пропуск — не зелёный: прогон неполный, пока пропущенные не прогнаны (BL-0089).
@@ -805,6 +816,7 @@ export async function acceptRunSharded(keys, { record = false, onlyRed = false }
                         accWaves: [t.key],
                         accWaveNames: [wave],
                         accKeys: { [normWave(wave).replace(/^WV-/, "") || waveNum(t)]: accKey(t) },
+                        accShas: { [normWave(wave).replace(/^WV-/, "") || waveNum(t)]: String((t.merge || {}).sha || "").slice(0, 10) },
                         accBatch: batch,
                         accShard: true,
                         // «Только красные»: в settleShards отметки сбрасываются лишь у перезапущенных пунктов.
@@ -928,6 +940,7 @@ export async function acceptRunJob(keys, headed, item, only, { shard = true, bat
     const recDir = record ? path.join(ACCEPT_REC, String(ws[0].wave || ws[0].branch || ws[0].key).replace(/[^\w.-]+/g, "_")) : "";
     const env = { ...acceptEnv(ws, { items: ids.length ? itemsGrep(ids) : "" }), ...(recDir ? { DISPATCHER_ACCEPT_OUTPUT: recDir } : {}) };
     const accKeys = Object.fromEntries(ws.map((t) => [waveNum(t), accKey(t)]));
+    const accShas = Object.fromEntries(ws.map((t) => [waveNum(t), String((t.merge || {}).sha || "").slice(0, 10)]));
     for (const t of ws)
         accEnsure(t);
     saveAcc();
@@ -948,6 +961,7 @@ export async function acceptRunJob(keys, headed, item, only, { shard = true, bat
             ...(batch ? { accBatch: batch } : {}),
             ...(recDir ? { accRecord: recDir } : {}),
             accKeys,
+            accShas,
             ...(item ? { accItem: item } : {}),
             ...(only ? { accOnly: only } : {}),
         },
@@ -1190,6 +1204,7 @@ export function acceptPublic(epic = "") {
             lastRun: e.lastRun || null,
             redStreak: e.redStreak || 0,
             autoRun: e.autoRun || null,
+            triage: e.triage || null,
             autoStray: e.autoStray || [],
             ui: e.ui || null,
         };

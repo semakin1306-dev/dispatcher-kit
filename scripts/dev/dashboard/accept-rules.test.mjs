@@ -429,4 +429,17 @@ describe("автоприёмка после выката (autoAcceptKeys)", () =
         assert.deepEqual(R.autoAcceptKeys([w], { standAt: 101 }), ["tr-x"]);
         assert.deepEqual(R.autoAcceptKeys([w], { standAt: 99 }), []);
     });
+    test("тот же merge-sha после красного — авто-повтор не ставим, кроме первого красного окружения", () => {
+        const same = (o = {}) => wave({ mergeSha: "abc123", autoRun: { at: 100, sha: "abc123" }, redStreak: 1, ...o });
+        assert.deepEqual(R.autoAcceptKeys([same()], { standAt: 101 }), [], "спеку/продукт/данные на том же коде не повторяем");
+        assert.deepEqual(R.autoAcceptKeys([same({ triage: { total: 1, by: { env: 1 } } })], { standAt: 101 }), ["tr-x"], "первый красный окружения — один повтор");
+        assert.deepEqual(R.autoAcceptKeys([same({ redStreak: 2, triage: { total: 1, by: { env: 1 } } })], { standAt: 101 }), [], "второй красный — стоп");
+        assert.deepEqual(R.autoAcceptKeys([same({ triage: { total: 2, by: { env: 1, spec: 1 } } })], { standAt: 101 }), [], "смешанный класс — не окружение");
+        assert.deepEqual(R.autoAcceptKeys([same({ mergeSha: "def456" })], { standAt: 101 }), ["tr-x"], "новый код — новый прогон");
+    });
+    test("applyResults запоминает merge-sha прогона: по нему авто-повтор отличает тот же код", () => {
+        const e = { key: "tr-x", items: [{ id: "i1", how: "auto" }] };
+        R.applyResults(e, [{ id: "i1", st: "bad", title: "[i1] x" }], { job: "j3", at: 3, sha: "abc123" });
+        assert.deepEqual(e.autoRun, { job: "j3", at: 3, sha: "abc123" });
+    });
 });

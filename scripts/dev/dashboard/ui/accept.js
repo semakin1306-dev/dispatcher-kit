@@ -182,11 +182,12 @@ function recLink(w, x) {
 function barHTML(ws) {
     const o = viewOpts(), T = acceptTotals(ws, { scope: o.scope, epic: o.epic }), n = { all: T.waves - T.empty, me: T.need, red: T.red, accepted: T.accepted };
     const epics = new Set(ws.map((w) => w.epic || "")).size, other = ws.filter((w) => o.epic && w.epic !== o.epic).length;
+    const tri = Object.entries(T.triage || {}).filter(([, n]) => n > 0).map(([k, n]) => (TRIAGE_LABEL[k] || k) + " " + n).join(" · ");
     const scope =
         epics > 1 || other
             ? `<span class="seg acc-gr"><button class="${ACCF.scope === "epic" ? "on" : ""}" data-act="accscope" data-s="epic" title="Только волны эпика этой вкладки">этот эпик</button><button class="${ACCF.scope === "all" ? "on" : ""}" data-act="accscope" data-s="all" title="Волны всех эпиков — сгруппированы по эпику">все эпики${other && ACCF.scope === "epic" ? " +" + other : ""}</button></span>`
             : "";
-    return `<div class="acc-bar"><div class="acc-fs">${FILTERS.map(([m, l]) => `<button class="sm ${ACCF.mode === m ? "on" : ""}" data-act="accf" data-m="${m}">${esc(l)}${n[m] != null ? ` <i>${n[m]}</i>` : ""}</button>`).join("")}</div>
+    return `<div class="acc-bar"><div class="acc-fs">${FILTERS.map(([m, l]) => `<button class="sm ${ACCF.mode === m ? "on" : ""}" data-act="accf" data-m="${m}">${esc(l)}${n[m] != null ? ` <i>${n[m]}</i>` : ""}</button>`).join("")}</div>${tri ? `<span class="mute acc-tri" title="Класс красного по всем волнам: что чинить — окружение, данные стенда, спеку или продукт">🔎 ${esc(tri)}</span>` : ""}
     <div class="acc-sr"><input type="search" data-accq placeholder="Поиск: номер волны или текст пункта" value="${esc(ACCF.q)}" spellcheck="false">${scope}<span class="seg acc-gr"><button class="${ACCF.group === "train" ? "on" : ""}" data-act="accgroup" data-g="train" title="Группы по поездам внутри эпика">поезда</button><button class="${ACCF.group === "epic" ? "on" : ""}" data-act="accgroup" data-g="epic" title="Группы по эпикам">эпики</button></span>${[...ACC_OPEN].some((k) => !k.startsWith("__")) ? `<button class="sm ghost" data-act="accall" title="Свернуть все волны">свернуть</button>` : ""}</div></div>`;
 }
 

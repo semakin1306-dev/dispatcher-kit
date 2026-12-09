@@ -156,7 +156,7 @@ function composer() {
 function side(d) {
     const ns = [...notes()].sort((a, b) => (a.path || "").localeCompare(b.path || "") || (a.line || 0) - (b.line || 0));
     const to = d.kind === "diff" ? "" : `<label class="an-mute">Кому: <select data-anf="to"><option value="${esc(d.agent || d.tree)}" ${d.to === (d.agent || d.tree) ? "selected" : ""}>${d.agent ? "агент бэклога" : "агент " + esc(d.tag || d.tree)}</option>${d.orch && d.orch !== d.tree ? `<option value="${esc(d.orch)}" ${d.to === d.orch ? "selected" : ""}>оркестратор</option>` : ""}</select></label>`;
-    const list = ns.map((n) => `<div class="an-note k-${n.kind}" data-an="goto" data-id="${n.id}"><div class="an-nh"><b>${esc(KW[n.kind])}</b><span class="an-mono">${esc(n.path ? n.path.split("/").pop() + ":" + n.line + (n.lineEnd > n.line ? "–" + n.lineEnd : "") : (n.item ? n.item + " · " : "") + "стр. " + n.line + (n.lineEnd > n.line ? "–" + n.lineEnd : ""))}</span><span class="an-sp"></span><button class="an-x" data-an="edit" data-id="${n.id}" title="Править">✎</button><button class="an-x" data-an="del" data-id="${n.id}" title="Убрать">✕</button></div><div class="an-q">${esc((n.code || n.quote || "").slice(0, 160))}</div>${n.kind === "replace" ? `<div class="an-t">→ ${esc(n.replace)}</div>` : ""}${n.text ? `<div class="an-t">${esc(n.text)}</div>` : ""}</div>`).join("");
+    const list = ns.map((n) => `<div class="an-note k-${n.kind}${n.status === "resolved" ? " done" : ""}" data-an="goto" data-id="${n.id}"><div class="an-nh"><b>${esc(KW[n.kind])}</b>${n.author ? `<span class="an-chip">${esc(n.author.name || n.author.kind || "ревью")}${n.author.model ? " · " + esc(n.author.model.split("/").pop()) : ""}</span>` : ""}${n.status === "resolved" ? '<span class="an-chip ok">решено</span>' : ""}<span class="an-mono">${esc(n.path ? n.path.split("/").pop() + ":" + n.line + (n.lineEnd > n.line ? "–" + n.lineEnd : "") : (n.item ? n.item + " · " : "") + "стр. " + n.line + (n.lineEnd > n.line ? "–" + n.lineEnd : ""))}</span><span class="an-sp"></span>${n.author ? `<button class="an-x" data-an="resolve" data-id="${n.id}" title="${n.status === "resolved" ? "Вернуть в работу" : "Пометить решённым"}">${n.status === "resolved" ? "↺" : "✓"}</button>` : ""}<button class="an-x" data-an="edit" data-id="${n.id}" title="Править">✎</button><button class="an-x" data-an="del" data-id="${n.id}" title="Убрать">✕</button></div><div class="an-q">${esc((n.code || n.quote || "").slice(0, 160))}</div>${n.kind === "replace" ? `<div class="an-t">→ ${esc(n.replace)}</div>` : ""}${n.text ? `<div class="an-t">${esc(n.text)}</div>` : ""}</div>`).join("");
     const pv = R.preview ? `<div class="an-pv"><div class="an-stt">Сообщение ${esc(R.preview.toLabel)}<span class="an-sp"></span><button class="an-x" data-an="pvclose">✕</button></div><pre>${esc(R.preview.text)}</pre></div>` : "";
     return `<div class="an-side"><div class="an-stt">Замечания · ${ns.length}${ns.length ? '<span class="an-sp"></span><button class="an-x" data-an="clear" title="Убрать все">очистить</button>' : ""}</div><div class="an-notes">${list || '<div class="an-mute">Пока нет. Выберите блок или строку слева.</div>'}</div>
     <textarea data-anf="general" rows="2" placeholder="Общий комментарий (необязательно)">${esc(R.general)}</textarea>${to}${pv}
@@ -334,6 +334,13 @@ async function onClick(e) {
             R.sel = null;
             R.comp = null;
             await loadFile();
+        }
+        else if (a === "resolve") {
+            e.stopPropagation();
+            const n = notes().find((x) => x.id === t.dataset.id);
+            const r = await post("resolve", { id: t.dataset.id, status: n && n.status === "resolved" ? "open" : "resolved" });
+            R.d.notes = r.notes;
+            render();
         }
         else if (a === "del") {
             e.stopPropagation();

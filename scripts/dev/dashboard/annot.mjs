@@ -126,6 +126,37 @@ const markSeen = (d, why) => {
 
 const reviewKey = (d) => d.tree + "|" + (d.branch || "");
 
+/**
+ * Перенести находки ревьюера A/B в разметку диффа: они появляются на строках, их можно править, 
+ * отвечать и помечать решёнными; отправка — тем же путём, что замечания владельца.
+ * key — слот/поезд; findings — из review-findings.mjs (job.review.findings).
+ */
+export function importReviewFindings(key, findings = []) {
+    const t = treeOf(key);
+    if (!t)
+        return { added: 0, key: "" };
+    const dk = "diff|" + key + "|" + (t.branch || ""), list = A.notes[dk] || (A.notes[dk] = []);
+    let added = 0;
+    for (const f of findings || []) {
+        if (!f || !f.file || !f.line)
+            continue;
+        const id = "rv-" + String(f.jobId || "review") + "-" + f.file + ":" + f.line + ":" + String((f.author || {}).name || "");
+        if (list.some((x) => x.id === id))
+            continue;
+        list.push({
+            id, kind: "note", text: String(f.body || "").slice(0, 3000), path: f.file,
+            line: Number(f.line) || 1, lineEnd: Number(f.lineEnd) || Number(f.line) || 1,
+            side: f.side === "old" ? "old" : "new", code: String(f.code || "").slice(0, 1500),
+            at: Date.now(), author: f.author || { kind: "reviewer", name: "" },
+            severity: f.severity || "note", status: f.status || "open", jobId: String(f.jobId || ""),
+        });
+        added++;
+    }
+    if (added)
+        saveA();
+    return { added, key: dk };
+}
+
 export async function annotGet(key, doc) {
     const d = docOf(key, doc);
     if (!d)
@@ -216,6 +247,15 @@ export async function annotPost(b) {
         if (!n)
             return { code: 400, body: { error: "пустое замечание" } };
         list[i] = { ...list[i], ...n };
+        saveA();
+        return reply();
+    }
+    if (op === "resolve") {
+        const n = list.find((x) => x.id === b.id);
+        if (!n)
+            return { code: 404, body: { error: "нет такого замечания" } };
+        n.status = String(b.status || "resolved") === "open" ? "open" : "resolved";
+        n.resolvedAt = n.status === "resolved" ? Date.now() : null;
         saveA();
         return reply();
     }

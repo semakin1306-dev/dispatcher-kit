@@ -101,6 +101,7 @@
 | Что красное в прогоне и кому чинить | `red-work` | `red-work.mjs` |
 | Кто кого породил: эпик → слот → агент → задание | `lineage-status` | `lineage-status.mjs` |
 | У какой волны не закрыты роли (исполнитель, проверяющий, тесты) | `workflow-status` | `workflow-status.mjs` |
+| Готов ли стенд к приёмке по реальным фактам | `stand-status` | `passport-stand.mjs [--write]` |
 
 ## Что setup делает с вашей системой
 

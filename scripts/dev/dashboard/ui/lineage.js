@@ -1,6 +1,7 @@
 // lineage.js — раздел рейла «Дерево»: эпик → слот → агент → задание, включая повторы и деления.
 // Подключается одной строкой из main.js; данные — GET /api/lineage (только чтение).
 import { $, call, esc, setHTML, toast } from "./core.js";
+import { S } from "./state.js";
 import { RAIL, RAIL_PANELS, RAILM } from "./side.js";
 
 const MODE = "lineage";
@@ -58,8 +59,10 @@ function renderPanel(panel) {
         const cls = n.status ? ST_CLS[n.status] || "" : "";
         const st = n.state || n.status || "";
         const tail = [n.tag, n.state ? n.state : ""].filter(Boolean).slice(1);
+        // Клик ведёт в фокус только у открытого эпика: слот закрытого в TREES уже нет.
         const key = n.kind === "slot" ? String(n.id).slice(5) : "";
-        const open = key ? ` data-act="slotgo" data-tree="${esc(key)}"` : "";
+        const live = key && ((S.trees || []).some((t) => t.key === key));
+        const open = live ? ` data-act="slotgo" data-tree="${esc(key)}"` : "";
         return `<div class="srow"${open} style="padding-left:${8 + depth * 14}px" title="${esc(KIND[n.kind] || n.kind)}${n.branch ? " · " + esc(n.branch) : ""}">`
             + `<span class="dotc" style="--c:${n.kind === "epic" ? "var(--accent)" : n.kind === "agent" ? "var(--good)" : "var(--text-3)"}"></span>`
             + `<div><div class="t">${n.kind !== "epic" ? "└ " : ""}${esc(n.label || n.id)}</div>`

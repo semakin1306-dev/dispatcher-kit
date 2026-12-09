@@ -7,10 +7,10 @@
 - **Живая диспетчерская** — этот репозиторий (`dispatcher-kit`), ветка `main`, коммит `948029b`, запуск:
   `~/.local/bin/dispatcher-open` → `systemctl --user` служба `dispatcher-dashboard.service` → `~/wt/dispatcher-kit`,
   страница `http://127.0.0.1:4777`.
-- **`recca-dispatcher`** — отдельный репозиторий (линия Windows). Наши ранние волны W0–W7 (граница провайдера,
+- **`dispatcher`** — отдельный репозиторий (линия Windows). Наши ранние волны W0–W7 (граница провайдера,
   настройки, remote-ACP, скиллы) делались там; в kit они **портированы не целиком**, а по смыслу: рантайм `acp`,
-  окно настроек, исправления протокола. Для живой ветки `recca-dispatcher` не нужен.
-- **origin kit** — GitHub `semakin1306-dev/dispatcher-kit`; `main` запушен.
+  окно настроек, исправления протокола. Для живой ветки `dispatcher` не нужен.
+- **origin kit** — GitHub `owner/dispatcher-kit`; `main` запушен.
 
 ## Что сделано в kit
 
@@ -66,8 +66,8 @@
 
 ## 02.12, позже: почему не стартовал ревьюер
 
-Все три ревью на ACP-рантайме (j1181 и j1211 — `tr-backend2-cpa-scaleo-parity`/WV-1210, j1253 —
-`tr-backend4-cpa-scaleo-parity`) упали за ~3 с с пустым логом: `✗ ревьюер завершился с кодом 1`. Причина —
+Все три ревью на ACP-рантайме (j1181 и j1211 — `tr-backend2-demo-epic-parity`/WV-1210, j1253 —
+`tr-backend4-demo-epic-parity`) упали за ~3 с с пустым логом: `✗ ревьюер завершился с кодом 1`. Причина —
 разовый запуск идёт `dsh --profile headless -`, а профиль `headless` собран из `dsh-base` + `dsh-headless`:
 
 - в `dsh-base` плагин `credentials` выключен — маршрут не видит ключ из `~/.dsh/.credentials.yaml`;
@@ -118,8 +118,8 @@ allowlist-флага) — «ревьюер только на чтение» де
 2. **Разрешения.** Профиль DSH выполняет инструменты сам, `session/request_permission` не приходит. Владельцу так и
    надо (полные разрешения), но вместе с карточками не работают и жёсткие запреты kit (push, ssh, защищённые папки) —
    эта граница теперь на стороне DSH. Если понадобится — настраивать approval policy профиля.
-3. **Удалённые агенты на homeserver.** В `recca-dispatcher` для этого сделана песочница
-   `/usr/local/lib/recca-dash/dsh-sandbox.sh`, профиль `acp` с Polza, `/etc/recca-dash/dsh.env`,
+3. **Удалённые агенты на homeserver.** В `dispatcher` для этого сделана песочница
+   `/usr/local/lib/dash/dsh-sandbox.sh`, профиль `acp` с Polza, `/etc/dash/dsh.env`,
    `~/.agents/skills` и Node 24 в `~/.local/node24`. В kit удалённый агент — рецепт
    (`docs/recipes/remote-agent.md`), не ядро: при переносе туда повторить setup.
 4. **Старые ACP-сессии** (до `948029b`) имеют короткую историю — в них записаны только вопрос и конец хода.

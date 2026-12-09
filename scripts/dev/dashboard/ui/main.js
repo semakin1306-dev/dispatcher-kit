@@ -21,6 +21,7 @@ import { closeEpic, openRetro } from "./retro.js";
 import { applyGgOpen } from "./graph.js";
 import { openAnnot } from "./review.js";
 import { installBacklog } from "./backlog.js";
+import { installLineage } from "./lineage.js";
 import { openSettings } from "./agent-settings.js";
 import { CG, CHKSTATE, openWagonPlan, closeChanges, closeStation, copyForAgent, loadDiff, NOTES, notesOf, openChanges, openLog, openPipeline, openStation, pollLog, reloadChanges, renderChanges, renderStandFx, renderStation, saveNotes, standJob, STN, toggleStage } from "./dialogs.js";
 
@@ -1435,6 +1436,7 @@ $("fetchBtn").onclick = async () => {
 
 $("app").classList.toggle("nosb", !SIDEBAR);
 installBacklog();
+installLineage();
 startData();
 setInterval(() => drawer && (!logFinal || Date.now() - logAt > 10000) && pollLog(), 1000);
 bindOrderDnd({ press, call, refresh });

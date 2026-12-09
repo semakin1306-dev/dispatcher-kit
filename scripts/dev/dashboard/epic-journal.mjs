@@ -41,6 +41,7 @@ export const GLOBAL_EVENTS = new Map([
     ["slot.sync.auto.toggle", "выключатель автоподтягивания (20.11)"],
     ["auto.owner.mode", "режим «без владельца»"],
     ["accept.synced", "чек-листы приёмки (по волнам)"],
+    ["accept.blocked.stand", "автоприёмка не поставлена: паспорт стенда не готов — установка/стенд, не эпик"],
     ["release.notes", "заметки релиза"],
     ["backlog.add", "бэклог (вне эпика)"],
     ["backlog.set", "бэклог (вне эпика)"],

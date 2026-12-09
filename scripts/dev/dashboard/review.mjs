@@ -30,6 +30,8 @@ const procs = lateObject("runner.mjs", "procs");
 import { reviewPrompt } from "./prompt.mjs";
 import { changedRoutes, runVisual, shotsDir, shotsSummary, shortVisualError, takeShots, visualPrompt } from "./visual.mjs";
 import { fallbackModel, runWithFallback } from "./balancer.mjs";
+import { reviewBudget, reviewRisky, reviewVerdict, secondOpinion, visualNeeded } from "./review-plan-rules.mjs";
+import { parseReviewFindings } from "./review-findings.mjs";
 
 /** Обрыв по связи (код 255, ssh) — не вердикт: такой прогон ревьюера повторяем один раз, а не красим слот. */
 export const retryableSsh = (code, err) => code === 255 || /kex_exchange_identification|Connection reset by peer|ssh: connect|Broken pipe|banner exchange/i.test(String(err || ""));
@@ -116,7 +118,7 @@ function authorReply(t) {
 }
 
 /** Сколько знаков патча кладём в задание ревьюеру: остальное он добирает точечно (git show/sed по конкретному месту). */
-export const REVIEW_DIFF_MAX = 12000;
+export const REVIEW_DIFF_MAX = 8000;
 
 /**
  * Дифф ветки против staging для ревьюера: стат целиком (по нему видно состав правки) + патч в пределах REVIEW_DIFF_MAX.
@@ -148,8 +150,8 @@ export function reviewContext(t) {
     const pf = planFileOf(t);
     if (pf) {
         plan = planBody(pf);
-        if (plan.length > 9000)
-            plan = plan.slice(0, 9000) + "\n… (план обрезан)";
+        if (plan.length > 4000)
+            plan = plan.slice(0, 4000) + "\n… (план обрезан)";
     }
     let prev = "";
     const last = [...jobList()]
@@ -171,9 +173,9 @@ export function reviewContext(t) {
             " (" +
             last.id +
             "):\n" +
-            short(last.review.text || "", 3500) +
+            short(last.review.text || "", 3000) +
             (reply
-                ? "\n— Ответ автора (его доклад):\n" + short(reply, 4000)
+                ? "\n— Ответ автора (его доклад):\n" + short(reply, 3000)
                 : said.length
                   ? "\n— Ответ автора без блока доклада — его ход сюда не передаётся, суди по коду."
                   : "\n— Ответа автора дашборд не видит (агент перезапускался) — суди по коду.");
@@ -241,6 +243,24 @@ export async function startReviewNow(key, force) {
     const step = { cwd: t.path, show: "разовый агент (" + who + ", только чтение)", js: async (write, job) => {
             const list = reviewers.length ? reviewers : [{ name: "A", model: "", rt: runtimeFor("review") }];
             const answers = [], stderrNotes = [];
+            const budget = reviewBudget(diff && diff.patch ? diff.patch.length : 0);
+            const risky = reviewRisky((diff && diff.patch) || "");
+            const routes = changedRoutes(String((diff && diff.patch) || ""));
+            let firstVerdict = "";
+            job.reviewPlan = { size: (diff && diff.patch ? diff.patch.length : 0), tier: budget.tier, risky, routes: routes.length };
+            logEvent("review.plan", { tree: key, size: job.reviewPlan.size, tier: budget.tier, risky, routes: routes.length });
+            // Промежуточный статус: на 5-й минуте карточка говорит, что ревью идёт, а не молчит до таймаута.
+            const tick = setInterval(() => {
+                if (job.status !== "running" || Date.now() - t0 > budget.timeoutMs + 60e3) {
+                    clearInterval(tick);
+                    return;
+                }
+                const min = Math.floor((Date.now() - t0) / 60e3);
+                if (min >= 5 && !job.review)
+                    job.summary = "ревью идёт " + min + " мин · " + (budget.tier === "small" ? "малый" : "большой") + " дифф" + (list.length > 1 ? " · голосов " + list.length : "");
+            }, 60e3);
+            tick.unref && tick.unref();
+            const t0 = Date.now();
             const epicAgent = (() => {
                 try {
                     const a = epicAgentOf(key);
@@ -250,6 +270,15 @@ export async function startReviewNow(key, force) {
                     return {};
                 }
             })();
+            // Малый дифф — быстрая модель, если роль reviewFast задана; иначе остаётся основная.
+            if (budget.fast && list.length) {
+                const fm = (epicAgent.models && epicAgent.models.reviewFast) || (PROJECT.agent.models && PROJECT.agent.models.reviewFast) || "";
+                if (fm && fm !== list[0].model) {
+                    write("малый дифф: быстрая модель " + fm + " вместо " + list[0].model + "\n");
+                    logEvent("review.fast", { tree: key, from: list[0].model, to: fm });
+                    list[0] = { ...list[0], model: fm };
+                }
+            }
             // Пробный вызов каждой модели кворума: упавшую заменяем резервом роли и говорим об этом в вердикте (BL-0211).
             for (const rv of list) {
                 const pr = await probeReviewer({ model: rv.model, rt: rv.rt, cwd: t.path });
@@ -282,8 +311,8 @@ export async function startReviewNow(key, force) {
                             rt: rv.rt,
                             readOnly: true,
                             allowBash: REVIEW_BASH,
-                            maxTurns: 60,
-                            timeoutMs: REVIEW_LIMIT_MS,
+                            maxTurns: budget.maxTurns,
+                            timeoutMs: budget.timeoutMs,
                             onProc: (c) => procs.set(job.id, c),
                         }).finally(() => procs.delete(job.id));
                         const r = await once();
@@ -300,6 +329,12 @@ export async function startReviewNow(key, force) {
                 if (picked.usedFallback) write("резерв ревьюера " + rv.name + ": " + picked.model + "\n");
                 answers.push({ ...rv, r });
                 write("── ревьюер " + rv.name + (rv.model ? " · " + rv.model : "") + " ──\n" + String(r.text || "") + "\n");
+                if (rv.name === "A")
+                    firstVerdict = reviewVerdict(r.text);
+                if (rv.name === "A" && !secondOpinion({ firstVerdict, risky })) {
+                    write("второй голос не нужен: A=ЗА, риск не найден, дифф " + (diff && diff.patch ? diff.patch.length : 0) + " знаков\n");
+                    break;
+                }
                 if (r.err && (!r.ok || !String(r.text || "").trim()))
                     stderrNotes.push("ревьюер " + rv.name + ": " + r.err);
                 if (!r.ok && answers.length === list.length && !answers.some((x) => String(x.r.text || "").trim()))
@@ -317,8 +352,7 @@ export async function startReviewNow(key, force) {
                     return (PROJECT.agent.models && PROJECT.agent.models.visual) || "";
                 }
             })();
-            if (vModel) {
-                const routes = changedRoutes(String((diff && diff.patch) || ""));
+            if (vModel && visualNeeded({ routes, firstVerdict })) {
                 const shots = await takeShots(t.path, routes, shotsDir(job.id)).catch(() => []);
                 let vr = null;
                 if (shots.length) {
@@ -335,6 +369,7 @@ export async function startReviewNow(key, force) {
                 const vText = vr && String(vr.text || "").trim() ? vr.text : "вердикта нет: " + (vr && vr.err ? shortVisualError(vr.err) : "снимать нечего — " + shotsSummary(shots));
                 write("── ревьюер V · " + vModel + " ──\n" + vText + "\n");
             }
+            clearInterval(tick);
             if (stderrNotes.length)
                 write("── вывод рантайма (stderr) ──\n" + stderrNotes.join("\n") + "\n");
         } };
@@ -488,7 +523,16 @@ export function parseReview(job) {
         .join("\n\n")].filter(Boolean).join("\n\n")
         .slice(0, 6000);
     const abstain = missing.length ? " · воздержались: " + missing.map((v) => v.name).join(", ") : "";
-    job.review = { verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict })) };
+    job.review = {
+        verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict })),
+        findings: parseReviewFindings(text, { jobId: job.id, verdict }),
+        // R1: замер по каждому ревью — модель, размер, время, воздержавшиеся. По нему считается ETA и доля без вердикта.
+        durationMs: job.startedAt ? Math.max(0, Date.now() - job.startedAt) : 0,
+        abstain: missing.map((v) => v.name),
+        size: job.reviewPlan ? job.reviewPlan.size : 0,
+        tier: job.reviewPlan ? job.reviewPlan.tier : "",
+        risky: !!(job.reviewPlan && job.reviewPlan.risky),
+    };
     job.status = verdict === "ЗА" ? "ok" : "fail";
     logEvent("review.verdict", { tree: job.tree, id: job.id, verdict, votes: job.review.votes });
     const votesLine = q.length > 1 ? " (кворум: " + q.map((v) => v.name + "=" + (v.verdict || "—")).join(", ") + abstain + ")" : "";

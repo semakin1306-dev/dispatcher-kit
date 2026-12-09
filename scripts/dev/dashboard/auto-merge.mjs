@@ -23,6 +23,8 @@ export const autoMergeOn = () => settings.autoMerge === true;
 export const autoSyncOn = () => settings.autoSyncConflict === true;
 const LIVE = ["queued", "waiting", "running"];
 const mergeLive = () => jobList().some((j) => j.task === "merge" && LIVE.includes(j.status));
+// Приёмка и сид стенда — ворота автовлива: не вливаем под работающий стенд (BL-0239).
+const standBusy = () => jobList().some((j) => ["accept-run", "accept-shard", "reminder"].includes(j.task) && LIVE.includes(j.status));
 
 const busyOf = (key) => {
     const a = agents.get(key);
@@ -55,6 +57,10 @@ export async function autoMerge(key, why = "автопоезд") {
     });
     if (d.act !== "merge")
         return { ok: false, why: d.why };
+    if (standBusy()) {
+        logEvent("merge.auto.stand-busy", { tree: key, why });
+        return { ok: false, why: "идёт приёмка/сид стенда — автовлив подождёт" };
+    }
     inflight = true;
     try {
         const p = await preflight("merge", key);

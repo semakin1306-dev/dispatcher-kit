@@ -120,7 +120,8 @@ test("два эпика с одинаковыми метками слотов «
     assert.equal(waveInScope(ws[0], "epic", "epic-beta"), false);
     assert.equal(waveInScope(ws[0], "all", "epic-beta"), true);
     // итог шапки — по видимому эпику
-    assert.deepEqual(acceptTotals(ws, { scope: "epic", epic: "epic-alpha" }), { waves: 2, accepted: 0, rejected: 0, need: 2, red: 0, empty: 0 });
+    const zero = { env: 0, data: 0, spec: 0, product: 0, unknown: 0 };
+    assert.deepEqual(acceptTotals(ws, { scope: "epic", epic: "epic-alpha" }), { waves: 2, accepted: 0, rejected: 0, need: 2, red: 0, empty: 0, triage: zero });
     // поезда двух эпиков с одинаковой меткой Т1 — тоже разные группы
     const tr = { t1a: { key: "t1a", tag: "Т1", title: "", color: "#1" }, t1b: { key: "t1b", tag: "Т1", title: "", color: "#2" } };
     const tws = [{ ...W("2001", [A("ok")]), key: "t1a#WV-2001", epic: "e1", epicTitle: "Эпик 1" }, { ...W("2002", [A("ok")]), key: "t1b#WV-2002", epic: "e2", epicTitle: "Эпик 2" }];
@@ -132,7 +133,7 @@ test("два эпика с одинаковыми метками слотов «
 test("порядок поездов и итог шапки", () => {
     assert.deepEqual(["П1", "Т10", "Т2", "", "Т1"].sort(tagCmp), ["Т1", "Т2", "Т10", "П1", ""]);
     const t = acceptTotals([W("1", [A("ok"), M()]), W("2", [A("fail")], { verdict: "rejected" }), W("3", [], {}), W("4", [M()], { verdict: "accepted" })]);
-    assert.deepEqual(t, { waves: 4, accepted: 1, rejected: 1, need: 1, red: 1, empty: 1 });
+    assert.deepEqual(t, { waves: 4, accepted: 1, rejected: 1, need: 1, red: 1, empty: 1, triage: { env: 0, data: 0, spec: 0, product: 0, unknown: 0 } });
 });
 
 test("UI-аудит: «ПРОТИВ» красит волну красным и запрещает быстрое «принять», «ВОПРОСЫ» — только предупреждение", () => {

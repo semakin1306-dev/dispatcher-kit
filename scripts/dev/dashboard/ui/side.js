@@ -237,12 +237,26 @@ function shipPanel() {
 }
 
 // Модули установки: включается конфигом, со страницы не переключается.
+const SKILL_WORD = { same: "установлен", outdated: "устарел", missing: "не установлен", foreign: "чужой" };
+
+function skillsBlock() {
+    const list = Array.isArray(S.skills) ? S.skills : [];
+    if (!list.length)
+        return "";
+    const rows = list.map((x) => {
+        const st = Object.entries(x.status || {}).map(([k, v]) => `${k}: ${SKILL_WORD[v] || v}`).join(" · ");
+        const bad = Object.values(x.status || {}).some((v) => v !== "same");
+        return `<div class="tk ${bad ? "" : "ok"}"><div class="tkh"><b>${esc(x.name)}</b> <span class="mono mute">${esc(x.version || "")}</span><span class="sp"></span><span class="chip ${bad ? "queued" : "ok"}">${bad ? "разложить" : "на месте"}</span></div><div class="tkt">${esc(x.description || "")}</div><div class="sub" style="font-size:11.5px">${esc(st)}</div></div>`;
+    }).join("");
+    return `<div class="sp-h" style="margin-top:14px">Навыки <span class="chip">${list.length}</span></div><div class="sub" style="margin-bottom:8px">Версия — от текста навыка. Разложить: <code>node setup.mjs apply --runtime claude</code> или <code>--runtime codex</code>.</div><div class="tklist">${rows}</div>`;
+}
+
 function modulesPanel() {
     const list = Array.isArray(S.modules) ? S.modules : [];
     if (!list.length)
         return '<div class="calm">Сервер не прислал список модулей.</div>';
     const rows = list.map((m) => `<div class="tk ${m.on ? "ok" : ""}"><div class="tkh"><b>${esc(m.title || m.id)}</b> <span class="mono mute">${esc(m.id)}</span><span class="sp"></span><span class="chip ${m.on ? "ok" : ""}">${m.on ? "включён" : "выключен"}</span></div><div class="tkt">${esc(m.about || "")}</div>${!m.on && m.why ? `<div class="sub" style="font-size:11.5px">Почему выключен: ${esc(m.why)}</div>` : ""}</div>`).join("");
-    return `<div class="sub" style="margin-bottom:8px">Включить или выключить модуль — ключ <code>modules</code> в dispatcher.project.json и <code>node setup.mjs doctor</code>. Со страницы модули не переключаются.</div><div class="tklist">${rows}</div>`;
+    return `<div class="sub" style="margin-bottom:8px">Включить или выключить модуль — ключ <code>modules</code> в dispatcher.project.json и <code>node setup.mjs doctor</code>. Со страницы модули не переключаются.</div><div class="tklist">${rows}</div>` + skillsBlock();
 }
 
 function healthPanel() {

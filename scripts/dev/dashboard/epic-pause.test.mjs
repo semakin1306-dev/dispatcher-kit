@@ -24,10 +24,10 @@ fs.writeFileSync(
                 slots: [{ slot: "tr-backend-cabinet-honesty", tag: "Т1", title: "Деньги", branch: "dev/tr-backend-cabinet-honesty", area: "backend" }],
             },
             {
-                id: "cpa-scaleo-parity",
+                id: "demo-epic-parity",
                 title: "CPA паритет",
                 status: "open",
-                orch: { branch: "dev/epic-cpa-scaleo-parity", path: path.join(dir, "wt", "epic-cpa-scaleo-parity") },
+                orch: { branch: "dev/epic-demo-epic-parity", path: path.join(dir, "wt", "epic-demo-epic-parity") },
                 slots: [],
             },
             {
@@ -66,7 +66,7 @@ test("пауза пишется в реестр и сразу видна по с
     // слот и оркестратор этого эпика — на паузе; чужой эпик и общие линии (staging) — нет
     assert.match(pauseRefusalFor("tr-backend-cabinet-honesty", "прогон"), /эпик «Кабинет без вранья» на паузе.*прогон не запускается/);
     assert.match(pauseRefusalFor("orchestrator@cabinet-honesty", "агент"), /агент не запускается/);
-    assert.equal(pauseRefusalFor("orchestrator@cpa-scaleo-parity", "прогон"), "");
+    assert.equal(pauseRefusalFor("orchestrator@demo-epic-parity", "прогон"), "");
     assert.equal(pauseRefusalFor("orchestrator-staging", "прогон"), "");
     assert.throws(() => guardEpic("tr-backend-cabinet-honesty", "агент"), /на паузе/);
 });

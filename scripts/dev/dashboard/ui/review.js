@@ -10,7 +10,7 @@ const inl = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*
 const KINDS = [["note", "💬", "Замечание", "c"], ["question", "❓", "Вопрос", "q"], ["delete", "🗑", "Удалить", "d"], ["replace", "✎", "Заменить на…", "r"]];
 const KW = Object.fromEntries(KINDS.map(([k, , w]) => [k, w]));
 const DOCS = [["plan", "План волны"], ["epic", "Эпик"], ["master", "Сводка эпика"], ["checklist", "Чек-лист"]];
-const R = { doc: null, tree: null, d: null, sel: null, comp: null, file: null, diff: null, preview: null, showChanges: false, busy: false, general: "" };
+const R = { doc: null, tree: null, d: null, sel: null, comp: null, file: null, diff: null, preview: null, showChanges: false, busy: false, general: "", filter: "open", picked: new Set(), reply: null };
 
 function root() {
     let el = document.getElementById("annot");
@@ -40,13 +40,41 @@ export async function openAnnot(doc, tree) {
     R.preview = null;
     R.showChanges = false;
     R.general = "";
+    R.filter = "open";
+    R.picked = new Set();
+    R.reply = null;
     const el = root();
     el.classList.add("on");
     el.innerHTML = `<div class="an-box"><div class="an-h"><b>Разметка</b><span class="an-mute">загружаю…</span><span class="an-sp"></span><button class="an-btn ghost" data-an="close">закрыть ✕</button></div></div>`;
     await load();
+    startLive();
+}
+
+let liveTimer = null;
+function startLive() {
+    clearInterval(liveTimer);
+    liveTimer = setInterval(async () => {
+        if (!R.tree || !R.d || document.hidden || R.comp || R.reply)
+            return;
+        if (document.activeElement && /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName))
+            return;
+        try {
+            const d = await api("/api/annot?tree=" + encodeURIComponent(R.tree) + "&doc=" + encodeURIComponent(R.doc));
+            if (!d || d.error || !R.d || R.d.kind !== d.kind)
+                return;
+            const before = JSON.stringify(R.d.notes || []);
+            R.d.notes = d.notes || [];
+            R.d.review = d.review || R.d.review;
+            R.d.files = d.files || R.d.files;
+            if (JSON.stringify(R.d.notes) !== before)
+                render();
+        }
+        catch { /* пульт занят — следующий тик */ }
+    }, 10000);
 }
 
 export function closeAnnot() {
+    clearInterval(liveTimer);
     const el = document.getElementById("annot");
     if (el)
         el.classList.remove("on");
@@ -154,13 +182,25 @@ function composer() {
 }
 
 function side(d) {
-    const ns = [...notes()].sort((a, b) => (a.path || "").localeCompare(b.path || "") || (a.line || 0) - (b.line || 0));
+    const all = [...notes()].sort((a, b) => (a.path || "").localeCompare(b.path || "") || (a.line || 0) - (b.line || 0));
+    const visible = all.filter((n) => R.filter === "all" || (R.filter === "open" ? n.status !== "resolved" : R.filter === "resolved" ? n.status === "resolved" : R.filter === "reviewer" ? n.author : true));
+    R.visible = visible;
+    const roots = visible.filter((n) => !n.parentId), kids = (id) => all.filter((n) => n.parentId === id);
     const to = d.kind === "diff" ? "" : `<label class="an-mute">Кому: <select data-anf="to"><option value="${esc(d.agent || d.tree)}" ${d.to === (d.agent || d.tree) ? "selected" : ""}>${d.agent ? "агент бэклога" : "агент " + esc(d.tag || d.tree)}</option>${d.orch && d.orch !== d.tree ? `<option value="${esc(d.orch)}" ${d.to === d.orch ? "selected" : ""}>оркестратор</option>` : ""}</select></label>`;
-    const list = ns.map((n) => `<div class="an-note k-${n.kind}" data-an="goto" data-id="${n.id}"><div class="an-nh"><b>${esc(KW[n.kind])}</b><span class="an-mono">${esc(n.path ? n.path.split("/").pop() + ":" + n.line + (n.lineEnd > n.line ? "–" + n.lineEnd : "") : (n.item ? n.item + " · " : "") + "стр. " + n.line + (n.lineEnd > n.line ? "–" + n.lineEnd : ""))}</span><span class="an-sp"></span><button class="an-x" data-an="edit" data-id="${n.id}" title="Править">✎</button><button class="an-x" data-an="del" data-id="${n.id}" title="Убрать">✕</button></div><div class="an-q">${esc((n.code || n.quote || "").slice(0, 160))}</div>${n.kind === "replace" ? `<div class="an-t">→ ${esc(n.replace)}</div>` : ""}${n.text ? `<div class="an-t">${esc(n.text)}</div>` : ""}</div>`).join("");
+    const noteHTML = (n, reply = false) => {
+        const auth = n.author ? `<span class="an-chip">${esc(n.author.name || n.author.kind || "ревью")}${n.author.model ? " · " + esc(n.author.model.split("/").pop()) : ""}</span>` : "";
+        const picked = R.picked.has(n.id);
+        const children = kids(n.id).map((x) => noteHTML(x, true)).join("");
+        return `<div class="an-note k-${n.kind}${n.status === "resolved" ? " done" : ""}${reply ? " an-reply" : ""}" data-an="goto" data-id="${n.id}"><div class="an-nh"><input type="checkbox" data-an="pick" data-id="${n.id}" ${picked ? "checked" : ""} title="Выбрать для отправки"> <b>${esc(KW[n.kind])}</b>${auth}${n.status === "resolved" ? '<span class="an-chip ok">решено</span>' : ""}<span class="an-mono">${esc(n.path ? n.path.split("/").pop() + ":" + n.line + (n.lineEnd > n.line ? "–" + n.lineEnd : "") : (n.item ? n.item + " · " : "") + "стр. " + n.line + (n.lineEnd > n.line ? "–" + n.lineEnd : ""))}</span><span class="an-sp"></span>${!reply ? `<button class="an-x" data-an="reply" data-id="${n.id}" title="Ответить">↩</button>` : ""}${n.author ? `<button class="an-x" data-an="resolve" data-id="${n.id}" title="${n.status === "resolved" ? "Вернуть в работу" : "Пометить решённым"}">${n.status === "resolved" ? "↺" : "✓"}</button>` : ""}<button class="an-x" data-an="edit" data-id="${n.id}" title="Править">✎</button><button class="an-x" data-an="del" data-id="${n.id}" title="Убрать">✕</button></div><div class="an-q">${esc((n.code || n.quote || "").slice(0, 160))}</div>${n.kind === "replace" ? `<div class="an-t">→ ${esc(n.replace)}</div>` : ""}${n.text ? `<div class="an-t">${esc(n.text)}</div>` : ""}${R.reply && R.reply.id === n.id ? `<div class="an-comp"><textarea data-anf="reply" rows="2" placeholder="Ответ на замечание">${esc(R.reply.text || "")}</textarea><div class="an-row"><button class="an-btn primary" data-an="replysave" data-id="${n.id}">Ответить</button><button class="an-btn ghost" data-an="replycancel">Отмена</button></div></div>` : ""}${children}</div>`;
+    };
+    const list = roots.map((n) => noteHTML(n)).join("");
+    const filters = [["open", "Открытые"], ["all", "Все"], ["resolved", "Решённые"], ["reviewer", "Ревьюер"]]
+        .map(([k, w]) => `<button class="an-btn ${R.filter === k ? "on" : ""}" data-an="filter" data-f="${k}">${w}</button>`).join("");
     const pv = R.preview ? `<div class="an-pv"><div class="an-stt">Сообщение ${esc(R.preview.toLabel)}<span class="an-sp"></span><button class="an-x" data-an="pvclose">✕</button></div><pre>${esc(R.preview.text)}</pre></div>` : "";
-    return `<div class="an-side"><div class="an-stt">Замечания · ${ns.length}${ns.length ? '<span class="an-sp"></span><button class="an-x" data-an="clear" title="Убрать все">очистить</button>' : ""}</div><div class="an-notes">${list || '<div class="an-mute">Пока нет. Выберите блок или строку слева.</div>'}</div>
+    const sendLabel = R.picked.size ? "→ Отправить выбранные (" + R.picked.size + ")" : "→ Отправить все (" + visible.length + ")";
+    return `<div class="an-side"><div class="an-stt">Замечания · ${visible.length}${R.picked.size ? " · выбрано " + R.picked.size : ""}<span class="an-sp"></span>${all.length ? '<button class="an-x" data-an="clear" title="Убрать все">очистить</button>' : ""}</div><div class="an-fs">${filters}</div><div class="an-notes">${list || '<div class="an-mute">Пока нет. Выберите блок или строку слева.</div>'}</div>
     <textarea data-anf="general" rows="2" placeholder="Общий комментарий (необязательно)">${esc(R.general)}</textarea>${to}${pv}
-    <div class="an-row"><button class="an-btn" data-an="preview" ${ns.length || R.general ? "" : "disabled"}>Показать сообщение</button><button class="an-btn primary ${R.busy ? "busy" : ""}" data-an="send" ${ns.length || R.general ? "" : "disabled"}>→ Отправить ${d.kind === "diff" ? "агенту слота" : "агенту"}</button></div>
+    <div class="an-row"><button class="an-btn" data-an="preview" ${visible.length || R.general ? "" : "disabled"}>Показать сообщение</button><button class="an-btn primary ${R.busy ? "busy" : ""}" data-an="send" ${visible.length || R.general ? "" : "disabled"}>${sendLabel}</button></div>
     <div class="an-row">${d.kind === "diff" ? `<button class="an-btn ok" data-an="reviewok" title="Ревью владельца: замечаний нет">✓ Ревью: ОК</button>` : d.kind === "backlog" ? `<button class="an-btn ghost" data-an="seen" title="Запомнить эту версию: следующая покажет, что дописал агент бэклога">Просмотрено</button>` : d.kind !== "checklist" ? `<button class="an-btn ok" data-an="approve" title="Агенту — «план одобрен»${d.kind === "plan" ? ", станция «План» — отметка вручную" : ""}; решение — в Obsidian и граф">✓ Одобрить</button><button class="an-btn ghost" data-an="seen" title="Запомнить эту версию: следующая покажет изменения против неё">Просмотрено</button>` : ""}</div></div>`;
 }
 
@@ -335,6 +375,38 @@ async function onClick(e) {
             R.comp = null;
             await loadFile();
         }
+        else if (a === "filter") {
+            R.filter = t.dataset.f;
+            render();
+        }
+        else if (a === "pick") {
+            e.stopPropagation();
+            if (t.checked) R.picked.add(t.dataset.id); else R.picked.delete(t.dataset.id);
+            render();
+        }
+        else if (a === "reply") {
+            e.stopPropagation();
+            R.reply = { id: t.dataset.id, text: "" };
+            render();
+        }
+        else if (a === "replycancel") {
+            R.reply = null;
+            render();
+        }
+        else if (a === "replysave") {
+            e.stopPropagation();
+            const r = await post("reply", { id: t.dataset.id, text: (R.reply && R.reply.text) || "" });
+            R.d.notes = r.notes;
+            R.reply = null;
+            render();
+        }
+        else if (a === "resolve") {
+            e.stopPropagation();
+            const n = notes().find((x) => x.id === t.dataset.id);
+            const r = await post("resolve", { id: t.dataset.id, status: n && n.status === "resolved" ? "open" : "resolved" });
+            R.d.notes = r.notes;
+            render();
+        }
         else if (a === "del") {
             e.stopPropagation();
             const r = await post("del", { id: t.dataset.id });
@@ -384,7 +456,8 @@ async function onClick(e) {
             render();
         }
         else if (a === "preview") {
-            const r = await post("preview", { general: R.general, to: toSel() });
+            const ids = R.picked.size ? [...R.picked] : (R.visible || notes()).map((n) => n.id);
+            const r = await post("preview", { general: R.general, to: toSel(), ids });
             R.preview = { text: r.text, toLabel: toLabel(r.to) };
             render();
         }
@@ -394,9 +467,11 @@ async function onClick(e) {
             R.busy = true;
             render();
             try {
-                const r = await post("send", { general: R.general, to: toSel() });
+                const ids = R.picked.size ? [...R.picked] : (R.visible || notes()).map((n) => n.id);
+                const r = await post("send", { general: R.general, to: toSel(), ids });
                 R.preview = { text: r.text, toLabel: toLabel(r.to) + (r.logged ? " (в журнал, агенту не ушло)" : " — отправлено") };
                 R.general = "";
+                R.picked = new Set();
                 say(r.message, true);
                 await load();
                 refresh(true).catch(() => { });
@@ -444,6 +519,8 @@ const toLabel = (k) => (R.d && k === R.d.orch && k !== R.d.tree ? "оркест�
 function onInput(e) {
     if (e.target.dataset.anf === "general")
         R.general = e.target.value;
+    if (R.reply && e.target.dataset.anf === "reply")
+        R.reply.text = e.target.value;
     if (R.comp && e.target.closest(".an-comp"))
         R.comp[e.target.dataset.anf] = e.target.value;
 }

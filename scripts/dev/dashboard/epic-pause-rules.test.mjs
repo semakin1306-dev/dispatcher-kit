@@ -53,13 +53,13 @@ test("на паузе останавливают живых агентов эп�
         { key: "orchestrator@cabinet-honesty", epic: "cabinet-honesty", running: true },
         { key: "tr-backend-cabinet-honesty", epic: "cabinet-honesty", running: true },
         { key: "tr-backend-cabinet-honesty", epic: "cabinet-honesty", running: false }, // уже мёртв — не трогаем
-        { key: "orchestrator@cpa-scaleo-parity", epic: "cpa-scaleo-parity", running: true }, // чужой эпик — не трогаем
+        { key: "orchestrator@demo-epic-parity", epic: "demo-epic-parity", running: true }, // чужой эпик — не трогаем
     ];
     const jobs = [
         { id: "j1", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", status: "running" },
         { id: "j2", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", status: "queued" },
         { id: "j3", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", status: "ok" }, // закончен — не трогаем
-        { id: "j4", epic: "cpa-scaleo-parity", tree: "tr-backend-cpa-scaleo-parity", status: "running" },
+        { id: "j4", epic: "demo-epic-parity", tree: "tr-backend-demo-epic-parity", status: "running" },
         { id: "j5", epic: "cabinet-honesty", tree: "orchestrator-staging", status: "waiting" },
     ];
     const r = pauseAudit({ paused: ["cabinet-honesty"], agents, jobs });

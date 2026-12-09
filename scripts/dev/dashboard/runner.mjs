@@ -64,6 +64,7 @@ import {
 } from "./regress.mjs";
 import { afterBuild, queueResult } from "./relay.mjs";
 import { autoSendReview, parseReview, reviewFastDeath, reviewFastRetryDue, reviewToChat, startReview } from "./review.mjs";
+import { importReviewFindings } from "./annot.mjs";
 import { kick, markMergedNow, rebuildFresh, rebuildMerged, rebuildOne, snapNow } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
 import { PROJECT_HOOKS, TASKS, findBash as findBashW, launchOf, stepOfTask, timeLimitMin } from "./tasks.mjs";
@@ -1033,6 +1034,7 @@ export async function runJob(job) {
                 setTimeout(() => startReview(job.tree, true).catch((e) => console.error("повтор ревью:", e.message)), 2000);
             }
             reviewToChat(job);
+            try { importReviewFindings(job.tree, (job.review && job.review.findings) || []); } catch (e) { console.error("ревью → разметка:", e.message); }
             if (job.review && job.review.verdict) {
                 const rr = recordRelay("reviewer", job.tree, String(job.review.text || "").length, "review");
                 rr.verdict = job.review.verdict;

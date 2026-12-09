@@ -403,12 +403,12 @@ function inboxCards(part = "all") {
     }).join("");
 }
 
-const REM_ST = { wait: ["ждёт выката стенда", "queued"], ready: ["стенд выкачен — можно выполнять", "ok"], run: ["выполняется", "running"], fail: ["упало — смотрите лог", "fail"], done: ["выполнено", ""] };
+const REM_ST = { wait: ["ждёт выката стенда", "queued"], ready: ["стенд выкачен — можно выполнять", "ok"], run: ["выполняется", "running"], fail: ["упало — смотрите лог", "fail"], stale: ["устарело: стенд перевыкачен — заведите новую", "queued"], done: ["выполнено", ""] };
 
 // Карточка «После выката»: только этап стенда (шаги прода — в панели выката, side.js). Закрывается кнопкой с кодом 0,
 // «Сделано», сообщением ran (scripts/dev/run-on-stand.mjs) или пробой check — без опроса.
 function remCard(r) {
-    const [st, cls] = REM_ST[r.st] || [r.st, ""], busy = PENDING.has("remrun|" + r.id), open = r.st !== "done" && r.st !== "run";
+    const [st, cls] = REM_ST[r.st] || [r.st, ""], busy = PENDING.has("remrun|" + r.id), open = r.st !== "done" && r.st !== "run" && r.st !== "stale";
     const from = (r.fromTags && r.fromTags.length ? r.fromTags : [r.fromTag]).join(", ");
     const chk = r.check ? `<div class="sub" style="font-size:11.5px">проба «уже сделано?»: <span class="mono">${esc(r.check)}</span>${r.checkAt ? ` <span class="mute">· ${r.checkCode === 0 ? "сделано" : "не сделано, код " + esc(String(r.checkCode))} ${agoText(r.checkAt)}</span>` : ""}</div>` : "";
     const runBtn = !open ? "" : !r.cmd && r.rawMode === "stand" ? `<button class="sm ${r.st === "ready" ? "primary" : ""} ${busy ? "busy" : ""}" data-act="remrun" data-id="${r.id}" title="${esc(r.rawWhy)}">${busy ? SPIN : "▶"} Выполнить на стенде</button>`

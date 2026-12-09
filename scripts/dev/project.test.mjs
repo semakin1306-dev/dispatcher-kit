@@ -330,6 +330,18 @@ test("задача: naLog/naList — регэкспы «неприменимо»
   assert.equal(normalizeProject(demo(), { baseDir: os.tmpdir(), cpus: 8 }).tasks[id].naLog, "")
 })
 
+test("release.stand.seedChain/resetChain: список строк, нормализация", () => {
+  const ok = demo(); ok.release = { stand: { run: "./stand.sh", seedChain: ["seed-a", "seed-b"], resetChain: ["clean"] } }
+  assert.deepEqual(paths(validateProject(ok).errors), [])
+  const n = normalizeProject(ok).release.stand
+  assert.deepEqual(n.seedChain, ["seed-a", "seed-b"])
+  assert.deepEqual(n.resetChain, ["clean"])
+  const bad = demo(); bad.release = { stand: { run: "./stand.sh", seedChain: "seed-a" } }
+  assert.ok(paths(validateProject(bad).errors).includes("release.stand.seedChain"))
+  const none = demo(); none.release = { stand: { run: "./stand.sh" } }
+  assert.deepEqual(normalizeProject(none).release.stand.seedChain, [])
+})
+
 test("release.stand.stages: проверка формы, id и регулярок; нормализация", () => {
   const ok = demo(); ok.release = { stand: { run: "./stand.sh", stages: [["build", "Сборка", "^\\[1/2\\]"], ["done", "Стенд", "^=== complete"]] } }
   assert.deepEqual(paths(validateProject(ok).errors), [])

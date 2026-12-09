@@ -13,7 +13,8 @@
 // ключа. Главные инварианты: сообщения агенту идут по одной очереди sendQ в порядке отправки, даже пока процесс запускается;
 // busy ставит отправка и снимает только итог хода (turn.end) или выход процесса; отметка mid в agents.json снимается
 // итогом хода и остановкой человеком — после перезапуска сервера по ней агент продолжает прерванный ход.
-import fs from "node:fs"
+import fs from "node:fs";
+import { agentState } from "./agent-state.mjs"
 import os from "node:os"
 import path from "node:path"
 import { ownerSaid } from "./orchlog.mjs"
@@ -1070,6 +1071,7 @@ export const agentPublic = (key) => {
     committing,
     coding: live && a.busy && !committing && turnEdits(a) > 0,
     caps,
+    state: agentState({ running: live, busy: live && a.busy, asks: inboxCards().filter((x) => x.kind === "ownerq" && x.tree === key).length, dead: !!a && a.dead }),
   } // committing — агент выполняет «коммит силами агента»
 }
 

@@ -14,7 +14,7 @@
 //      токена из index.html, не может ничего изменить, даже если достучится до 127.0.0.1;
 //   6. сухой режим (DASH_DRY) пропускает лишь безвредные мутации из короткого списка.
 // Своих файлов данных модуль не ведёт: настройки пишет в SETTINGS_FILE, остальное — функциями модулей-владельцев.
-import { MAIN, PROJECT, REMOTE, UP_STAGING, WT, loadEpics, saveEpics } from "../slots.mjs";
+import { MAIN, PROJECT, REMOTE, UP_STAGING, WT, loadEpics, orchOf, saveEpics } from "../slots.mjs";
 import { NO_GATE, runGate } from "./loops.mjs";
 import { execFile, spawn, sshGateStats } from "./spawner.mjs";
 import fs from "node:fs";
@@ -45,6 +45,7 @@ import {
     sendWhenFree,
     setAgentModel,
     slotOf,
+    slotAgentKey,
     startAgent,
     stopAgent,
 } from "./agents.mjs";
@@ -125,6 +126,10 @@ import { tgPublic, tgSettingsChanged } from "./tg.mjs";
 import { pipelineAction, wordGrants } from "./owner-word.mjs";
 import { caps } from "../runtimes/index.mjs";
 import { enabled, moduleHandler, moduleOfPath, modulesPublic, routeGate } from "./modules.mjs";
+import { buildLineage } from "./lineage.mjs";
+import { skillCatalog, skillCatalogCached } from "../skills-catalog.mjs";
+import { workflowRows, workflowSummary } from "./workflow-rules.mjs";
+import { slotStartCapacity } from "./verify-capacity-rules.mjs";
 import { closeWindow } from "./monitor-win.mjs";
 import { standStagesDef } from "./deploy-stages.mjs";
 import { killPosixTree } from "./proc-tree.mjs";
@@ -182,6 +187,7 @@ export function projectPublic() {
         project: { name: PROJECT.name, upStaging: UP_STAGING, remote: REMOTE },
         runtime: { id: PROJECT.agent.runtime, caps: caps(), models: [...new Set(Object.values(PROJECT.agent.models).filter(Boolean))].map((id) => ({ id, label: id })) },
         modules: modulesPublic(),
+        skills: skillCatalogCached({ runtimes: ["claude", "codex"] }),
         stations: { tests: PROJECT.stations.tests, guards: PROJECT.stations.guards },
     };
 }
@@ -358,6 +364,20 @@ export function pauseBlocked(pathname, b, req, url) {
         return id ? pauseRefusalFor("orchestrator@" + id, b.op === "merge" ? "влив поездом" : "поезд") : "";
     }
     return "";
+}
+
+/** Загрузка проверки для решения о старте нового слота: очередь приёмки, ручные пункты, выкат/приёмка, живые агенты. */
+function verificationCapacityNow() {
+    if (!enabled("accept"))
+        return null;
+    const waves = (acceptPublic().waves || []).filter((w) => !w.verdict && (w.items || []).length);
+    const waitingAcceptance = waves.length;
+    const waitingManual = waves.reduce((n, w) => n + (w.items || []).filter((x) => x.how !== "auto" && x.state === "todo").length, 0);
+    const jobs = jobList();
+    const accepting = jobs.some((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status));
+    const deploying = jobs.some((j) => j.task === "deploy-staging" && ["queued", "waiting", "running"].includes(j.status));
+    const activeSlots = [...agents.values()].filter((a) => !a.dead && !a.stopping && slotAgentKey(a.key) && (a.rt || a.ready)).length;
+    return slotStartCapacity({ activeSlots, slotLimit: PROJECT.limits.slots, accepting, deploying, waitingAcceptance, waitingManual });
 }
 
 export async function api(req, res, url) {
@@ -733,6 +753,23 @@ document.addEventListener("click", async (e) => {
     }
     if (req.method === "GET" && url.pathname === "/api/events")
         return sseOpen(req, res, VK);
+    if (req.method === "GET" && url.pathname === "/api/workflow") {
+        const want = url.searchParams.get("epic") || VIEW || "";
+        const epics = loadEpics().epics.filter((e) => !want || e.id === want).map((e) => {
+            const presets = Object.fromEntries((e.slots || []).map((s) => [s.slot, s.presets || []]));
+            const rows = workflowRows({ epic: e, slots: e.slots || [], presets, hasOrch: !!orchOf(e) });
+            return { id: e.id, title: e.title || e.id, status: e.status || "", summary: workflowSummary(rows), rows };
+        });
+        return send(res, 200, { epics });
+    }
+    if (req.method === "GET" && url.pathname === "/api/skills") {
+        return send(res, 200, { skills: skillCatalog(["claude", "codex"]) });
+    }
+    if (req.method === "GET" && url.pathname === "/api/lineage") {
+        const epics = loadEpics().epics.map((e) => ({ id: e.id, title: e.title || e.id, slots: (e.slots || []).map((s) => ({ slot: s.slot })) }));
+        const ag = Object.fromEntries([...agents.keys()].map((k) => [k, agentPublic(k)]));
+        return send(res, 200, buildLineage({ epics, trees: TREES, jobs: jobList(), agents: ag }));
+    }
     if (req.method === "GET" && url.pathname === "/api/state") {
         // Снимка ещё нет (первые секунды после запуска): сборку запускаем, но не ждём — страница покажет «запуск».
         if (!snapNow()) {
@@ -1313,6 +1350,13 @@ document.addEventListener("click", async (e) => {
         }
         let a = agents.get(key);
         if (op === "send") {
+            // Новый слот не стартует поверх перегруженной проверки: работа встаёт в очередь и поднимется сама,
+            // когда очередь приёмки/ручных пунктов спадёт. Сообщения уже живому агенту не трогаем.
+            if (!a || a.dead) {
+                const cap = verificationCapacityNow();
+                if (cap && !cap.ok)
+                    return send(res, 202, { waiting: true, why: cap.why, message: cap.why });
+            }
             const byDispatcher = b.from === "dispatcher";
             const text0 = String(b.text || "").trim();
             if (!text0)

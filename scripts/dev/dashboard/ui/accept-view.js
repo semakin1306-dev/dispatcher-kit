@@ -137,7 +137,7 @@ export function acceptView(waves, { mode = "all", q = "", group = "train", scope
 }
 /** Итог по колонке для шапки: волн, принято, не принято, ждут, красных (по видимому эпику). */
 export function acceptTotals(waves, { scope = "all", epic = "" } = {}) {
-    const t = { waves: 0, accepted: 0, rejected: 0, need: 0, red: 0, empty: 0 };
+    const t = { waves: 0, accepted: 0, rejected: 0, need: 0, red: 0, empty: 0, triage: { env: 0, data: 0, spec: 0, product: 0, unknown: 0 } };
     for (const w of (waves || []).filter((x) => waveInScope(x, scope, epic))) {
         const c = waveCounts(w);
         t.waves++;
@@ -146,6 +146,8 @@ export function acceptTotals(waves, { scope = "all", epic = "" } = {}) {
         if (waveNeedsMe(w, c)) t.need++;
         if (waveRed(w, c)) t.red++;
         if (!c.items && !w.verdict) t.empty++;
+        for (const k of Object.keys(t.triage))
+            t.triage[k] += Number((w.triage && w.triage.by && w.triage.by[k]) || 0);
     }
     return t;
 }

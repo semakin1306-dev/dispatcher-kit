@@ -429,4 +429,29 @@ describe("автоприёмка после выката (autoAcceptKeys)", () =
         assert.deepEqual(R.autoAcceptKeys([w], { standAt: 101 }), ["tr-x"]);
         assert.deepEqual(R.autoAcceptKeys([w], { standAt: 99 }), []);
     });
+    test("тот же merge-sha после красного — авто-повтор не ставим, кроме первого красного окружения", () => {
+        const same = (o = {}) => wave({ mergeSha: "abc123", autoRun: { at: 100, sha: "abc123" }, redStreak: 1, ...o });
+        assert.deepEqual(R.autoAcceptKeys([same()], { standAt: 101 }), [], "спеку/продукт/данные на том же коде не повторяем");
+        assert.deepEqual(R.autoAcceptKeys([same({ triage: { total: 1, by: { env: 1 } } })], { standAt: 101 }), ["tr-x"], "первый красный окружения — один повтор");
+        assert.deepEqual(R.autoAcceptKeys([same({ redStreak: 2, triage: { total: 1, by: { env: 1 } } })], { standAt: 101 }), [], "второй красный — стоп");
+        assert.deepEqual(R.autoAcceptKeys([same({ triage: { total: 2, by: { env: 1, spec: 1 } } })], { standAt: 101 }), [], "смешанный класс — не окружение");
+        assert.deepEqual(R.autoAcceptKeys([same({ mergeSha: "def456" })], { standAt: 101 }), ["tr-x"], "новый код — новый прогон");
+        const freshEnv = same({ autoRun: { at: 102, sha: "abc123" }, triage: { total: 1, by: { env: 1 } } });
+        assert.deepEqual(R.autoAcceptKeys([freshEnv], { standAt: 101 }), ["tr-x"], "первый красный окружения повторяем и после выката");
+        const freshSpec = same({ autoRun: { at: 102, sha: "abc123" }, triage: { total: 1, by: { spec: 1 } } });
+        assert.deepEqual(R.autoAcceptKeys([freshSpec], { standAt: 101 }), [], "спеку на том же коде после выката не крутим");
+    });
+    test("applyResults запоминает merge-sha прогона: по нему авто-повтор отличает тот же код", () => {
+        const e = { key: "tr-x", items: [{ id: "i1", how: "auto" }] };
+        R.applyResults(e, [{ id: "i1", st: "bad", title: "[i1] x" }], { job: "j3", at: 3, sha: "abc123" });
+        assert.deepEqual(e.autoRun, { job: "j3", at: 3, sha: "abc123" });
+    });
+});
+
+test("приёмка и перевыкат: старый sha стенда отбрасывает результаты", () => {
+    const job = { standSha: "aaa", startedAt: 1000 };
+    assert.equal(R.standChangedDuring(job, { sha: "aaa", endedAt: 2000 }), false);
+    assert.equal(R.standChangedDuring(job, { sha: "bbb", endedAt: 2000 }), true, "выкат после старта — результаты старые");
+    assert.equal(R.standChangedDuring(job, { sha: "bbb", endedAt: 500 }), false, "выкат был до старта — не считается");
+    assert.equal(R.standChangedDuring({}, { sha: "bbb", endedAt: 2000 }), false, "sha не записан — не блокируем");
 });

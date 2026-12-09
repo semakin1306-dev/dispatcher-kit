@@ -34,6 +34,16 @@ const recHref = (rel) => `/api/accept-rec?t=${encodeURIComponent(TOKEN)}&p=${enc
 const videoHref = (rel) => `/api/accept-video?t=${encodeURIComponent(TOKEN)}&p=${encodeURIComponent(rel)}`;
 const live = (j) => j && ["queued", "waiting", "running"].includes(j.status);
 
+// Класс красного приёмки: что это было и кто это чинит. Правила класса — accept-triage-rules.mjs на сервере.
+const TRIAGE_LABEL = { env: "окружение", data: "данные стенда", spec: "спека", product: "продукт", unknown: "не разобрано" };
+const TRIAGE_ACTION = { env: "повторить", data: "чинить стенд", spec: "править спеку", product: "править продукт", human: "человеку" };
+const triageText = (t) => {
+    if (!t || !t.total)
+        return "";
+    const parts = Object.entries(t.by || {}).filter(([, n]) => n > 0).map(([k, n]) => (TRIAGE_LABEL[k] || k) + " " + n);
+    return parts.join(" · ") + (t.action ? " → " + (TRIAGE_ACTION[t.action] || t.action) : "");
+};
+
 // Что раскрыто — помнится в браузере: ключ волны, «ключ|auto» (авто-пункты волны), «__empty» (волны без чек-листа). По умолчанию свёрнуто.
 export const ACC_OPEN = new Set(
     (() => {
@@ -172,11 +182,18 @@ function recLink(w, x) {
 function barHTML(ws) {
     const o = viewOpts(), T = acceptTotals(ws, { scope: o.scope, epic: o.epic }), n = { all: T.waves - T.empty, me: T.need, red: T.red, accepted: T.accepted };
     const epics = new Set(ws.map((w) => w.epic || "")).size, other = ws.filter((w) => o.epic && w.epic !== o.epic).length;
+    const tri = Object.entries(T.triage || {}).filter(([, n]) => n > 0).map(([k, n]) => (TRIAGE_LABEL[k] || k) + " " + n).join(" · ");
+    const rdy = S.accept && S.accept.readiness;
+    const rdyHtml = rdy
+        ? rdy.ready
+            ? `<span class="chip ok" title="Паспорт стенда: блокеров нет${rdy.source ? " · " + esc(rdy.source) : ""}">стенд готов</span>`
+            : `<span class="chip fail" title="Паспорт стенда: ${esc((rdy.blockers || []).join("; "))}">стенд не готов: ${esc((rdy.blockers || []).join("; ").slice(0, 120))}</span>`
+        : "";
     const scope =
         epics > 1 || other
             ? `<span class="seg acc-gr"><button class="${ACCF.scope === "epic" ? "on" : ""}" data-act="accscope" data-s="epic" title="Только волны эпика этой вкладки">этот эпик</button><button class="${ACCF.scope === "all" ? "on" : ""}" data-act="accscope" data-s="all" title="Волны всех эпиков — сгруппированы по эпику">все эпики${other && ACCF.scope === "epic" ? " +" + other : ""}</button></span>`
             : "";
-    return `<div class="acc-bar"><div class="acc-fs">${FILTERS.map(([m, l]) => `<button class="sm ${ACCF.mode === m ? "on" : ""}" data-act="accf" data-m="${m}">${esc(l)}${n[m] != null ? ` <i>${n[m]}</i>` : ""}</button>`).join("")}</div>
+    return `<div class="acc-bar"><div class="acc-fs">${FILTERS.map(([m, l]) => `<button class="sm ${ACCF.mode === m ? "on" : ""}" data-act="accf" data-m="${m}">${esc(l)}${n[m] != null ? ` <i>${n[m]}</i>` : ""}</button>`).join("")}</div>${rdyHtml}${tri ? `<span class="mute acc-tri" title="Класс красного по всем волнам: что чинить — окружение, данные стенда, спеку или продукт">🔎 ${esc(tri)}</span>` : ""}
     <div class="acc-sr"><input type="search" data-accq placeholder="Поиск: номер волны или текст пункта" value="${esc(ACCF.q)}" spellcheck="false">${scope}<span class="seg acc-gr"><button class="${ACCF.group === "train" ? "on" : ""}" data-act="accgroup" data-g="train" title="Группы по поездам внутри эпика">поезда</button><button class="${ACCF.group === "epic" ? "on" : ""}" data-act="accgroup" data-g="epic" title="Группы по эпикам">эпики</button></span>${[...ACC_OPEN].some((k) => !k.startsWith("__")) ? `<button class="sm ghost" data-act="accall" title="Свернуть все волны">свернуть</button>` : ""}</div></div>`;
 }
 
@@ -217,7 +234,7 @@ function waveBody(A, w, c) {
     const autoOpen = ACC_OPEN.has(w.key + "|auto") !== c.autoBad > 0;
     const autoLine = au.length ? `<button class="acc-al ${c.autoBad ? "bad" : c.autoNone ? "" : "ok"}" data-act="accopenk" data-k="${esc(w.key + "|auto")}" title="Пункты, которые проверяет спека приёмки">${autoOpen ? "▾" : "▸"} 🤖 авто ✓ ${c.autoOk} · ✗ ${c.autoBad}${c.autoNone ? " · не проверено " + c.autoNone : ""}</button>${autoOpen ? au.map((x) => itemHTML(w, x)).join("") : ""}` : "";
     const vcOpen = !!w.comment || CM_OPEN.has(w.key + "|__vc");
-    return `<div class="acc-wb">${w.reopened ? `<div class="sub">⚠ ${esc(accReopenText(w.reopened))}</div>` : ""}${w.incomplete ? `<div class="sub">⚠ прогон неполный: ${esc(w.incomplete.why || "пропущенные пункты не проверены")} — вердикт не ставится, пока они не прогнаны</div>` : ""}${w.redStreak >= 2 ? `<div class="sub">⚠ красных прогонов подряд: ${w.redStreak}${w.redStreak >= 3 ? " — перепрогон остановлен, ждём правку слота" : ""}</div>` : ""}<div class="mute" style="font-size:11px">${esc(w.epicTitle || w.epic || "")}${w.tag ? " · " + esc(w.tag) : ""} · влив ${esc(w.mergeSha || "")}${w.merges > 1 ? " · вливов волны: " + w.merges + " (приёмка одна на волну)" : ""}${w.onStand ? " · на стенде" : " · ещё НЕ выкачено на стенд"}${w.archived ? " · слот в архиве" : ""}${w.gotAt ? " · чек-лист " + fmt(w.gotAt) : ""}</div>
+    return `<div class="acc-wb">${w.reopened ? `<div class="sub">⚠ ${esc(accReopenText(w.reopened))}</div>` : ""}${w.incomplete ? `<div class="sub">⚠ прогон неполный: ${esc(w.incomplete.why || "пропущенные пункты не проверены")} — вердикт не ставится, пока они не прогнаны</div>` : ""}${w.triage && w.triage.total ? `<div class="sub">🔎 красный: ${esc(triageText(w.triage))}</div>` : ""}${w.redStreak >= 2 ? `<div class="sub">⚠ красных прогонов подряд: ${w.redStreak}${w.redStreak >= 3 ? " — перепрогон остановлен, ждём правку слота" : ""}</div>` : ""}<div class="mute" style="font-size:11px">${esc(w.epicTitle || w.epic || "")}${w.tag ? " · " + esc(w.tag) : ""} · влив ${esc(w.mergeSha || "")}${w.merges > 1 ? " · вливов волны: " + w.merges + " (приёмка одна на волну)" : ""}${w.onStand ? " · на стенде" : " · ещё НЕ выкачено на стенд"}${w.archived ? " · слот в архиве" : ""}${w.gotAt ? " · чек-лист " + fmt(w.gotAt) : ""}</div>
     ${w.autoClosed ? `<div class="sub">🤖 ${esc(w.autoClosed)}</div>` : ""}${spec}${stray}${wait}
     ${man.length ? `<div class="acc-sec">✋ Ручные · ${c.manualDone}/${c.manual} отмечено</div>` + man.map((x) => itemHTML(w, x)).join("") : ""}${autoLine}
     ${w.ui || (w.specs || []).length ? `<div class="acc-auto"><span class="mute">UI-аудит${w.ui ? ": " + esc(w.ui.verdict) + " · скриншотов " + (w.ui.shots || 0) + " · " + esc(w.ui.model || "") : " — скриншоты смотрит vision-модель"}</span><button class="sm" data-act="accui" data-key="${esc(w.key)}" title="Прогнать UI-аудит скриншотов этой волны: наложения, кривые таблицы, обрезанный текст">👁 ${w.ui ? "проверить снова" : "UI-аудит"}</button>${w.ui && w.ui.text ? `<div class="sub" style="white-space:pre-wrap;font-size:11.5px;margin-top:4px">${esc(w.ui.text.slice(0, 1200))}</div>` : ""}</div>` : ""}

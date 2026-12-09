@@ -86,6 +86,24 @@
 
 Процесс проекта после загрузки, без агентов, занимает около 80 МБ памяти, сам хаб — около 65 МБ (замер на Windows, Node 25).
 
+## Вопрос владельца → навык
+
+Не ищите метод по журналам: на частые вопросы есть один навык и один скрипт.
+
+| Вопрос | Навык | Скрипт |
+|---|---|---|
+| Статус приёмки: сколько принято, что красное, что руками | `acceptance-status` | `accept-status.mjs` |
+| Что висит после выката: выполнено / ждёт / упало / устарело | `stand-status` | `postdeploy-status.mjs` |
+| Какие скрипты выполнить и чем закрыть карточку | `stand-status` | `postdeploy-run.mjs <id>` |
+| Вся цепочка сидов стенда после выката | `stand-status` | `seed-stand.mjs [--reset]` |
+| Где ревью, сколько идёт, чем кончилось | `review-status` | `review-status.mjs` |
+| Что где застряло: поезда, слоты, ревью, приёмка, выкат | `dispatcher-status` | `dispatcher-status.mjs` |
+| Можно ли катить прод | `release-readiness` | `release-readiness.mjs` |
+| Что красное в прогоне и кому чинить | `red-work` | `red-work.mjs` |
+| Кто кого породил: эпик → слот → агент → задание | `lineage-status` | `lineage-status.mjs` |
+| У какой волны не закрыты роли (исполнитель, проверяющий, тесты) | `workflow-status` | `workflow-status.mjs` |
+| Готов ли стенд к приёмке по реальным фактам | `stand-status` | `passport-stand.mjs [--write]` |
+
 ## Что setup делает с вашей системой
 
 `node setup.mjs detect` и `node setup.mjs doctor` только читают. `node setup.mjs apply` пишет:

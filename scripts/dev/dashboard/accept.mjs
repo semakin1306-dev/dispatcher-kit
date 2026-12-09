@@ -1471,8 +1471,11 @@ const remId = () => "r" + Date.now().toString(36) + S.reminders.length;
 export function remAdd(rec) {
     const cmd = String(rec.cmd || "").trim(), ok = REM_CMD.test(cmd), check = String(rec.check || "").trim().slice(0, 300);
     const prod = remWantsProd(rec.text, rec.prod, REM_CFG().prodRe || undefined);
+    const dep = lastStand();
     const base = { text: String(rec.text).trim().slice(0, 500), cmd: ok ? cmd : "", cmdRaw: ok ? "" : cmd.slice(0, 300), from: rec.from || "человек",
-        ...(prod ? { prod: true } : {}), ...(check ? { check } : {}) };
+        ...(prod ? { prod: true } : {}), ...(check ? { check } : {}),
+        // BL-0239: карточка помнит выкат, ради которого заведена; новый выкат делает её устаревшей.
+        ...(dep ? { deploySha: dep.sha || dep.treeSha || "", deployAt: dep.endedAt || 0 } : {}) };
     const m = remMerge(S.reminders, base, STAND_EXEC());
     if (m) {
         logEvent("reminder.merged", { id: m.id, from: base.from, sources: remSources(m).length });
@@ -1552,7 +1555,7 @@ export function remindersPublic() {
         const j = r.jobId && jobList().find((x) => x.id === r.jobId), t = slotTree(r.from), stage = remStage(r);
         const onStand = t ? !!(t.merge && (t.stages || []).find((x) => x.id === "stand" && x.done)) : !!(dep && dep.endedAt > r.at);
         // Ждущая карточка, созданная до последнего удачного выката, описывает прошлое состояние: стенд с тех пор пересобрали.
-        const stale = !!(dep && r.status === "wait" && r.at < (dep.endedAt || 0));
+        const stale = !!(dep && r.status === "wait" && ((r.deploySha && (dep.sha || dep.treeSha) && r.deploySha !== (dep.sha || dep.treeSha)) || r.at < (dep.endedAt || 0)));
         const doneJob = !!(j && j.status === "ok" && dep && (j.endedAt || 0) > (dep.endedAt || 0));
         const st = r.status === "done" || doneJob ? "done"
             : stage === "prod" ? (rel && rel.endedAt > (r.standDoneAt || 0) ? "prodready" : "prodwait")
@@ -1695,6 +1698,10 @@ export async function remindersOp(b) {
     if (!r)
         return { code: 404, body: { error: "нет такого напоминания" } };
     if (op === "run") {
+        const dep = lastStand();
+        const stale = !!(dep && r.status === "wait" && ((r.deploySha && (dep.sha || dep.treeSha) && r.deploySha !== (dep.sha || dep.treeSha)) || r.at < (dep.endedAt || 0)));
+        if (stale && !b.force)
+            return { code: 409, body: { error: "карточка устарела: стенд перевыкачен после неё; force — если всё равно нужно", stale: true, deploySha: dep.sha || dep.treeSha || "" } };
         try {
             const j = await remRun(r);
             return { code: 200, body: { ok: true, id: j.id, message: "Задача поставлена в очередь: " + j.id } };

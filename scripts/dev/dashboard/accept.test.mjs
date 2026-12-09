@@ -233,6 +233,20 @@ test("напоминания: одна команда — одна карточ�
     assert.equal((await A.remindersOp({ op: "ran", cmd: "" })).code, 400);
 });
 
+test("напоминания: карточка помнит выкат; после нового sha кнопка требует force", async () => {
+    S.reminders.length = 0;
+    S.jobs.push({ id: "dep-a", task: "deploy-staging", status: "ok", endedAt: 1000, sha: "aaa" });
+    const add = await A.remindersOp({ op: "add", text: "прогнать линтер", cmd: "lint" });
+    const r = A.remindersList().find((y) => y.id === add.body.id);
+    assert.equal(r.deploySha, "aaa");
+    S.jobs.push({ id: "dep-b", task: "deploy-staging", status: "ok", endedAt: 2000, sha: "bbb" });
+    const x = await A.remindersOp({ op: "run", id: r.id });
+    assert.equal(x.code, 409, "старая карточка не запускается после перевыката");
+    assert.equal(x.body.stale, true);
+    const forced = await A.remindersOp({ op: "run", id: r.id, force: true });
+    assert.notEqual(forced.code, 409, "force проходит дальше проверки устаревания");
+});
+
 test("напоминания: шаг и для прода — после стенда переезжает в шаги прода, закрывается на проде (поле prod главнее текста)", async () => {
     S.reminders.length = 0;
     let x = await A.remindersOp({ op: "add", text: "открыть заголовок в CORS", cmd: "bash scripts/cors.sh", prod: true, from: "orchestrator@demo" });

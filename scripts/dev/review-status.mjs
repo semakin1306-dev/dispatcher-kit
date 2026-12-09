@@ -53,6 +53,10 @@ const durs = done.map((x) => x.dur);
 const noV = done.filter((x) => !x.verdict);
 const bVotes = done.flatMap((x) => x.votes.filter((v) => v.name === "B"));
 const vVotes = done.flatMap((x) => x.votes.filter((v) => v.name === "V"));
+// R7: доля rework — деревья, которым понадобилось больше одного ревью; находки — структурные замечания A/B.
+const perTree = new Map();
+for (const x of done) perTree.set(x.j.tree, (perTree.get(x.j.tree) || 0) + 1);
+const findings = done.reduce((n, x) => n + (((x.j.review || {}).findings || []).length), 0);
 const report = {
     at: Date.now(), epic: EPIC || null, sinceDays: DAYS,
     current: running.map((x) => ({
@@ -63,6 +67,7 @@ const report = {
         done: done.length, medianMin: mins(median(durs)), p90Min: mins(p90(durs)), maxMin: mins(Math.max(0, ...durs)),
         noVerdict: noV.length, bVotes: bVotes.filter((v) => v.verdict).length, bTotal: bVotes.length,
         vVotes: vVotes.filter((v) => v.verdict).length, vTotal: vVotes.length,
+        findings, trees: perTree.size, reworkTrees: [...perTree.values()].filter((n) => n > 1).length,
     },
     last: done.slice(-10).reverse().map((x) => ({
         id: x.j.id, tree: x.j.tree, at: x.st, verdict: x.verdict || "нет", min: mins(x.dur), size: x.j.size,
@@ -85,6 +90,7 @@ if (running.length) {
 }
 P("\nИтог: " + done.length + " завершено · медиана " + report.summary.medianMin + " мин · p90 " + report.summary.p90Min + " · максимум " + report.summary.maxMin + " · без вердикта " + noV.length);
 P("Кворум: B голосов " + report.summary.bVotes + "/" + report.summary.bTotal + " · V " + report.summary.vVotes + "/" + report.summary.vTotal);
+P("Находки: " + report.summary.findings + " · повторных ревью (rework): " + report.summary.reworkTrees + " из " + report.summary.trees + " деревьев");
 P("\nПоследние:");
 for (const x of report.last)
     P("  " + hm(x.at) + " " + x.id + " " + x.tree + " · " + x.verdict + " · " + x.min + " мин · " + (x.size || "—") + " · " + x.summary);

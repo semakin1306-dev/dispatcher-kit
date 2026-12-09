@@ -247,7 +247,20 @@ export async function startReviewNow(key, force) {
             const risky = reviewRisky((diff && diff.patch) || "");
             const routes = changedRoutes(String((diff && diff.patch) || ""));
             let firstVerdict = "";
-            logEvent("review.plan", { tree: key, size: diff && diff.patch ? diff.patch.length : 0, tier: budget.tier, risky, routes: routes.length });
+            job.reviewPlan = { size: (diff && diff.patch ? diff.patch.length : 0), tier: budget.tier, risky, routes: routes.length };
+            logEvent("review.plan", { tree: key, size: job.reviewPlan.size, tier: budget.tier, risky, routes: routes.length });
+            // Промежуточный статус: на 5-й минуте карточка говорит, что ревью идёт, а не молчит до таймаута.
+            const tick = setInterval(() => {
+                if (job.status !== "running" || Date.now() - t0 > budget.timeoutMs + 60e3) {
+                    clearInterval(tick);
+                    return;
+                }
+                const min = Math.floor((Date.now() - t0) / 60e3);
+                if (min >= 5 && !job.review)
+                    job.summary = "ревью идёт " + min + " мин · " + (budget.tier === "small" ? "малый" : "большой") + " дифф" + (list.length > 1 ? " · голосов " + list.length : "");
+            }, 60e3);
+            tick.unref && tick.unref();
+            const t0 = Date.now();
             const epicAgent = (() => {
                 try {
                     const a = epicAgentOf(key);
@@ -257,6 +270,15 @@ export async function startReviewNow(key, force) {
                     return {};
                 }
             })();
+            // Малый дифф — быстрая модель, если роль reviewFast задана; иначе остаётся основная.
+            if (budget.fast && list.length) {
+                const fm = (epicAgent.models && epicAgent.models.reviewFast) || (PROJECT.agent.models && PROJECT.agent.models.reviewFast) || "";
+                if (fm && fm !== list[0].model) {
+                    write("малый дифф: быстрая модель " + fm + " вместо " + list[0].model + "\n");
+                    logEvent("review.fast", { tree: key, from: list[0].model, to: fm });
+                    list[0] = { ...list[0], model: fm };
+                }
+            }
             // Пробный вызов каждой модели кворума: упавшую заменяем резервом роли и говорим об этом в вердикте (BL-0211).
             for (const rv of list) {
                 const pr = await probeReviewer({ model: rv.model, rt: rv.rt, cwd: t.path });
@@ -347,6 +369,7 @@ export async function startReviewNow(key, force) {
                 const vText = vr && String(vr.text || "").trim() ? vr.text : "вердикта нет: " + (vr && vr.err ? shortVisualError(vr.err) : "снимать нечего — " + shotsSummary(shots));
                 write("── ревьюер V · " + vModel + " ──\n" + vText + "\n");
             }
+            clearInterval(tick);
             if (stderrNotes.length)
                 write("── вывод рантайма (stderr) ──\n" + stderrNotes.join("\n") + "\n");
         } };
@@ -503,6 +526,12 @@ export function parseReview(job) {
     job.review = {
         verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict })),
         findings: parseReviewFindings(text, { jobId: job.id, verdict }),
+        // R1: замер по каждому ревью — модель, размер, время, воздержавшиеся. По нему считается ETA и доля без вердикта.
+        durationMs: job.startedAt ? Math.max(0, Date.now() - job.startedAt) : 0,
+        abstain: missing.map((v) => v.name),
+        size: job.reviewPlan ? job.reviewPlan.size : 0,
+        tier: job.reviewPlan ? job.reviewPlan.tier : "",
+        risky: !!(job.reviewPlan && job.reviewPlan.risky),
     };
     job.status = verdict === "ЗА" ? "ok" : "fail";
     logEvent("review.verdict", { tree: job.tree, id: job.id, verdict, votes: job.review.votes });

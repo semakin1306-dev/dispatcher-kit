@@ -829,3 +829,12 @@ export function acceptStreak({ consecutiveRed = 0, limit = 3, lastReason = "" } 
     if (consecutiveRed >= limit) return { stop: true, why: "приёмка остановлена после " + limit + " красных: " + (lastReason || "нет причины в отчёте") };
     return { stop: false, why: "" };
 }
+
+/**
+ * Стенд перевыкатили, пока шла приёмка: job.standSha (на каком sha её ставили) не совпал с последним выкатом,
+ * и выкат закончился уже после старта прогона. Такие результаты относятся к старому коду — их нельзя писать в пункты.
+ */
+export function standChangedDuring(job = {}, dep = null) {
+    const a = String((job && job.standSha) || ""), b = String((dep && dep.sha) || "");
+    return !!(a && b && a !== b && (Number(dep.endedAt) || 0) > (Number(job.startedAt) || 0));
+}

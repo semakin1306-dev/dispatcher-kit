@@ -72,6 +72,7 @@ import {
     standReady,
     reminderLines,
     specsForWave,
+    standChangedDuring,
     standStale,
     summaryText,
     verdictText,
@@ -848,6 +849,7 @@ export async function acceptRunSharded(keys, { record = false, onlyRed = false }
                         accShas: { [normWave(wave).replace(/^WV-/, "") || waveNum(t)]: String((t.merge || {}).sha || "").slice(0, 10) },
                         accBatch: batch,
                         accShard: true,
+                        standSha: (lastStand() || {}).sha || "",
                         // «Только красные»: в settleShards отметки сбрасываются лишь у перезапущенных пунктов.
                         accOnlyRed: onlyRed,
                         ...(recDir ? { accRecord: recDir } : {}),
@@ -881,6 +883,12 @@ export function settleShards() {
             continue;
         }
         const results = parseAcceptOutput(out, j.accWaveNames || []);
+        // Стенд перевыкатили после старта шарда: его результаты — про старый код. Не пишем их в пункты.
+        if (standChangedDuring(j, lastStand())) {
+            j.accApplied = { at: Date.now(), skipped: "стенд перевыкачен во время приёмки" };
+            logEvent("accept.shard.stale", { tree: STAGING_TREE, id: j.id, standSha: j.standSha, now: (lastStand() || {}).sha || "" });
+            continue;
+        }
         // «Только красные»: сбрасываем и переприменяем отметки лишь пунктов, которые шард реально прогнал.
         const sum = applyAcceptRun(j, results, j.accKeys || {}, onlyMapForShard(j, results));
         j.accApplied = { at: Date.now(), ...sum };
@@ -991,6 +999,7 @@ export async function acceptRunJob(keys, headed, item, only, { shard = true, bat
             ...(recDir ? { accRecord: recDir } : {}),
             accKeys,
             accShas,
+            standSha: (lastStand() || {}).sha || "",
             ...(item ? { accItem: item } : {}),
             ...(only ? { accOnly: only } : {}),
         },
@@ -1016,6 +1025,11 @@ export async function acceptRunJob(keys, headed, item, only, { shard = true, bat
                     if (rd.tries > 1)
                         write("стенд готов: " + rd.why + "\n");
                     const r = await runAcceptCommand({ env, waves, write: writeP, run });
+                    if (standChangedDuring(job, lastStand())) {
+                        write("стенд перевыкачен во время приёмки: результаты относятся к старому коду — не применяю\n");
+                        logEvent("accept.run.stale", { tree: STAGING_TREE, id: job.id, standSha: job.standSha, now: (lastStand() || {}).sha || "" });
+                        throw new Error("стенд перевыкачен во время приёмки — результаты отброшены, запустите снова");
+                    }
                     const sum = applyAcceptRun(job, r.results, accKeys, only || null);
                     // пункты, упавшие на пределе запросов стенда (429), — пауза и повтор только их (accept.retry)
                     const rt = PROJECT.accept.retry, still = new Set(r.results.filter((x) => x.st === "bad").map((x) => x.wave + "|" + x.id));

@@ -447,3 +447,11 @@ describe("автоприёмка после выката (autoAcceptKeys)", () =
         assert.deepEqual(e.autoRun, { job: "j3", at: 3, sha: "abc123" });
     });
 });
+
+test("приёмка и перевыкат: старый sha стенда отбрасывает результаты", () => {
+    const job = { standSha: "aaa", startedAt: 1000 };
+    assert.equal(R.standChangedDuring(job, { sha: "aaa", endedAt: 2000 }), false);
+    assert.equal(R.standChangedDuring(job, { sha: "bbb", endedAt: 2000 }), true, "выкат после старта — результаты старые");
+    assert.equal(R.standChangedDuring(job, { sha: "bbb", endedAt: 500 }), false, "выкат был до старта — не считается");
+    assert.equal(R.standChangedDuring({}, { sha: "bbb", endedAt: 2000 }), false, "sha не записан — не блокируем");
+});

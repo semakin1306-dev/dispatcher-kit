@@ -1544,9 +1544,12 @@ export function remindersPublic() {
     })).slice(-40).map((r) => {
         const j = r.jobId && jobList().find((x) => x.id === r.jobId), t = slotTree(r.from), stage = remStage(r);
         const onStand = t ? !!(t.merge && (t.stages || []).find((x) => x.id === "stand" && x.done)) : !!(dep && dep.endedAt > r.at);
-        const st = r.status === "done" ? "done"
+        // Ждущая карточка, созданная до последнего удачного выката, описывает прошлое состояние: стенд с тех пор пересобрали.
+        const stale = !!(dep && r.status === "wait" && r.at < (dep.endedAt || 0));
+        const doneJob = !!(j && j.status === "ok" && dep && (j.endedAt || 0) > (dep.endedAt || 0));
+        const st = r.status === "done" || doneJob ? "done"
             : stage === "prod" ? (rel && rel.endedAt > (r.standDoneAt || 0) ? "prodready" : "prodwait")
-                : j && !FINAL.includes(j.status) ? "run" : j && j.status === "fail" ? "fail" : onStand ? "ready" : "wait";
+                : j && !FINAL.includes(j.status) ? "run" : j && j.status === "fail" ? "fail" : stale ? "stale" : onStand ? "ready" : "wait";
         const raw = r.cmd ? { mode: "", why: "" } : remRawMode(r.cmdRaw, STAND_EXEC());
         const chk = r.check ? (REM_CMD.test(r.check) ? { mode: "task", why: "" } : remRawMode(r.check, STAND_EXEC())) : { mode: "", why: "" };
         return { ...r, st, stage, fromTag: (treeByKey(r.from) || {}).tag || r.from, fromTags: remSources(r).map((k) => (treeByKey(k) || {}).tag || k),

@@ -30,6 +30,7 @@ const procs = lateObject("runner.mjs", "procs");
 import { reviewPrompt } from "./prompt.mjs";
 import { changedRoutes, runVisual, shotsDir, shotsSummary, shortVisualError, takeShots, visualPrompt } from "./visual.mjs";
 import { fallbackModel, runWithFallback } from "./balancer.mjs";
+import { reviewBudget, reviewRisky, reviewVerdict, secondOpinion, visualNeeded } from "./review-plan-rules.mjs";
 
 /** Обрыв по связи (код 255, ssh) — не вердикт: такой прогон ревьюера повторяем один раз, а не красим слот. */
 export const retryableSsh = (code, err) => code === 255 || /kex_exchange_identification|Connection reset by peer|ssh: connect|Broken pipe|banner exchange/i.test(String(err || ""));
@@ -116,7 +117,7 @@ function authorReply(t) {
 }
 
 /** Сколько знаков патча кладём в задание ревьюеру: остальное он добирает точечно (git show/sed по конкретному месту). */
-export const REVIEW_DIFF_MAX = 12000;
+export const REVIEW_DIFF_MAX = 8000;
 
 /**
  * Дифф ветки против staging для ревьюера: стат целиком (по нему видно состав правки) + патч в пределах REVIEW_DIFF_MAX.
@@ -148,8 +149,8 @@ export function reviewContext(t) {
     const pf = planFileOf(t);
     if (pf) {
         plan = planBody(pf);
-        if (plan.length > 9000)
-            plan = plan.slice(0, 9000) + "\n… (план обрезан)";
+        if (plan.length > 4000)
+            plan = plan.slice(0, 4000) + "\n… (план обрезан)";
     }
     let prev = "";
     const last = [...jobList()]
@@ -171,9 +172,9 @@ export function reviewContext(t) {
             " (" +
             last.id +
             "):\n" +
-            short(last.review.text || "", 3500) +
+            short(last.review.text || "", 3000) +
             (reply
-                ? "\n— Ответ автора (его доклад):\n" + short(reply, 4000)
+                ? "\n— Ответ автора (его доклад):\n" + short(reply, 3000)
                 : said.length
                   ? "\n— Ответ автора без блока доклада — его ход сюда не передаётся, суди по коду."
                   : "\n— Ответа автора дашборд не видит (агент перезапускался) — суди по коду.");
@@ -241,6 +242,11 @@ export async function startReviewNow(key, force) {
     const step = { cwd: t.path, show: "разовый агент (" + who + ", только чтение)", js: async (write, job) => {
             const list = reviewers.length ? reviewers : [{ name: "A", model: "", rt: runtimeFor("review") }];
             const answers = [], stderrNotes = [];
+            const budget = reviewBudget(diff && diff.patch ? diff.patch.length : 0);
+            const risky = reviewRisky((diff && diff.patch) || "");
+            const routes = changedRoutes(String((diff && diff.patch) || ""));
+            let firstVerdict = "";
+            logEvent("review.plan", { tree: key, size: diff && diff.patch ? diff.patch.length : 0, tier: budget.tier, risky, routes: routes.length });
             const epicAgent = (() => {
                 try {
                     const a = epicAgentOf(key);
@@ -282,8 +288,8 @@ export async function startReviewNow(key, force) {
                             rt: rv.rt,
                             readOnly: true,
                             allowBash: REVIEW_BASH,
-                            maxTurns: 60,
-                            timeoutMs: REVIEW_LIMIT_MS,
+                            maxTurns: budget.maxTurns,
+                            timeoutMs: budget.timeoutMs,
                             onProc: (c) => procs.set(job.id, c),
                         }).finally(() => procs.delete(job.id));
                         const r = await once();
@@ -300,6 +306,12 @@ export async function startReviewNow(key, force) {
                 if (picked.usedFallback) write("резерв ревьюера " + rv.name + ": " + picked.model + "\n");
                 answers.push({ ...rv, r });
                 write("── ревьюер " + rv.name + (rv.model ? " · " + rv.model : "") + " ──\n" + String(r.text || "") + "\n");
+                if (rv.name === "A")
+                    firstVerdict = reviewVerdict(r.text);
+                if (rv.name === "A" && !secondOpinion({ firstVerdict, risky })) {
+                    write("второй голос не нужен: A=ЗА, риск не найден, дифф " + (diff && diff.patch ? diff.patch.length : 0) + " знаков\n");
+                    break;
+                }
                 if (r.err && (!r.ok || !String(r.text || "").trim()))
                     stderrNotes.push("ревьюер " + rv.name + ": " + r.err);
                 if (!r.ok && answers.length === list.length && !answers.some((x) => String(x.r.text || "").trim()))
@@ -317,8 +329,7 @@ export async function startReviewNow(key, force) {
                     return (PROJECT.agent.models && PROJECT.agent.models.visual) || "";
                 }
             })();
-            if (vModel) {
-                const routes = changedRoutes(String((diff && diff.patch) || ""));
+            if (vModel && visualNeeded({ routes, firstVerdict })) {
                 const shots = await takeShots(t.path, routes, shotsDir(job.id)).catch(() => []);
                 let vr = null;
                 if (shots.length) {

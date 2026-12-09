@@ -47,9 +47,34 @@ export async function openAnnot(doc, tree) {
     el.classList.add("on");
     el.innerHTML = `<div class="an-box"><div class="an-h"><b>Разметка</b><span class="an-mute">загружаю…</span><span class="an-sp"></span><button class="an-btn ghost" data-an="close">закрыть ✕</button></div></div>`;
     await load();
+    startLive();
+}
+
+let liveTimer = null;
+function startLive() {
+    clearInterval(liveTimer);
+    liveTimer = setInterval(async () => {
+        if (!R.tree || !R.d || document.hidden || R.comp || R.reply)
+            return;
+        if (document.activeElement && /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName))
+            return;
+        try {
+            const d = await api("/api/annot?tree=" + encodeURIComponent(R.tree) + "&doc=" + encodeURIComponent(R.doc));
+            if (!d || d.error || !R.d || R.d.kind !== d.kind)
+                return;
+            const before = JSON.stringify(R.d.notes || []);
+            R.d.notes = d.notes || [];
+            R.d.review = d.review || R.d.review;
+            R.d.files = d.files || R.d.files;
+            if (JSON.stringify(R.d.notes) !== before)
+                render();
+        }
+        catch { /* пульт занят — следующий тик */ }
+    }, 10000);
 }
 
 export function closeAnnot() {
+    clearInterval(liveTimer);
     const el = document.getElementById("annot");
     if (el)
         el.classList.remove("on");

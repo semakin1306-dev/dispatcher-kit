@@ -28,7 +28,7 @@ const DATA_RE = new RegExp([
     "seed", "сид", "SEED_", "marker", "маркер", "persona", "персон",
     "вторая витрина", "второй витрин", "вторая сеть", "второй сет",
     "нет данных", "данных нет", "пуст", "нет оффера", "нет вебмастера",
-    "stand.*(stale|отстал)", "стенд.*(отстал|старый)", "устаревш", "mockcpa", "onecta-stand",
+    "stand.*(stale|отстал)", "стенд.*(отстал|старый)", "устаревш", "mockcpa", "demo-stand",
     "table.*not found", "TableNotFoundException",
 ].join("|"), "i");
 

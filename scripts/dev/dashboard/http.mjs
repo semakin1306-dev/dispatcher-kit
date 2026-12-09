@@ -126,6 +126,7 @@ import { tgPublic, tgSettingsChanged } from "./tg.mjs";
 import { pipelineAction, wordGrants } from "./owner-word.mjs";
 import { caps } from "../runtimes/index.mjs";
 import { enabled, moduleHandler, moduleOfPath, modulesPublic, routeGate } from "./modules.mjs";
+import { buildLineage } from "./lineage.mjs";
 import { slotStartCapacity } from "./verify-capacity-rules.mjs";
 import { closeWindow } from "./monitor-win.mjs";
 import { standStagesDef } from "./deploy-stages.mjs";
@@ -749,6 +750,11 @@ document.addEventListener("click", async (e) => {
     }
     if (req.method === "GET" && url.pathname === "/api/events")
         return sseOpen(req, res, VK);
+    if (req.method === "GET" && url.pathname === "/api/lineage") {
+        const epics = openEpics().map((e) => ({ id: e.id, title: e.title || e.id, slots: e.slots || [] }));
+        const ag = Object.fromEntries([...agents.keys()].map((k) => [k, agentPublic(k)]));
+        return send(res, 200, buildLineage({ epics, trees: TREES, jobs: jobList(), agents: ag }));
+    }
     if (req.method === "GET" && url.pathname === "/api/state") {
         // Снимка ещё нет (первые секунды после запуска): сборку запускаем, но не ждём — страница покажет «запуск».
         if (!snapNow()) {

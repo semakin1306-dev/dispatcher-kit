@@ -225,12 +225,12 @@
 
 ## 10. Что добавить в общий порядок
 
-- **C0 (сразу):** UI-ревью на существующей разметке — треды, авторство A/B, resolve, отправка выбранных.
-- **C1:** lineage (`spawnedBy`/`parentJob`/`rootEpic`) и дерево агентов; `fork` из ответа; steer/queue.
-- **C2:** agent-host daemon (Herdr-идея): состояние working/blocked/idle, переживание перезапуска, авто-reconnect.
-- **C3:** workflow-шаблоны на эпик (bb): worker + checker, manager-тред.
-- **C4:** мобильный read-only PWA (Paseo/Orca/T3).
-- **C5:** каталог навыков/модулей (bb/Orca) без обязательного MCP.
+- [x] **C0 — UI-ревью:** инлайн-находки A/B, автор/модель, ответы, фильтры, resolve, отправка выбранных, обновление раз в 10 с.
+- [~] **C1 — lineage:** есть `lineage.mjs` и `GET /api/lineage` (эпик → слот → агент → задание, split/requeue). Осталось: дерево в UI, fork из ответа, steer/queue.
+- [~] **C2 — рантайм:** есть `agent-state.mjs` и поле `state` (`working/blocked/idle/stopped`) в `agentPublic`. Осталось: agent-host daemon, переживание закрытия окна, авто-reconnect.
+- [ ] **C3 — workflow-шаблоны:** worker + checker, manager-тред на эпик.
+- [x] **C4 — мобильный PWA: убрано** по слову владельца 09.12.2026.
+- [ ] **C5 — каталог навыков/модулей:** версии, `apply` без обязательного MCP.
 
 ## 11. Карточки 09.12 (BL-0237…BL-0244)
 

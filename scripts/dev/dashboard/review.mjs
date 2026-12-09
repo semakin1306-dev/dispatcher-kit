@@ -31,6 +31,7 @@ import { reviewPrompt } from "./prompt.mjs";
 import { changedRoutes, runVisual, shotsDir, shotsSummary, shortVisualError, takeShots, visualPrompt } from "./visual.mjs";
 import { fallbackModel, runWithFallback } from "./balancer.mjs";
 import { reviewBudget, reviewRisky, reviewVerdict, secondOpinion, visualNeeded } from "./review-plan-rules.mjs";
+import { parseReviewFindings } from "./review-findings.mjs";
 
 /** Обрыв по связи (код 255, ssh) — не вердикт: такой прогон ревьюера повторяем один раз, а не красим слот. */
 export const retryableSsh = (code, err) => code === 255 || /kex_exchange_identification|Connection reset by peer|ssh: connect|Broken pipe|banner exchange/i.test(String(err || ""));
@@ -499,7 +500,10 @@ export function parseReview(job) {
         .join("\n\n")].filter(Boolean).join("\n\n")
         .slice(0, 6000);
     const abstain = missing.length ? " · воздержались: " + missing.map((v) => v.name).join(", ") : "";
-    job.review = { verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict })) };
+    job.review = {
+        verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict })),
+        findings: parseReviewFindings(text, { jobId: job.id, verdict }),
+    };
     job.status = verdict === "ЗА" ? "ok" : "fail";
     logEvent("review.verdict", { tree: job.tree, id: job.id, verdict, votes: job.review.votes });
     const votesLine = q.length > 1 ? " (кворум: " + q.map((v) => v.name + "=" + (v.verdict || "—")).join(", ") + abstain + ")" : "";

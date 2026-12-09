@@ -25,6 +25,7 @@ export function standBatchDecision({
     due = false,
     deploying = false,
     accepting = false,
+    seeding = false,
     lastOkAt = 0,
     lastAttemptAt = 0,
     lastAcceptAt = 0,
@@ -42,6 +43,8 @@ export function standBatchDecision({
         return { ok: false, why: "выкат уже идёт", waitMs: 0 };
     if (accepting)
         return { ok: false, why: "идёт приёмка — выкат подождёт её итога", waitMs: 0 };
+    if (seeding)
+        return { ok: false, why: "идёт сид/подготовка стенда — выкат подождёт", waitMs: 0 };
     if (pending < minWaves)
         return { ok: false, why: "ждут стенда " + pending + " из " + minWaves + " волн", waitMs: 0 };
     const sinceAttempt = now - Number(lastAttemptAt || 0);

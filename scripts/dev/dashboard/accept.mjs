@@ -1354,6 +1354,13 @@ export async function acceptOp(b) {
                     stale: fresh,
                 },
             };
+        // Предусловия стенда (BL-0244): паспорт не готов — пункты не гоняем, иначе красное висит redStreak.
+        const pass = standPassport();
+        if (pass && !pass.ready && !b.force)
+            return {
+                code: 409,
+                body: { error: "стенд не готов к приёмке: " + pass.blockers.join("; "), readiness: pass },
+            };
         const only = b.onlyRed
             ? true
             : b.only && typeof b.only === "object"

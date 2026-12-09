@@ -43,6 +43,7 @@ import fs from "node:fs";
 import { readJson, saveJson, writeJsonSync } from "./store.mjs";
 import path from "node:path";
 import { S } from "./state.mjs";
+import { extraPresetAllowed } from "./preset-rules.mjs";
 import { drainState } from "./epics.mjs";
 import { pauseRefusalFor } from "./epic-pause.mjs";
 import { jobList } from "./jobs.mjs";
@@ -2568,7 +2569,7 @@ export const STATION_TASKS = new Set(["build", ...GUARD_TASKS]);
 /** Добавить к тестам волны из реестра эпиков те, что слоты добавили просьбами (после загрузки реестра и presets-extra.json). */
 export function mergeExtraPresets() {
     for (const [k, list] of Object.entries(S.presetsExtra)) {
-        S.presetsExtra[k] = list.filter((x) => !STATION_TASKS.has(x.task));
+        S.presetsExtra[k] = list.filter((x) => !STATION_TASKS.has(x.task) && extraPresetAllowed(x));
         if (!treeByKey(k))
             continue;
         const cur = PRESETS[k] || (PRESETS[k] = []);

@@ -581,7 +581,12 @@ async function autoStandTick() {
     return;
   const dep = jobList().filter((j) => j.task === "deploy-staging");
   const deploying = dep.some((j) => ["queued", "waiting", "running"].includes(j.status));
-  const lastOkAt = Math.max(0, ...dep.filter((j) => j.status === "ok").map((j) => j.endedAt || 0));
+  const lastOkJob = dep.filter((j) => j.status === "ok").sort((a, b) => (a.endedAt || 0) - (b.endedAt || 0)).slice(-1)[0];
+  const lastOkAt = lastOkJob ? lastOkJob.endedAt || 0 : 0;
+  // Тот же sha уже стоит на стенде — второй выкат ничего не меняет (BL-0239).
+  const standSha = lastOkJob ? String(lastOkJob.standSha || lastOkJob.treeSha || "").slice(0, 12) : "";
+  if (standSha && snap.staging && String(snap.staging).startsWith(standSha))
+    return;
   if (!standDeployDue(snap.trees || [], { deploying, lastOkAt }))
     return;
   const waves = (snap.trees || []).filter((t) => t.kind === "slot" && t.merge && !((t.stages || []).find((s) => s.id === "stand") || {}).done).map((t) => t.wagon || t.tag || t.key);
@@ -589,9 +594,10 @@ async function autoStandTick() {
   // 08.12 так вышло 43 выката и 128 нарезок приёмки за сутки; правила — deploy-batch-rules.mjs.
   const accJobs = jobList().filter((j) => j.task === "accept-run" || j.task === "accept-shard");
   const accepting = accJobs.some((j) => ["queued", "waiting", "running"].includes(j.status));
+  const seeding = jobList().some((j) => j.task === "reminder" && ["queued", "waiting", "running"].includes(j.status));
   const lastAcc = [...accJobs].reverse().find((j) => j.status === "ok" || j.status === "fail");
   const batch = standBatchDecision({
-    due: true, deploying, accepting, pending: waves.length,
+    due: true, deploying, accepting, seeding, pending: waves.length,
     lastOkAt, lastAttemptAt: latest(dep),
     lastAcceptAt: latest([lastAcc]), lastAcceptRed: !!lastAcc && lastAcc.status === "fail",
   });

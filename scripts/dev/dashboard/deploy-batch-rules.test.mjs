@@ -12,6 +12,7 @@ test("нет готовых волн — выкат не нужен", () => {
 test("идёт выкат или приёмка — второй не ставим", () => {
     assert.match(standBatchDecision({ ...base, deploying: true }).why, /выкат уже идёт/);
     assert.match(standBatchDecision({ ...base, accepting: true }).why, /идёт приёмка/);
+    assert.match(standBatchDecision({ ...base, seeding: true }).why, /сид\/подготовка/);
 });
 
 test("пауза между попытками: упавший выкат не долбим каждую минуту", () => {

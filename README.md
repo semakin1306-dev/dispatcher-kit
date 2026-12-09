@@ -95,6 +95,7 @@
 | Статус приёмки: сколько принято, что красное, что руками | `acceptance-status` | `accept-status.mjs` |
 | Что висит после выката: выполнено / ждёт / упало / устарело | `stand-status` | `postdeploy-status.mjs` |
 | Какие скрипты выполнить и чем закрыть карточку | `stand-status` | `postdeploy-run.mjs <id>` |
+| Вся цепочка сидов стенда после выката | `stand-status` | `seed-stand.mjs [--reset]` |
 | Где ревью, сколько идёт, чем кончилось | `review-status` | `review-status.mjs` |
 | Что где застряло: поезда, слоты, ревью, приёмка, выкат | `dispatcher-status` | `dispatcher-status.mjs` |
 | Можно ли катить прод | `release-readiness` | `release-readiness.mjs` |

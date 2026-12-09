@@ -272,6 +272,10 @@ export function validateProject(raw) {
           }
         }
       }
+      // цепочки сидов стенда: seedChain — после выката, resetChain — маркерная уборка перед ними (--reset)
+      for (const k of ["seedChain", "resetChain"])
+        if (release.stand[k] !== undefined && !isStrList(release.stand[k]))
+          E("release.stand." + k, "список команд (строки)")
       // этапы экрана выката по меткам вывода команды выката: [[id, подпись, регулярка-строка], …]
       const sg = release.stand.stages
       if (sg !== undefined) {
@@ -596,6 +600,8 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
         run: (rel.stand && rel.stand.run) || "", url: (rel.stand && rel.stand.url) || "",
         autoDeploy: !!(rel.stand && rel.stand.autoDeploy),
         stages: (rel.stand && Array.isArray(rel.stand.stages) ? rel.stand.stages : []).map((x) => [x[0], x[1], x[2]]),
+        seedChain: (rel.stand && Array.isArray(rel.stand.seedChain) ? rel.stand.seedChain : []).slice(),
+        resetChain: (rel.stand && Array.isArray(rel.stand.resetChain) ? rel.stand.resetChain : []).slice(),
         exec: rel.stand && isObj(rel.stand.exec) ? {
           ssh: rel.stand.exec.ssh, dir: rel.stand.exec.dir, env: rel.stand.exec.env || "",
           deny: rel.stand.exec.deny || STAND_EXEC_DENY,

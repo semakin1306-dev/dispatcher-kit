@@ -250,6 +250,21 @@ export async function annotPost(b) {
         saveA();
         return reply();
     }
+    if (op === "reply") {
+        const parent = list.find((x) => x.id === b.id);
+        const text = String((b.note && b.note.text) || b.text || "").trim().slice(0, 3000);
+        if (!parent)
+            return { code: 404, body: { error: "нет такого замечания" } };
+        if (!text)
+            return { code: 400, body: { error: "пустой ответ" } };
+        list.push({
+            id: nid(), kind: "note", text, at: Date.now(), parentId: parent.id,
+            path: parent.path, line: parent.line, lineEnd: parent.lineEnd, side: parent.side, block: parent.block, blockEnd: parent.blockEnd,
+            author: { kind: "owner", name: "владелец" }, status: "open",
+        });
+        saveA();
+        return reply();
+    }
     if (op === "resolve") {
         const n = list.find((x) => x.id === b.id);
         if (!n)
@@ -277,20 +292,21 @@ export async function annotPost(b) {
     const general = String(b.general || "").trim().slice(0, 3000);
     const to = b.to && (b.to === d.orch || b.to === (d.agent || d.tree)) ? b.to : d.to;
     if (op === "preview" || op === "send") {
-        if (!list.length && !general)
+        const picked = Array.isArray(b.ids) && b.ids.length ? list.filter((n) => b.ids.includes(n.id)) : list;
+        if (!picked.length && !general)
             return { code: 409, body: { error: "замечаний нет" } };
-        const text = d.kind === "diff" ? diffMessage(d, list, general) : docMessage(d, list, general);
+        const text = d.kind === "diff" ? diffMessage(d, picked, general) : docMessage(d, picked, general);
         if (op === "preview")
             return reply({ text, to });
         const r = await deliverTo(to, text, "annot." + d.kind);
-        A.sent.push({ key: d.key, to, at: Date.now(), n: list.length, logged: !!r.logged });
-        A.notes[d.key] = [];
+        A.sent.push({ key: d.key, to, at: Date.now(), n: picked.length, logged: !!r.logged });
+        A.notes[d.key] = list.filter((n) => !picked.includes(n));
         if (d.kind === "diff")
-            A.review[reviewKey(d)] = { state: "sent", at: Date.now(), n: list.length };
+            A.review[reviewKey(d)] = { state: "sent", at: Date.now(), n: picked.length };
         else
             markSeen(d, "замечания отправлены (" + list.length + ")");
         saveA();
-        return reply({ text, to, ...r, message: "Замечания (" + list.length + "): " + sentWord(r, whoOf(to)) });
+        return reply({ text, to, ...r, message: "Замечания (" + picked.length + "): " + sentWord(r, whoOf(to)) });
     }
     if (op === "review-ok" && d.kind === "diff") {
         A.review[reviewKey(d)] = { state: "ok", at: Date.now(), n: 0 };
@@ -316,7 +332,7 @@ export async function annotPost(b) {
         logEvent("plan.approved", { tree: d.tree, wave: d.wave || null, epic: d.epic || null });
         return reply({ ...r, message: "План одобрен: " + sentWord(r, whoOf(to)) + mark });
     }
-    return { code: 400, body: { error: "op: add, edit, del, clear, seen, preview, send, approve, review-ok" } };
+    return { code: 400, body: { error: "op: add, edit, reply, resolve, del, clear, seen, preview, send, approve, review-ok" } };
 }
 
 export function liveIds(key, a) {

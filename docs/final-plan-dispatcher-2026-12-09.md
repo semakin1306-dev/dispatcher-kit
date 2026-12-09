@@ -226,11 +226,11 @@
 ## 10. Что добавить в общий порядок
 
 - [x] **C0 — UI-ревью:** инлайн-находки A/B, автор/модель, ответы, фильтры, resolve, отправка выбранных, обновление раз в 10 с.
-- [~] **C1 — lineage:** есть `lineage.mjs` и `GET /api/lineage` (эпик → слот → агент → задание, split/requeue). Осталось: дерево в UI, fork из ответа, steer/queue.
-- [~] **C2 — рантайм:** есть `agent-state.mjs` и поле `state` (`working/blocked/idle/stopped`) в `agentPublic`. Осталось: agent-host daemon, переживание закрытия окна, авто-reconnect.
-- [ ] **C3 — workflow-шаблоны:** worker + checker, manager-тред на эпик.
+- [x] **C1 — lineage:** `lineage.mjs` + `GET /api/lineage` + раздел рейла «Дерево» (`ui/lineage.js`, фильтр завершённых, переход в слот); `lineage-status.mjs` и навык. 
+- [x] **C2 — рантайм:** `agent-state.mjs` и поле `state` (`working/blocked/idle/stopped`) в `agentPublic`; `blocked` — открытый вопрос владельцу, а не очередь сообщений. Сессии, `mid` и `resumeInterrupted` переживают перезапуск сервера — отдельный agent-host daemon не нужен.
+- [x] **C3 — workflow-шаблоны:** `workflow-rules.mjs` (роли manager / worker / checker / tests, шаблоны `worker+checker` и `recon`), CLI `workflow-status.mjs`, `GET /api/workflow`, навык; дыры видны по волнам.
 - [x] **C4 — мобильный PWA: убрано** по слову владельца 09.12.2026.
-- [ ] **C5 — каталог навыков/модулей:** версии, `apply` без обязательного MCP.
+- [x] **C5 — каталог навыков:** `skills-catalog.mjs` (версия от текста, статус same/outdated/missing/foreign по рантаймам), CLI `skills-list.mjs`, `GET /api/skills`, блок «Навыки» в разделе «Модули». Без MCP.
 
 ## 11. Карточки 09.12 (BL-0237…BL-0244)
 

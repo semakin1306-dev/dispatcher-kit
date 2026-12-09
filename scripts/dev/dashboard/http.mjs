@@ -14,7 +14,7 @@
 //      токена из index.html, не может ничего изменить, даже если достучится до 127.0.0.1;
 //   6. сухой режим (DASH_DRY) пропускает лишь безвредные мутации из короткого списка.
 // Своих файлов данных модуль не ведёт: настройки пишет в SETTINGS_FILE, остальное — функциями модулей-владельцев.
-import { MAIN, PROJECT, REMOTE, UP_STAGING, WT, loadEpics, saveEpics } from "../slots.mjs";
+import { MAIN, PROJECT, REMOTE, UP_STAGING, WT, loadEpics, orchOf, saveEpics } from "../slots.mjs";
 import { NO_GATE, runGate } from "./loops.mjs";
 import { execFile, spawn, sshGateStats } from "./spawner.mjs";
 import fs from "node:fs";
@@ -127,6 +127,8 @@ import { pipelineAction, wordGrants } from "./owner-word.mjs";
 import { caps } from "../runtimes/index.mjs";
 import { enabled, moduleHandler, moduleOfPath, modulesPublic, routeGate } from "./modules.mjs";
 import { buildLineage } from "./lineage.mjs";
+import { skillCatalog, skillCatalogCached } from "../skills-catalog.mjs";
+import { workflowRows, workflowSummary } from "./workflow-rules.mjs";
 import { slotStartCapacity } from "./verify-capacity-rules.mjs";
 import { closeWindow } from "./monitor-win.mjs";
 import { standStagesDef } from "./deploy-stages.mjs";
@@ -185,6 +187,7 @@ export function projectPublic() {
         project: { name: PROJECT.name, upStaging: UP_STAGING, remote: REMOTE },
         runtime: { id: PROJECT.agent.runtime, caps: caps(), models: [...new Set(Object.values(PROJECT.agent.models).filter(Boolean))].map((id) => ({ id, label: id })) },
         modules: modulesPublic(),
+        skills: skillCatalogCached({ runtimes: ["claude", "codex"] }),
         stations: { tests: PROJECT.stations.tests, guards: PROJECT.stations.guards },
     };
 }
@@ -750,8 +753,20 @@ document.addEventListener("click", async (e) => {
     }
     if (req.method === "GET" && url.pathname === "/api/events")
         return sseOpen(req, res, VK);
+    if (req.method === "GET" && url.pathname === "/api/workflow") {
+        const want = url.searchParams.get("epic") || VIEW || "";
+        const epics = loadEpics().epics.filter((e) => !want || e.id === want).map((e) => {
+            const presets = Object.fromEntries((e.slots || []).map((s) => [s.slot, s.presets || []]));
+            const rows = workflowRows({ epic: e, slots: e.slots || [], presets, hasOrch: !!orchOf(e) });
+            return { id: e.id, title: e.title || e.id, status: e.status || "", summary: workflowSummary(rows), rows };
+        });
+        return send(res, 200, { epics });
+    }
+    if (req.method === "GET" && url.pathname === "/api/skills") {
+        return send(res, 200, { skills: skillCatalog(["claude", "codex"]) });
+    }
     if (req.method === "GET" && url.pathname === "/api/lineage") {
-        const epics = openEpics().map((e) => ({ id: e.id, title: e.title || e.id, slots: e.slots || [] }));
+        const epics = loadEpics().epics.map((e) => ({ id: e.id, title: e.title || e.id, slots: (e.slots || []).map((s) => ({ slot: s.slot })) }));
         const ag = Object.fromEntries([...agents.keys()].map((k) => [k, agentPublic(k)]));
         return send(res, 200, buildLineage({ epics, trees: TREES, jobs: jobList(), agents: ag }));
     }

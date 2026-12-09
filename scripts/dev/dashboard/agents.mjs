@@ -1071,7 +1071,7 @@ export const agentPublic = (key) => {
     committing,
     coding: live && a.busy && !committing && turnEdits(a) > 0,
     caps,
-    state: agentState({ running: live, busy: live && a.busy, pending: live ? a.pending.size : 0, dead: !!a && a.dead }),
+    state: agentState({ running: live, busy: live && a.busy, asks: inboxCards().filter((x) => x.kind === "ownerq" && x.tree === key).length, dead: !!a && a.dead }),
   } // committing — агент выполняет «коммит силами агента»
 }
 

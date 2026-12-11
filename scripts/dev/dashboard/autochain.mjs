@@ -367,15 +367,38 @@ export function testsDue(verdictTests, presetsFresh, fast = false) {
 /** Автопоезд выключен для одного слота (переключатель на его линии). */
 export const autoTrainOffFor = (key) => !!(settings.autoTrainOff && settings.autoTrainOff[key]);
 
+/** Слоты с разовым ручным запуском автопоезда (POST /api/autochain): работает при выключенном settings.autoTrain. */
+export const manualChain = new Set();
+
+/** Автопоезд разрешён для слота: глобально включён или запущен вручную для этой волны (если на слоте не выключен). */
+export const autoTrainActive = (key) => (!!settings.autoTrain || manualChain.has(key)) && !autoTrainOffFor(key);
+
+/** Разовый запуск автопоезда по кнопке владельца для одного слота без изменения глобальной settings.autoTrain. */
+export function startManualChain(key, why = "кнопка владельца") {
+    manualChain.add(key);
+    return autoChain(key, why);
+}
+
 /**
  * Один шаг автопоезда по слоту: поставить следующую непройденную станцию (см. шапку модуля). Ставит не больше одной
  * станции; дальше его позовёт итог поставленного прогона. why — причина толчка, попадает в журнал и ленту агента.
  */
 export async function autoChain(key, why, tries = 0) {
+    // Метка manualChain живёт ровно пока цепочка активна (поставлен прогон/ревью/коммит или отложен повтор).
+    // На любом выходе без нового шага (тупик, нет кода, все станции пройдены, лимит повторов, ошибка) finally её снимает.
+    let kept = false;
+    try {
+        return await autoChainStep(key, why, tries, () => { kept = true; });
+    }
+    finally {
+        if (!kept)
+            manualChain.delete(key);
+    }
+}
+
+async function autoChainStep(key, why, tries, keep) {
     // Перед перезапуском диспетчерской (drainState) новых прогонов не ставим: их пришлось бы снимать.
-    if (!settings.autoTrain || drainState())
-        return;
-    if (autoTrainOffFor(key))
+    if (!autoTrainActive(key) || drainState())
         return;
     const tr = treeByKey(key);
     if (!tr || tr.readOnly || /^orchestrator/.test(key) || !exists(tr.path))
@@ -384,8 +407,10 @@ export async function autoChain(key, why, tries = 0) {
     // Агент пишет код или идёт прогон — вердикт сейчас про чужой код: ждём (раз в 5 с, до получаса). Пинг агента
     // (pinging) занятостью не считается.
     if (busy || isSyncing(key)) {
-        if (tries < 360)
-            setTimeout(() => autoChain(key, why, tries + 1), 5000);
+        if (tries < 360) {
+            keep();
+            setTimeout(() => autoChain(key, why, tries + 1).catch((e) => console.error("автопоезд:", e.message)), 5000).unref();
+        }
         return;
     }
     // Свежий снимок одного слота: решение о станции — по нынешнему коду, а не по снимку до прогона.
@@ -435,6 +460,8 @@ export async function autoChain(key, why, tries = 0) {
             console.error("автопоезд:", e.message);
             return null;
         });
+        if (j)
+            keep();
         // Не поставилось и ворота не отказывали (сбой, дубль в полёте) — снять отметки этого кода, иначе станция
         // считалась бы поставленной и автопоезд ждал бы итога, которого не будет.
         if (!j && !refusedOnCode(key, t.fp)) {
@@ -547,7 +574,13 @@ export async function autoChain(key, why, tries = 0) {
         if (!once("review"))
             return;
         note("ревью", "review");
-        return startReview(key).catch((e) => console.error("автопоезд, ревью:", e.message));
+        const r = await startReview(key).catch((e) => {
+            console.error("автопоезд, ревью:", e.message);
+            return null;
+        });
+        if (r)
+            keep();
+        return r;
     }
     if (!["green", "notneeded"].includes(v.regress) && (t.regress || []).length) {
         if (!once("regress"))
@@ -593,7 +626,13 @@ export async function autoChain(key, why, tries = 0) {
     ) {
         if (!once("commit")) return;
         note("коммит: гарды, тесты, ревью «ЗА» и регресс зелёные — коммит силами агента", "commit");
-        return agentCommit(key).catch((e) => console.error("автопоезд, коммит:", e.message));
+        const r = await agentCommit(key).catch((e) => {
+            console.error("автопоезд, коммит:", e.message);
+            return null;
+        });
+        if (r && r.code === 200 && r.body && r.body.job)
+            keep();
+        return r;
     }
     // Все станции пройдены и папка чистая — автовлив сам проверит свои условия (auto-merge.mjs).
     const am = await autoMerge(key, why).catch((e) => ({ ok: false, why: e.message }));
@@ -805,13 +844,21 @@ export function waitWatch(now = Date.now()) {
  */
 export async function autoTrain(done) {
     try {
-        if (!settings.autoTrain || !(done.status === "ok" || (done.status === "fail" && onlyStagingRed(done.id))))
+        const okStatus = done.status === "ok" || (done.status === "fail" && onlyStagingRed(done.id));
+        if (!okStatus) {
+            if (done.tree)
+                manualChain.delete(done.tree);
             return;
+        }
         // Влив в staging: у остальных слотов сдвинулась база (регресс, конфликты). Пауза 10 с — дать снимку увидеть новый
         // staging, затем толкнуть влитые ветки (поезд — следующий вагон) и проверить готовых к автовливу.
         if (done.task === "merge" && done.status === "ok") {
             const branches = new Set(mergedBranches(done));
             const keys = ((snapNow() && snapNow().trees) || []).filter((t) => branches.has(t.branch)).map((t) => t.key);
+            for (const k of keys)
+                manualChain.delete(k);
+            if (!settings.autoTrain)
+                return;
             setTimeout(() => {
                 for (const k of keys)
                     autoChain(k, "после влива " + done.id).catch((e) => console.error("автопоезд после влива:", e.message));
@@ -820,11 +867,16 @@ export async function autoTrain(done) {
             return;
         }
         const tr = treeByKey(done.tree);
-        if (!tr || /^orchestrator/.test(tr.key) || tr.readOnly)
+        if (!tr || /^orchestrator/.test(tr.key) || tr.readOnly || !autoTrainActive(tr.key)) {
+            if (done.tree)
+                manualChain.delete(done.tree);
             return;
+        }
         await autoChain(tr.key, "после " + done.id);
     }
     catch (e) {
+        if (done && done.tree)
+            manualChain.delete(done.tree);
         console.error("автопоезд:", e.message);
     }
 }
@@ -837,7 +889,8 @@ export function nextHint(t) {
     const v = t && t.verdict;
     if (!v)
         return "";
-    const self = settings.autoTrain ? ": дашборд запустит сам и пришлёт результат, ты не запускай." : ": запустит владелец.";
+    const auto = t && t.key ? autoTrainActive(t.key) : !!settings.autoTrain;
+    const self = auto ? ": дашборд запустит сам и пришлёт результат, ты не запускай." : ": запустит владелец.";
     const okB = v.build === "ok" || v.build === "notneeded", okG = v.guards === "green" || v.guards === "notneeded";
     const okR = v.regress === "green" || v.regress === "notneeded", rv = (t.stages || []).find((x) => x.id === "review"), okRv = !rv || rv.done;
     if (!okB)
@@ -865,5 +918,5 @@ export function nextHint(t) {
         );
     if (selfCommitOn(settings))
         return prompt("station-commit-self", { wave: t.wagon || (t.wave ? String(t.wave).toUpperCase() : "WV-NNNN") });
-    return prompt("station-commit", { auto: settings.autoTrain && settings.autoCommit !== false ? " — автопоезд поставит его сам" : "" });
+    return prompt("station-commit", { auto: auto && settings.autoCommit !== false ? " — автопоезд поставит его сам" : "" });
 }

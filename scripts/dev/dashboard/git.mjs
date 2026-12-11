@@ -158,7 +158,8 @@ export async function trackedDirty(cwd, lines, head = "") {
     const hit = sig && dirtyCache.get(sig);
     if (hit)
         return hit;
-    const d = await git(cwd, ["diff", "--ignore-cr-at-eol", "--name-only", "HEAD"], 60000);
+    // --numstat считает diff по содержимому: на git старше 2.51.1 --name-only игнорирует --ignore-cr-at-eol (проверено на 2.43.0).
+    const d = await git(cwd, ["diff", "--ignore-cr-at-eol", "--numstat", "HEAD"], 60000);
     if (!d.ok)
         return { real: tracked.length, eolOnly: 0 };
     const real = Math.min(tracked.length, d.out.split("\n").filter(Boolean).length), r = { real, eolOnly: tracked.length - real };
@@ -175,12 +176,12 @@ export async function treeState(t) {
         return { ...t, exists: false };
     const [br, st, lr, last, tree] = await Promise.all([
         git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"]),
-        git(t.path, ["status", "--porcelain", "--untracked-files=all"], 60000),
+        git(t.path, ["status", "--porcelain", "--untracked-files=all"], 60000, true),
         git(t.path, ["rev-list", "--left-right", "--count", "staging...HEAD"]),
         git(t.path, ["log", "-1", "--format=%h%x09%s%x09%cr%x09%ct"]),
         git(t.path, ["rev-parse", "HEAD^{tree}"]),
     ]);
-    const lines = st.out ? st.out.split("\n") : [];
+    const lines = st.out ? st.out.split(/\r?\n/).filter(Boolean) : [];
     const { real: realDirty, eolOnly } = await trackedDirty(t.path, lines, tree.out);
     const [behind, ahead] = pairs(lr.out);
     const [h, subj, when, ct] = (last.out || "").split("\t");

@@ -43,14 +43,15 @@ export function modelsFor(state, harnessId, providerId) {
 /**
  * Модель роли после смены харнеса или провайдера: остаётся выбранное в форме (selected), если оно есть в новом
  * списке; иначе — сохранённое в настройке (prev), если оно там есть; иначе первая модель списка, а пустой список
- * даёт "" (у codex списка нет — человек впишет модель сам). next — список [{ id, label }] или строк.
+ * даёт "" (у codex списка нет — человек впишет модель сам). У необязательной роли первую модель не выбираем.
+ * next — список [{ id, label }] или строк.
  */
-export function mergeModels(prev, next, selected) {
+export function mergeModels(prev, next, selected, optional = false) {
     const ids = normModels(next).map((m) => m.id);
     for (const v of [selected, prev])
         if (v != null && v !== "" && ids.includes(String(v)))
             return String(v);
-    return ids[0] || "";
+    return optional ? "" : ids[0] || "";
 }
 
 /** Предупреждение о ключе провайдера: «нужен POLZA_AI_API_KEY», иначе пусто. */

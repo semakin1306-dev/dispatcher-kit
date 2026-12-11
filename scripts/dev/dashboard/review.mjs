@@ -8,7 +8,7 @@ import { S } from "./state.mjs";
 import { snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
 import { agents, itemById, push } from "./agents.mjs";
-import { runOnce, runtimeFor } from "../runtimes/index.mjs";
+import { runOnce, runtime, runtimeFor } from "../runtimes/index.mjs";
 import { PROJECT } from "../slots.mjs";
 import { moduleStates } from "../modules-catalog.mjs";
 import { enabled } from "./modules.mjs";
@@ -17,7 +17,7 @@ import { reviewRouteError } from "./loops.mjs";
 import { reportBlockOf } from "./protocol.mjs";
 import { isOrch, treeByKey } from "./trees.mjs";
 import { codeFp } from "./fingerprint.mjs";
-import { exists, git } from "./git.mjs";
+import { exists, git, waveOf } from "./git.mjs";
 import { addCard, ibId, inboxCards, saveInbox } from "./inbox.mjs";
 import { late, lateObject } from "./late.mjs";
 import { autoRelay, sendBatch } from "./relay.mjs";
@@ -53,19 +53,20 @@ export const REVIEW_MODELS = (key = "") => {
             return {};
         }
     })();
-    const em = epic.models || {}, er = epic.runtimes || {};
-    const base = PROJECT.agent.models || {}, projectRt = PROJECT.agent.runtimes || {};
-    const pick = (role, fallbackRole) => {
-        const m = typeof em[role] === "string" && em[role].trim() ? em[role].trim() : "";
-        return m || base[role] || base[fallbackRole] || "";
-    };
-    const rtName = (role, fallbackRole) => er[role] || projectRt[role] || er[fallbackRole] || projectRt[fallbackRole] || PROJECT.agent.runtime;
-    const a = pick("review", "review"), b = pick("reviewB", "review");
-    const out = [];
-    if (a) out.push({ name: "A", model: a, rt: runtimeFor(rtName("review", "review")) });
-    if (b) out.push({ name: "B", model: b, rt: runtimeFor(rtName("reviewB", "review")) });
-    return out;
+    return configuredReviewers(epic, PROJECT.agent);
 };
+
+export function configuredReviewers(epic, agent) {
+    const reviewers = [];
+    for (const [role, name] of [["review", "A"], ["reviewB", "B"]]) {
+        const baseRuntime = agent.runtimes?.[role] || agent.runtime;
+        const selectedRuntime = epic.runtimes?.[role] || baseRuntime;
+        const explicit = typeof epic.models?.[role] === "string" ? epic.models[role].trim() : "";
+        const model = explicit || (selectedRuntime === baseRuntime ? agent.models?.[role] : "") || "";
+        if (model) reviewers.push({ name, model, rt: runtime(selectedRuntime) });
+    }
+    return reviewers;
+}
 // Пробный вызов модели кворума перед ревью (BL-0211): упавшую не пишем «воздержался», а заменяем резервом.
 // Кеш на 30 минут: один и тот же сломанный маршрут не пробуем каждым ревью.
 const probeCache = new Map();
@@ -145,9 +146,9 @@ export async function reviewDiff(cwd, { max = REVIEW_DIFF_MAX, wave = "" } = {})
     return { what, stat: [stat, un ? "незакоммиченное:\n" + un : ""].filter(Boolean).join("\n"), patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
 }
 
-export function reviewContext(t) {
+export function reviewContext(t, branch = t.branch || t.plannedBranch) {
     let plan = "";
-    const pf = planFileOf(t);
+    const pf = planFileOf({ ...t, wave: t.wave || waveOf(branch) });
     if (pf) {
         plan = planBody(pf);
         if (plan.length > 4000)
@@ -230,7 +231,7 @@ export async function startReviewNow(key, force) {
             );
     }
     const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out;
-    const ctx = reviewContext(t);
+    const ctx = reviewContext(t, br);
     const diff = await reviewDiff(t.path, { wave: t.wagon || "" }).catch(() => null);
     const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
     const reviewers = REVIEW_MODELS(key),

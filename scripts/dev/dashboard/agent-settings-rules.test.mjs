@@ -22,6 +22,13 @@ test("провайдеры есть только у acp: у claude и codex вы
     assert.deepEqual(providersForHarness(null, "acp"), []);
 });
 
+test("необязательная роль Claude остаётся пустой и сохраняет явно заданную модель", () => {
+    const models = ["opus", "sonnet"];
+    assert.equal(mergeModels("", models, "", true), "");
+    assert.equal(mergeModels("sonnet", models, "", true), "sonnet");
+    assert.equal(mergeModels("", models, ""), "opus");
+});
+
 test("acp: модели выбранного провайдера — селект, строки и объекты приводятся к {id,label}", () => {
     assert.deepEqual(modelsFor(API, "acp", "polza"), { kind: "select", options: [{ id: '["polza","deepseek/deepseek-v4.1-flash"]', label: "DeepSeek 4.1 Flash (Polza)" }] });
     assert.deepEqual(modelsFor(API, "acp", "openrouter"), { kind: "select", options: [{ id: "anthropic/claude-opus", label: "anthropic/claude-opus" }] });

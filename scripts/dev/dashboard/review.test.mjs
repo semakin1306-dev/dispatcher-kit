@@ -24,6 +24,24 @@ before(async () => {
     R = await import("./review.mjs");
 });
 
+test("ревью A с Codex запускается со штатной моделью, если имя модели пустое", () => {
+    const project = { agent: { runtime: "codex", models: { review: "" } } };
+    const [reviewer] = R.reviewerModels({}, project);
+    assert.equal(reviewer.name, "A");
+    assert.equal(reviewer.rt.name, "codex");
+    assert.equal(reviewer.model, "");
+    assert.ok(!reviewer.rt.onceCommand({ model: reviewer.model }).args.includes("-m"));
+});
+
+test("эпик с Codex не передаёт ему модель Claude, а настройки ревью Claude прежние", () => {
+    const project = { agent: { runtime: "claude", models: { review: "sonnet" } } };
+    const selected = (epic) => R.reviewerModels(epic, project).map(({ name, model, rt }) => [name, model, rt.name]);
+    assert.deepEqual(selected({}), [["A", "sonnet", "claude"], ["B", "sonnet", "claude"]]);
+    const runtimes = { review: "codex" };
+    assert.deepEqual(selected({ runtimes })[0], ["A", "", "codex"]);
+    assert.deepEqual(selected({ runtimes, models: { review: "gpt-6.2-sol" } })[0], ["A", "gpt-6.2-sol", "codex"]);
+});
+
 const writeLog = (id, lines) => {
     fs.mkdirSync(path.join(DATA, "logs"), { recursive: true });
     fs.writeFileSync(path.join(DATA, "logs", id + ".log"), lines.join("\n"));

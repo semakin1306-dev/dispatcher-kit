@@ -5,7 +5,7 @@
 // их читают при следующем запуске агента. Настройки ролей пишутся в конфиг проекта и требуют перезапуска службы.
 import { $, call, esc, SPIN, toast } from "./core.js";
 import { refresh } from "./data.js";
-import { mergeModels, modelsFor, modelsOfProvider, pickProvider, providerOfRoute, providersForHarness, warnForProvider } from "./agent-settings-rules.js";
+import { configuredModel, mergeModels, modelsFor, modelsOfProvider, pickProvider, providerOfRoute, providersForHarness, warnForProvider } from "./agent-settings-rules.js";
 
 // Роли и подписи: ключи — как в контракте API (models: { orch, slot, review }).
 const ROLES = [["orch", "Оркестратор"], ["slot", "Слоты"], ["review", "Ревью A"], ["reviewB", "Ревью Б"], ["visual", "UI-аудит"]];
@@ -166,7 +166,7 @@ function loadRoles() {
         const provs = providersForHarness(cfg.providers, rt);
         FORM.roleProv[role] = pickProvider(provs, curProv[role] || providerOfRoute(saved[role]));
         const opts = rt === "acp" ? modelsOfProvider(provs, FORM.roleProv[role]) : modelsFor(cfg, rt, "").options;
-        FORM.models[role] = mergeModels(saved[role], opts, saved[role]);
+        FORM.models[role] = configuredModel(rt, opts, saved[role]);
     }
 }
 
@@ -228,7 +228,7 @@ function setupEpic(prefer = "") {
         const provs = providersForHarness(cfg.providers, rt);
         FORM.epicProv[role] = pickProvider(provs, providerOfRoute(aM[role] || curM[role]));
         const opts = rt === "acp" ? modelsOfProvider(provs, FORM.epicProv[role]) : modelsFor(cfg, rt, "").options;
-        FORM.epicModels[role] = mergeModels(aM[role] || curM[role], opts, aM[role] || curM[role]);
+        FORM.epicModels[role] = configuredModel(rt, opts, aM[role] || curM[role]);
     }
 }
 

@@ -53,6 +53,11 @@ export function mergeModels(prev, next, selected) {
     return ids[0] || "";
 }
 
+/** Свободный ввод Codex сохраняет модель из конфига без сверки с каталогом. */
+export function configuredModel(harness, options, value) {
+    return harness === "codex" ? String(value ?? "") : mergeModels(value, options, value);
+}
+
 /** Предупреждение о ключе провайдера: «нужен POLZA_AI_API_KEY», иначе пусто. */
 export function warnForProvider(provider) {
     const env = provider && provider.requiresEnv;

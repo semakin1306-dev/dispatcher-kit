@@ -104,6 +104,7 @@ import { enabled, onModuleBoot, startModules } from "./modules.mjs"
 import { standDeployDue } from "./train-rules.mjs"
 import { latest, standBatchDecision } from "./deploy-batch-rules.mjs"
 import { lostStagingMerges } from "./staging-watch-rules.mjs"
+import { installShutdown } from "./shutdown.mjs"
 
 // ── папка данных и файлы состояния ──
 fs.mkdirSync(LOGS, { recursive: true })
@@ -196,7 +197,9 @@ const noteExit = (extra) => {
 }
 process.on("exit", (code) => noteExit({ code }))
 process.on("uncaughtExceptionMonitor", (err, origin) => noteExit({ err, origin, code: 1 }))
-for (const sig of ["SIGBREAK", "SIGHUP"]) { try { process.on(sig, () => { noteExit({ signal: sig, code: 0 }); process.exit(0) }) } catch { /* сигнала нет на этой ОС */ } }
+// Единая остановка по сигналам (SIGINT, SIGTERM, SIGHUP, SIGBREAK — где есть на ОС): синхронно снять деревья прогонов
+// и агентов в главном потоке, дописать журналы и только потом выйти.
+installShutdown({ procs, agents, noteExit, flushRuns, flushSync })
 // очередь к ssh переполнена — событие не чаще раза в 30 с, иначе журнал эпика забьётся одинаковыми строками
 setSshGateHook((x) => { const now = Date.now(); if (now - (setSshGateHook.last || 0) < 30000) return; setSshGateHook.last = now; logEvent("ssh.gate", x) })
 const pulseRec = (lagMs) => ({ at: Date.now(), pid: process.pid, port: PORT, sha: CODE_SHA, startedAt: BOOT_STARTED, lagMs })
@@ -857,11 +860,3 @@ S.server = http.createServer(async (req, res) => {
 })
 S.server.listen(PORT, HOST, () => console.log(`Диспетчерская: http://${HOST}:${PORT}  (данные: ${fwd(DATA)})`))
 S.server.on("error", (e) => { console.error(e.code === "EADDRINUSE" ? `Порт ${PORT} занят — диспетчерская уже запущена? http://${HOST}:${PORT}` : e.message); process.exit(1) })
-// Ctrl+C и SIGTERM (остановка службой systemd, docker stop): дети (прогоны, агенты) снимаются деревом, очередь прогонов
-// и файлы состояния дописываются синхронно. Раньше SIGTERM выходил сразу, без этого — сироты и недописанные журналы.
-for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => {
-  noteExit({ signal: sig, code: 0 })
-  for (const c of procs.values()) killTree(c)
-  for (const a of agents.values()) if (!a.dead) killAgent(a)
-  flushRuns(true); flushSync(); process.exit(0)
-})

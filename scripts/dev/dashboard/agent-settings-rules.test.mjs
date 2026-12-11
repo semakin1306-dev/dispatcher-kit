@@ -2,7 +2,7 @@
 // при смене харнеса/провайдера и предупреждение о ключе провайдера.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergeModels, modelsFor, modelsOfProvider, pickProvider, providerOfRoute, providersForHarness, warnForProvider } from "./ui/agent-settings-rules.js";
+import { configuredModel, mergeModels, modelsFor, modelsOfProvider, pickProvider, providerOfRoute, providersForHarness, warnForProvider } from "./ui/agent-settings-rules.js";
 
 const API = {
     providers: [
@@ -73,4 +73,12 @@ test("модели провайдера: [{id,label}], неизвестный п
     assert.deepEqual(modelsOfProvider(API.providers, "polza"), [{ id: '["polza","deepseek/deepseek-v4.1-flash"]', label: "DeepSeek 4.1 Flash (Polza)" }]);
     assert.deepEqual(modelsOfProvider(API.providers, "нет-такого"), []);
     assert.deepEqual(modelsOfProvider(null, "polza"), []);
+});
+test("загрузка настроек Codex сохраняет модель со свободным вводом, а Claude использует каталог", () => {
+    const codex = modelsFor({}, "codex");
+    const claude = modelsFor({ models: { claude: ["opus", "sonnet"] } }, "claude");
+    assert.equal(configuredModel("codex", codex.options, "gpt-6.2-sol"), "gpt-6.2-sol");
+    assert.equal(configuredModel("codex", codex.options, ""), "");
+    assert.equal(configuredModel("claude", claude.options, "sonnet"), "sonnet");
+    assert.equal(configuredModel("claude", claude.options, "unknown"), "opus");
 });

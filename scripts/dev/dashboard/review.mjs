@@ -8,7 +8,7 @@ import { S } from "./state.mjs";
 import { snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
 import { agents, itemById, push } from "./agents.mjs";
-import { runOnce, runtimeFor } from "../runtimes/index.mjs";
+import { runOnce, runtime, runtimeFor } from "../runtimes/index.mjs";
 import { PROJECT } from "../slots.mjs";
 import { moduleStates } from "../modules-catalog.mjs";
 import { enabled } from "./modules.mjs";
@@ -53,19 +53,28 @@ export const REVIEW_MODELS = (key = "") => {
             return {};
         }
     })();
+    return reviewerModels(epic, PROJECT);
+};
+
+export function reviewerModels(epic, project) {
     const em = epic.models || {}, er = epic.runtimes || {};
-    const base = PROJECT.agent.models || {}, projectRt = PROJECT.agent.runtimes || {};
+    const base = project.agent.models || {}, projectRt = project.agent.runtimes || {};
     const pick = (role, fallbackRole) => {
         const m = typeof em[role] === "string" && em[role].trim() ? em[role].trim() : "";
         return m || base[role] || base[fallbackRole] || "";
     };
-    const rtName = (role, fallbackRole) => er[role] || projectRt[role] || er[fallbackRole] || projectRt[fallbackRole] || PROJECT.agent.runtime;
+    const rtName = (role, fallbackRole) => er[role] || projectRt[role] || er[fallbackRole] || projectRt[fallbackRole] || project.agent.runtime;
     const a = pick("review", "review"), b = pick("reviewB", "review");
     const out = [];
-    if (a) out.push({ name: "A", model: a, rt: runtimeFor(rtName("review", "review")) });
-    if (b) out.push({ name: "B", model: b, rt: runtimeFor(rtName("reviewB", "review")) });
+    const primaryRt = rtName("review", "review");
+    if (primaryRt === "codex") {
+        const projectUsesCodex = (projectRt.review || project.agent.runtime) === "codex";
+        const model = em.review?.trim() || (projectUsesCodex ? a : "");
+        out.push({ name: "A", model, rt: runtime("codex") });
+    } else if (a) out.push({ name: "A", model: a, rt: runtimeFor(primaryRt, project) });
+    if (b) out.push({ name: "B", model: b, rt: runtimeFor(rtName("reviewB", "review"), project) });
     return out;
-};
+}
 // Пробный вызов модели кворума перед ревью (BL-0211): упавшую не пишем «воздержался», а заменяем резервом.
 // Кеш на 30 минут: один и тот же сломанный маршрут не пробуем каждым ревью.
 const probeCache = new Map();
@@ -302,6 +311,7 @@ export async function startReviewNow(key, force) {
                 const picked = await runWithFallback({
                     role: rv.name === "B" ? "reviewB" : "review",
                     primary: rv.model,
+                    useDefault: rv.name === "A" && rv.rt.name === "codex",
                     epic: epicAgent,
                     run: async (m) => {
                         const once = () => runOnce({

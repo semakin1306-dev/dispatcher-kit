@@ -7,10 +7,11 @@ import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { coreHeaders, pageWithToken, pickProject, projectInUrl } from "./proxy.mjs"
+import { bodyLimitOf, coreHeaders, MAX_BODY, pageWithToken, pickProject, projectInUrl, readRaw } from "./proxy.mjs"
 import { BACKOFF_MS, backoffMs, coreEnv } from "./cores.mjs"
 import { freePort, installFakeClaude } from "../../../test/fixtures/fake-runtime.mjs"
 
@@ -54,6 +55,26 @@ test("окружение ядра: свои проект, порт и данны
     DASH_PORT: "4801", DASH_DATA: "/a-wt/_dashboard", DASH_START_REASON: "r",
   })
   assert.deepEqual([1, 2, 3, 99].map(backoffMs), [BACKOFF_MS[0], BACKOFF_MS[1], BACKOFF_MS[2], BACKOFF_MS.at(-1)])
+})
+
+test("proxy.mjs: лимиты bodyLimitOf, readRaw сливает остаток сверх предела и даёт 413, pageWithToken правит оба вида кавычек", async () => {
+  assert.ok(bodyLimitOf("/api/attach") >= 12 * 1024 * 1024)
+  assert.ok(bodyLimitOf("/api/attach?t=1") >= 12 * 1024 * 1024)
+  assert.equal(bodyLimitOf("/api/settings"), MAX_BODY)
+  assert.equal(pageWithToken("const TOKEN = 'aaa111';", "aaa111", "bbb222"), "const TOKEN = 'bbb222';")
+  const { PassThrough } = await import("node:stream")
+  const req = new PassThrough()
+  const p = readRaw(req, 100)
+  req.write(Buffer.alloc(60, 0x41))
+  req.write(Buffer.alloc(60, 0x42))
+  await assert.rejects(p, (e) => e && e.code === 413)
+  assert.equal(req.destroyed, false, "readRaw не должен рвать поток при 413")
+  let ended = false
+  req.once("end", () => { ended = true })
+  req.write(Buffer.alloc(500, 0x43))
+  req.end()
+  await new Promise((r) => setImmediate(r))
+  assert.equal(ended, true, "остаток тела должен сливаться до end")
 })
 
 // ───────────────────────────── сквозной прогон ─────────────────────────────
@@ -178,6 +199,62 @@ test("хаб на двух проектах: пересылка, сводка, �
     assert.equal((await post("/api/drain", { on: false }, { ...A, "x-dash-token": "" })).code, 403)
     const ok = await post("/api/drain", { on: false }, A)
     assert.equal(ok.code, 200, JSON.stringify(ok.body)); assert.equal(typeof ok.body.idle, "boolean", "ответ ядра")
+  })
+
+  await t.test("лимит тела и /shard через реальный хаб: 2 МиБ на /api/attach проходит, обычный маршрут > 1 МиБ — стабильно 413 без RST, /shard получает токен хаба", async () => {
+    // 1. Вложение 2 МиБ (валидная сигнатура PNG) проходит через реальный hub/server.mjs в ядро alpha.
+    const png = Buffer.alloc(2 * 1024 * 1024, 0x41)
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png)
+    const up = await fetch(B + "/p/alpha/api/attach", { method: "POST", headers: { "x-dash-token": token }, body: png, signal: AbortSignal.timeout(60000) })
+    assert.equal(up.status, 200, "2 МиБ на /api/attach должен проходить через хаб, не 413")
+    const upBody = await up.json()
+    assert.equal(upBody.ok, true)
+
+    // 2. Обычный маршрут > 1 МиБ через реальный hub/server.mjs стабильно даёт 413 (формат send + connection: close).
+    const big = Buffer.alloc(2 * 1024 * 1024, 0x42)
+    const rej = await fetch(B + "/p/alpha/api/drain", { method: "POST", headers: { "x-dash-token": token }, body: big, signal: AbortSignal.timeout(60000) })
+    assert.equal(rej.status, 413)
+    assert.equal(rej.headers.get("content-type"), "application/json; charset=utf-8")
+    assert.equal(rej.headers.get("cache-control"), "no-store")
+    assert.equal(rej.headers.get("connection"), "close")
+    const rejBody = await rej.json()
+    assert.match(rejBody.error, /слишком большое тело/)
+
+    // 3. Медленный клиент продолжает слать тело после превышения 1 МиБ: хаб сливает остаток и не рвёт сокет (нет EPIPE/ECONNRESET).
+    const slow = await new Promise((resolve, reject) => {
+      const sock = net.connect({ host: "127.0.0.1", port: HUB, allowHalfOpen: true })
+      const total = MAX_BODY + 256 * 1024
+      const head = `POST /p/alpha/api/drain HTTP/1.1\r\nHost: 127.0.0.1:${HUB}\r\nx-dash-token: ${token}\r\nContent-Length: ${total}\r\n\r\n`
+      const first = Buffer.alloc(MAX_BODY + 64 * 1024, 0x43)
+      const tail = Buffer.alloc(64 * 1024, 0x44)
+      let resp = "", sent = first.length, err = null
+      sock.on("data", (d) => { resp += d.toString("utf8") })
+      sock.on("error", (e) => { err = e })
+      sock.on("close", (hadErr) => resolve({ resp, err, hadErr }))
+      sock.write(head)
+      sock.write(first)
+      const iv = setInterval(() => {
+        if (sock.destroyed || sent >= total) { clearInterval(iv); if (!sock.destroyed) sock.end(); return }
+        const n = Math.min(tail.length, total - sent)
+        sent += n
+        sock.write(tail.subarray(0, n))
+      }, 30)
+      setTimeout(() => { clearInterval(iv); sock.destroy(); reject(new Error("таймаут ожидания 413")) }, 10000).unref()
+    })
+    assert.equal(slow.err, null, "сокет с непрочитанным хвостом не должен получать RST/EPIPE: " + (slow.err && slow.err.code))
+    assert.equal(slow.hadErr, false, "соединение должно закрыться чисто (FIN), без ошибки")
+    assert.match(slow.resp, /^HTTP\/1\.1 413 /m)
+    assert.match(slow.resp, /connection: close/i)
+    assert.match(slow.resp, /слишком большое тело/)
+
+    // 4. GET /p/alpha/shard через реальный хаб подменяет токен ядра на токен хаба, и POST с этой страницы проходит.
+    const sh = await get("/p/alpha/shard")
+    assert.equal(sh.code, 200)
+    const m = /const TOKEN = "([^"]+)"/.exec(String(sh.body))
+    assert.ok(m, "в странице /shard должен быть TOKEN")
+    assert.equal(m[1], token, "/shard должен получать токен хаба вместо токена ядра")
+    const fromShard = await post("/api/drain", { on: false }, { "x-dash-token": m[1], referer: B + "/p/alpha/shard" })
+    assert.equal(fromShard.code, 200, "POST со страницы /p/alpha/shard должен проходить через хаб")
   })
 
   // слот с папкой в каждом проекте: команды — с --project, как их зовёт человек из папки дома

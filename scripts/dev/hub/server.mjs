@@ -37,6 +37,29 @@ const send = (res, code, body, type = "application/json; charset=utf-8") => {
   res.writeHead(code, { "content-type": type, "cache-control": "no-store" })
   res.end(typeof body === "string" ? body : JSON.stringify(body))
 }
+/** Ответ 413 в формате send с connection: close: ответ уходит сразу, остаток тела сливается до end или таймаута. */
+const send413 = (req, res, err, drainMs = 2000) => {
+  const payload = Buffer.from(JSON.stringify({ error: String((err && err.message) || err) }))
+  res.writeHead(413, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "content-length": payload.length, connection: "close" })
+  res.write(payload)
+  req.resume()
+  let closed = false
+  const finish = (force) => {
+    if (closed) return
+    closed = true
+    clearTimeout(timer)
+    if (!res.writableEnded) res.end()
+    if (force && req.socket && !req.socket.destroyed) req.socket.destroy()
+  }
+  const timer = setTimeout(() => finish(true), drainMs)
+  timer.unref()
+  if (req.readableEnded || req.complete) finish(false)
+  else {
+    req.once("end", () => finish(false))
+    req.once("close", () => finish(false))
+    req.once("error", () => finish(false))
+  }
+}
 const okHost = (req) => [`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(req.headers.host || "")
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
 
@@ -86,7 +109,8 @@ const server = http.createServer(async (req, res) => {
     await forward(req, res, core, pick.path, { hubToken: HUB_TOKEN })
   } catch (e) {
     if (res.headersSent) { res.destroy(); return }
-    send(res, e.code === 413 ? 413 : 502, { error: String((e && e.message) || e) })
+    if (e.code === 413) { send413(req, res, e); return }
+    send(res, 502, { error: String((e && e.message) || e) })
   }
 })
 

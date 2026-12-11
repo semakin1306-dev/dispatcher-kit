@@ -35,7 +35,7 @@ import { inboxCards } from "./inbox.mjs";
 import { addJob, jobList, keepLastJobs, nextSeq } from "./jobs.mjs";
 import { acceptAsk, acceptAutoRun, remCheck, remJobDone } from "./accept.mjs";
 import { agents, push, recordRelay, slotOf } from "./agents.mjs";
-import { autoChain, autoTrain, runTask } from "./autochain.mjs";
+import { autoChain, autoTrain, autoTrainActive, manualChain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
 import { SPLIT_LANE, coordinatorStep, envPrefix, planSplit, procsEnv, recordTimes, splitCfg } from "./split.mjs";
 import { ANSI, DATA, DRY, FINAL, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
@@ -988,7 +988,7 @@ export async function runJob(job) {
         fpEnd: job.fpEnd || null,
         summary: (job.summary || "").slice(0, 160),
     });
-    if (job.task === "review" && job.status === "ok" && settings.autoTrain)
+    if (job.task === "review" && job.status === "ok" && autoTrainActive(job.tree))
         setTimeout(() => autoChain(job.tree, "ревью «ЗА»").catch((e) => console.error("автопоезд после ревью:", e.message)), 3000);
     if (job.task === "merge" && job.status === "ok") {
         setTimeout(() => orchFollow("влив " + job.id).catch((e) => console.error("папка оркестратора:", e.message)), 1000);
@@ -1124,6 +1124,8 @@ export async function runJob(job) {
     }
     if (job.status === "ok" && !part)
         setTimeout(() => autoTrain(job), 3000);
+    else if (!part && job.tree)
+        manualChain.delete(job.tree);
     out.end(`\n── ${job.status} (код ${code}) за ${Math.round((job.endedAt - job.startedAt) / 1000)} с ──\n`);
     save();
 }

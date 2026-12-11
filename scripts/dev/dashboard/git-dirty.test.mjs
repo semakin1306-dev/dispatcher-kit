@@ -63,3 +63,29 @@ test("чистая папка — без вызова diff и без запис�
     assert.deepEqual([s.dirtyTracked, s.eolOnly], [0, 0]);
     assert.equal(dirtyCache.size, 0);
 });
+
+test("один unstaged-файл alpha.txt: ведущий пробел status не съедается, кеш и staleRisk видят alpha.txt", async () => {
+    const r2 = path.join(TMP, "repo-porcelain");
+    fs.mkdirSync(r2);
+    const g2 = (...a) => execFileSync("git", a, { cwd: r2, encoding: "utf8" });
+    g2("init", "-q", "-b", "staging");
+    g2("config", "core.autocrlf", "false");
+    g2("config", "user.email", "t@t");
+    g2("config", "user.name", "t");
+    fs.writeFileSync(path.join(r2, "alpha.txt"), "one\n");
+    g2("add", ".");
+    g2("commit", "-qm", "init");
+    g2("checkout", "-qb", "dev/wv-0001-alpha");
+    g2("checkout", "-q", "staging");
+    fs.writeFileSync(path.join(r2, "alpha.txt"), "staging\n");
+    g2("commit", "-qam", "staging edit");
+    g2("checkout", "-q", "dev/wv-0001-alpha");
+    fs.writeFileSync(path.join(r2, "alpha.txt"), "work\n");
+    assert.equal(g2("status", "--porcelain"), " M alpha.txt\n");
+    dirtyCache.clear();
+    const s = await treeState({ key: "s1", path: r2 });
+    assert.equal(s.dirtyTracked, 1);
+    assert.equal(s.eolOnly, 0);
+    assert.equal(dirtyCache.size, 1, "dirtyCache должен получить запись для alpha.txt (без ENOENT на lpha.txt)");
+    assert.deepEqual(s.staleRisk, ["alpha.txt"], "staleOverlap должен разобрать полное имя alpha.txt");
+});

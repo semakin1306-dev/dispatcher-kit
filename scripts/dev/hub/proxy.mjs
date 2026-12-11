@@ -8,9 +8,12 @@
 // запрос хаб пускает только со своим токеном и подставляет токен ядра. Так браузер знает один токен, вкладка переживает
 // перезапуск ядра (новый токен ядра хаб берёт сам), а чужая вкладка без токена хаба не дойдёт до ядра.
 import http from "node:http"
+import { ATTACH_MAX } from "../dashboard/attach-limits.mjs"
 
-/** Тело изменяющего запроса больше этого — отказ (ядро само рвёт тела больше 20 000 знаков). */
+/** Тело изменяющего запроса больше этого — отказ (для /api/attach действует предел ATTACH_MAX). */
 export const MAX_BODY = 1 << 20
+/** Предел тела запроса для пути ядра: для /api/attach — ATTACH_MAX, для остальных — MAX_BODY. */
+export const bodyLimitOf = (path) => (/^\/api\/attach(\?|$)/.test(path) ? Math.max(MAX_BODY, ATTACH_MAX) : MAX_BODY)
 const ID_IN_PATH = /^\/p\/([a-z][a-z0-9-]{0,39})(\/.*)?$/
 
 /** Проект в адресе: ?project= или путь /p/<id>/…; → { id, path } (path — адрес для ядра) или null. */
@@ -43,12 +46,26 @@ export function pickProject(req, url, ids) {
   return { id, path }
 }
 
-/** Прочитать тело запроса целиком (изменяющие запросы малы; буфер нужен для повтора с новым токеном ядра). */
-export const readRaw = (req) => new Promise((resolve, reject) => {
-  const parts = []; let n = 0
-  req.on("data", (d) => { n += d.length; if (n > MAX_BODY) { reject(Object.assign(new Error("слишком большое тело запроса"), { code: 413 })); req.destroy(); return } parts.push(d) })
-  req.on("end", () => resolve(Buffer.concat(parts)))
-  req.on("error", reject)
+/** Прочитать тело запроса целиком (буфер нужен для повтора с новым токеном ядра); сверх limit — отказ 413. */
+export const readRaw = (req, limit = MAX_BODY) => new Promise((resolve, reject) => {
+  const parts = []; let n = 0, done = false
+  const onData = (d) => {
+    if (done) return
+    n += d.length
+    if (n > limit) {
+      done = true; parts.length = 0
+      req.removeListener("data", onData)
+      // остаток тела сливается без req.destroy(): закрытие сокета с непрочитанными данными даёт RST
+      req.resume()
+      reject(Object.assign(new Error("слишком большое тело запроса"), { code: 413 }))
+      return
+    }
+    parts.push(d)
+  }
+  req.on("data", onData)
+  req.on("end", () => { if (!done) { done = true; resolve(Buffer.concat(parts)) } })
+  req.on("error", (e) => { if (!done) { done = true; reject(e) } })
+  req.on("aborted", () => { if (!done) { done = true; reject(new Error("запрос оборван")) } })
 })
 
 /** Заголовки для ядра: Host — ядра, проект и токен хаба не уходят, токен ядра — только если хаб его подставил. */
@@ -60,8 +77,12 @@ export function coreHeaders(headers, { port, token = "" }) {
   return out
 }
 
-/** Подставить в страницу ядра токен хаба вместо токена ядра. */
-export const pageWithToken = (html, coreToken, hubToken) => coreToken ? String(html).split('content="' + coreToken + '"').join('content="' + hubToken + '"') : String(html)
+/** Подставить в HTML-страницу ядра токен хаба вместо токена ядра (и в meta content="…", и в JS-строке "…"). */
+export const pageWithToken = (html, coreToken, hubToken) => {
+  const s = String(html)
+  if (!coreToken) return s
+  return s.split('"' + coreToken + '"').join('"' + hubToken + '"').split("'" + coreToken + "'").join("'" + hubToken + "'")
+}
 
 /** Один запрос к ядру. → Promise<http.IncomingMessage>. */
 export function coreRequest({ port, method, path, headers, body = null, signal }) {
@@ -74,16 +95,15 @@ export function coreRequest({ port, method, path, headers, body = null, signal }
 }
 
 const readAll = (res) => new Promise((resolve, reject) => { const p = []; res.on("data", (d) => p.push(d)); res.on("end", () => resolve(Buffer.concat(p))); res.on("error", reject) })
-const isPage = (path) => /^\/(index\.html)?(\?|$)/.test(path)
 
 /**
- * Переслать запрос в ядро core (Core из cores.mjs). Страница — буфером с подменой токена; остальное, включая поток
- * событий /api/events, — потоком, без буфера. Ядро ответило «нет токена запуска» — его токен сменился (перезапуск):
- * хаб перечитывает токен и повторяет запрос один раз.
+ * Переслать запрос в ядро core (Core из cores.mjs). Любой HTML-ответ ядра на GET — буфером с подменой токена
+ * (главная страница, /shard и другие страницы с __TOKEN__); остальное, включая /api/events, — потоком, без буфера.
+ * Ядро ответило «нет токена запуска» — его токен сменился (перезапуск): хаб перечитывает токен и повторяет запрос.
  */
 export async function forward(req, res, core, path, { hubToken }) {
   const write = req.method !== "GET" && req.method !== "HEAD"
-  const body = write ? await readRaw(req) : null
+  const body = write ? await readRaw(req, bodyLimitOf(path)) : null
   const ac = new AbortController()
   res.on("close", () => { if (!res.writableEnded) ac.abort() })
   const once = () => coreRequest({ port: core.port, method: req.method, path, headers: coreHeaders(req.headers, { port: core.port, token: write ? core.token : "" }), body, signal: ac.signal })
@@ -93,7 +113,7 @@ export async function forward(req, res, core, path, { hubToken }) {
     if (!/нет токена запуска/.test(text) || !(await core.refreshToken())) return send(res, 403, text, up.headers)
     up = await once()
   }
-  if (isPage(path) && req.method === "GET" && /text\/html/.test(String(up.headers["content-type"] || ""))) {
+  if (req.method === "GET" && /text\/html/i.test(String(up.headers["content-type"] || ""))) {
     const html = pageWithToken((await readAll(up)).toString("utf8"), core.token, hubToken)
     return send(res, up.statusCode, html, up.headers)
   }

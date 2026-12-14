@@ -10,7 +10,9 @@
 
 | | |
 |---|---|
-| Репозиторий | `~/wt/dispatcher-kit` (канон; `gitea-home:owner/dispatcher-kit.git`). `~/wt/_dispatcher-src` — архив, не править |
+
+| Репозиторий | `~/wt/dispatcher-kit` (канон; `gitea:user/dispatcher-kit.git`). `~/wt/_dispatcher-src` — архив, не править |
+
 | Тесты | `node --test scripts/dev/dashboard/*.test.mjs test/*.test.mjs` — правка правила идёт с тестом на это правило |
 | Реестр эпиков | `~/wt/_epics/epics.json` — **не менять**, это не задача этой сессии |
 | Папки прогонов | `~/wt/_dashboard` — только чтение, если нужно посмотреть живые данные |

@@ -52,9 +52,11 @@ const running = rows.filter((x) => !x.en);
 const durs = done.map((x) => x.dur);
 const noV = done.filter((x) => !x.verdict);
 const bVotes = done.flatMap((x) => x.votes.filter((v) => v.name === "B"));
+
 // «Не понадобился» — не воздержание: второй голос не запускали или погасили, потому что A дал «ЗА» без риска.
 const bSkipped = bVotes.filter((v) => v.skipped).length;
 const bAbstain = bVotes.filter((v) => !v.verdict && !v.skipped).length;
+
 const vVotes = done.flatMap((x) => x.votes.filter((v) => v.name === "V"));
 // R7: доля rework — деревья, которым понадобилось больше одного ревью; находки — структурные замечания A/B.
 const perTree = new Map();
@@ -69,7 +71,9 @@ const report = {
     summary: {
         done: done.length, medianMin: mins(median(durs)), p90Min: mins(p90(durs)), maxMin: mins(Math.max(0, ...durs)),
         noVerdict: noV.length, bVotes: bVotes.filter((v) => v.verdict).length, bTotal: bVotes.length,
+
         bSkipped, bAbstain,
+
         vVotes: vVotes.filter((v) => v.verdict).length, vTotal: vVotes.length,
         findings, trees: perTree.size, reworkTrees: [...perTree.values()].filter((n) => n > 1).length,
     },
@@ -93,10 +97,12 @@ if (running.length) {
             " · дифф " + (x.j.size || "—") + " · без вывода " + (x.j.lastOutAt ? mins(Date.now() - x.j.lastOutAt) + " мин" : "—"));
 }
 P("\nИтог: " + done.length + " завершено · медиана " + report.summary.medianMin + " мин · p90 " + report.summary.p90Min + " · максимум " + report.summary.maxMin + " · без вердикта " + noV.length);
+
 P("Кворум: B голосов " + report.summary.bVotes + "/" + report.summary.bTotal +
     (report.summary.bSkipped ? " · не понадобился " + report.summary.bSkipped : "") +
     (report.summary.bAbstain ? " · воздержался " + report.summary.bAbstain : "") +
     " · V " + report.summary.vVotes + "/" + report.summary.vTotal);
+
 P("Находки: " + report.summary.findings + " · повторных ревью (rework): " + report.summary.reworkTrees + " из " + report.summary.trees + " деревьев");
 P("\nПоследние:");
 for (const x of report.last)

@@ -286,6 +286,23 @@ export async function startReviewNow(key, force) {
                 }
             }
             // Пробный вызов каждой модели кворума: упавшую заменяем резервом роли и говорим об этом в вердикте (BL-0211).
+            for (const rv of list) {
+                const pr = await probeReviewer({ model: rv.model, rt: rv.rt, cwd: t.path });
+                if (pr.ok)
+                    continue;
+                const fb = fallbackModel(rv.name === "B" ? "reviewB" : "review", epicAgent);
+                if (fb && fb !== rv.model) {
+                    write("проба ревьюера " + rv.name + " (" + rv.model + ") не прошла: " + pr.why + " — заменяю резервом " + fb + "\n");
+                    logEvent("review.probe.replaced", { tree: key, reviewer: rv.name, from: rv.model, to: fb, why: pr.why });
+                    rv.replaced = rv.model;
+                    rv.model = fb;
+                    (job.probeNotes = job.probeNotes || []).push(rv.name + " " + rv.replaced + "→" + fb + " (проба: " + pr.why + ")");
+                }
+                else {
+                    write("проба ревьюера " + rv.name + " (" + rv.model + ") не прошла: " + pr.why + " — резерва нет\n");
+                    logEvent("review.probe.fail", { tree: key, reviewer: rv.name, model: rv.model, why: pr.why });
+                }
+            }
             // Кворум: A и B идут параллельно — второй голос не должен ждать первого. Если A сразу «ЗА» и риска нет,
             // B гасим: его ответ уже не нужен, а время и токены сэкономлены (раньше B запускался только после A).
             const reviewerJob = (rv) => runWithFallback({
@@ -336,9 +353,11 @@ export async function startReviewNow(key, force) {
                 logEvent("review.second.stop", { tree: key, id: job.id, reviewer: name });
             };
             for (const rv of list) {
+
                 // A запускает остальные голоса сразу, не дожидаясь своего вердикта.
                 if (rv.name === "A") for (const other of list) if (other !== rv) startReviewer(other);
                 const picked = await startReviewer(rv);
+
                 const r = picked.result;
                 if (picked.usedFallback) write("резерв ревьюера " + rv.name + ": " + picked.model + "\n");
                 answers.push({ ...rv, r });
@@ -347,7 +366,9 @@ export async function startReviewNow(key, force) {
                     firstVerdict = reviewVerdict(r.text);
                 if (rv.name === "A" && !secondOpinion({ firstVerdict, risky })) {
                     write("второй голос не нужен: A=ЗА, риск не найден, дифф " + (diff && diff.patch ? diff.patch.length : 0) + " знаков\n");
+
                     for (const other of list) if (other.name !== "A") stopReviewer(other.name);
+
                     break;
                 }
                 if (r.err && (!r.ok || !String(r.text || "").trim()))
@@ -540,14 +561,18 @@ export function parseReview(job) {
         .join("\n\n")].filter(Boolean).join("\n\n")
         .slice(0, 6000);
     const abstain = missing.length ? " · воздержались: " + missing.map((v) => v.name).join(", ") : "";
+
     const skipped = q.filter((v) => v.skipped);
     job.review = {
         verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict, ...(v.skipped ? { skipped: true } : {}) })),
+
         findings: parseReviewFindings(text, { jobId: job.id, verdict }),
         // R1: замер по каждому ревью — модель, размер, время, воздержавшиеся. По нему считается ETA и доля без вердикта.
         durationMs: job.startedAt ? Math.max(0, Date.now() - job.startedAt) : 0,
         abstain: missing.map((v) => v.name),
+
         skipped: skipped.map((v) => v.name),
+
         size: job.reviewPlan ? job.reviewPlan.size : 0,
         tier: job.reviewPlan ? job.reviewPlan.tier : "",
         risky: !!(job.reviewPlan && job.reviewPlan.risky),

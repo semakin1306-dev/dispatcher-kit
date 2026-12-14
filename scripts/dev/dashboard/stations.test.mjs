@@ -29,7 +29,7 @@ const greenAuto = () => ({
     regress: "соседи зелёные на текущем коде (красное staging не в счёт): API-тесты",
 });
 const done = (st) => st.filter((x) => x.done).map((x) => x.id);
-const MERGE = { sha: "46e748eac8a1b2c3d4e5f60718293a4b5c6d7e8f", ct: 1793880000000, subject: "Merge branch 'dev/wv-0000-sample' into staging" };
+const MERGE = { sha: "2cb6848a058a4e552dd5e628a218285aef88af6d", ct: 1793880000000, subject: "Merge branch 'dev/wv-0000-sample' into staging" };
 
 describe("dropEmptyChecks — пустая ветка проверки не засчитывает", () => {
     test("ни коммитов, ни правок, не влита — зелёное staging не «Гарды» и не «Тесты» волны", () => {
@@ -44,11 +44,11 @@ describe("dropEmptyChecks — пустая ветка проверки не за
         assert.deepEqual(done(st), ["plan", "secrets", "copy", "a11y", "perf", "migrations", "rollback"]);
     });
     test("влитая ветка (своего кода впереди staging нет) — отметки остаются", () => {
-        const t = tree({ ahead: 0, hasCode: false }), auto = { ...greenAuto(), commit: "влито в staging", staging: "влито: 46e748eac8" };
+        const t = tree({ ahead: 0, hasCode: false }), auto = { ...greenAuto(), commit: "влито в staging", staging: "влито: 2cb6848a05" };
         dropEmptyChecks(t, auto, {});
         for (const k of CHECKS)
             assert.ok(auto[k], k);
-        const only = { ...greenAuto(), staging: "влито: 46e748eac8" };
+        const only = { ...greenAuto(), staging: "влито: 2cb6848a05" };
         dropEmptyChecks(t, only, {});
         for (const k of CHECKS)
             assert.ok(only[k], "только «В staging»: " + k);
@@ -252,7 +252,7 @@ describe("stagesOf — ручная отметка сильнее автомат
 
 test("ветка влита, но после влива дописан коммит (впереди staging 1) — волна не «влитая»; без новых коммитов — влитая", async () => {
     const { mergeLanded } = await import("./stations.mjs");
-    const m = { sha: "ccaf4611dec2b8b3915d7a69a56a54ec9d1256b7", ct: 1 };
+    const m = { sha: "244c92493863d98263b28c8f55ae822b18df386e", ct: 1 };
     assert.equal(mergeLanded({ ahead: 1 }, m), false, "правка после влива");
     assert.equal(mergeLanded({ ahead: 0 }, m), true);
     assert.equal(mergeLanded({ ahead: 0 }, null), false);
@@ -349,7 +349,8 @@ describe("сканеры станций «Секреты», «Тексты», «
     });
 
     test("вычитка: запретные слова, коды джоб и TODO в добавленных строках", () => {
-        assert.deepEqual(scanReadability("+Товар лежит на витрине"), ["запретное слово"]);
+        assert.deepEqual(scanReadability("+Черновик"), []);
+        assert.deepEqual(scanReadability("+Черновик", ["чернов"]), ["запретное слово"]);
         assert.deepEqual(scanReadability("+см. OWN-03"), ["код джобы"]);
         assert.deepEqual(scanReadability("+TODO: дописать"), ["TODO"]);
         assert.deepEqual(scanReadability("+нормальный текст"), []);

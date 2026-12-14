@@ -114,6 +114,9 @@ export function nextStep(t, st, ag, far) {
     const failed = tests.find((j) => {
         if (!j || j.status !== "fail")
             return false;
+        // Старое падение широкого фильтра уже закрыто адресными прогонами на текущем коде.
+        if (presets.length && t.verdict?.tests === "green" && st.some(x => x.id === "tests" && x.done) && !PROJECT.tasks[j.task]?.gate)
+            return false;
         if (t.train && staleRed(j, t.fp))
             return false;
         const a = adv(j);
@@ -192,6 +195,8 @@ export function nextStep(t, st, ag, far) {
             };
         case "review": {
             const r = t.review;
+            if (r && !r.verdict)
+                return { kind: "warn", text: "Ревью " + r.jobId + " без вердикта. Нужен повтор после восстановления связи с моделью.", act: "review" };
             const n =
                 r && r.fresh && r.verdict && r.verdict !== "ЗА"
                     ? reviewOwed(t)
@@ -227,6 +232,10 @@ export function nextStep(t, st, ag, far) {
                         (t.regress || []).map((x) => x.label + (x.input ? " " + x.input : "")).join("; "),
                 act: "regress",
             };
+        case "secrets":
+        case "a11y":
+        case "perf":
+            return { kind: "info", text: cur.label + " — " + (cur.id === "secrets" ? "нужно проверить отмеченные совпадения" : cur.hint || "нужна проверка перед выпуском") };
         case "commit":
             if (t.dirtyTracked)
                 return {

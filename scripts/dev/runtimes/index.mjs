@@ -49,15 +49,9 @@
 //   NeutralInput: { command?, description?, path?, pattern?, content?, old?, neu?, offset?, limit?, text?, raw }
 //       raw — исходный ввод инструмента как есть (нужен только адаптеру и для показа «прочего»).
 //
-// ── Codex (runtimes/codex.mjs, экспериментальный, не проверен на живом прогоне) ──
-//
-//   Ход — процесс `codex exec --json` (продолжение — `resume <thread_id>`), задание в stdin. caps = { permissionHook: false,
-//   persistentProcess: false, rateLimits: false }: запросов разрешения нет, права — песочница (`workspace-write` с папкой слота,
-//   разовые запуски — `read-only`), answerPermission ничего не делает. Сообщения во время хода копятся и уходят следующим
-//   ходом (событие `turn.start`). interrupt() останавливает процесс хода; setModel() — модель следующего хода. Предупреждения
-//   Codex приходят как `stderr`, не `error`. История чата — своя запись адаптера в папке данных. Запреты слота — текстом в
-//   AGENTS.override.md папки слота: машиной держатся только запись вне папки и сеть.
-//
+// Codex: чаты через app-server по stdio. Разовые прогоны и резервный режим DASH_CODEX_EXEC=1 используют exec.
+// Песочница задаёт исходные права. В чате запросы Codex поступают диспетчеру через permission.
+
 // ── opencode (runtimes/opencode.mjs, проверен вживую) ──
 //
 //   Ход — процесс `opencode run --format json` (продолжение — `--session <ses_…>`), задание в stdin. caps = { permissionHook: false,
@@ -141,6 +135,7 @@ export function runOnce({
     cwd,
     model = "",
     readOnly = true,
+    images = [],
     allowBash = false,
     addDirs = [],
     maxTurns = 60,
@@ -154,6 +149,7 @@ export function runOnce({
         prompt,
         model,
         readOnly,
+        ...(images.length ? { images } : {}),
         allowBash,
         addDirs: addDirs.map((d) => path.resolve(d)),
         maxTurns,

@@ -518,7 +518,7 @@ export function jobCarsHtml(t, w) {
 
 function autoTrainSwitch(t) {
     const all = !!(S.settings && S.settings.autoTrain), off = !!(S.settings && S.settings.autoTrainOff && S.settings.autoTrainOff[t.key]), on = all && !off;
-    const tip = !all ? "Автопоезд выключен для всех веток в панели настроек" : on ? "Автопоезд этой ветки едет сам: сборка → гарды → тесты → ревью → регресс → коммит" + (t.train ? "; у поезда — и следующий вагон после влива" : "") + ". Клик — выключить" : "Автопоезд этой ветки выключен: станции, коммит" + (t.train ? " и следующий вагон" : "") + " — вручную. Клик — включить и поехать с первой непройденной станции";
+    const tip = !all ? "Автопоезд выключен для всех веток в панели настроек" : on ? "Автопоезд этой ветки едет сам: сборка → гарды → тесты → ревью → регресс → коммит" + (t.train ? "; у поезда — и следующий вагон после влива" : "") + ". Клик — выключить" : "Автопоезд этой ветки выключен: станции, коммит, влив" + (t.train ? " и следующий вагон" : "") + " — вручную. Клик — включить и поехать с первой непройденной станции";
     return `<button class="sm atsw ${on ? "on" : ""} ${PENDING.has("autochain|" + t.key) ? "busy" : ""}" data-act="autochain" data-tree="${esc(t.key)}" data-on="${on ? 0 : 1}" ${all ? "" : "disabled"} title="${esc(tip)}"><span class="knob"></span>Автопоезд ${on ? "вкл" : "выкл"}</button>`;
 }
 

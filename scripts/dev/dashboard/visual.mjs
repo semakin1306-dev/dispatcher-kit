@@ -1,7 +1,7 @@
 // visual.mjs — визуальный приёмщик: снимает собранные страницы правки и отдаёт их vision-модели,
 // чтобы вердикт «как это выглядит» шёл слоту вместе с текстовым ревью. Только чтение дерева:
-// снимки кладутся в DATA/shots, в рабочую копию ничего не пишется. Модель обязана быть на харнесе
-// opencode: только его CLI умеет `--file` с картинками.
+// снимки кладутся в DATA/shots, в рабочую копию ничего не пишется.
+import { runtime, runOnce } from "../runtimes/index.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -150,10 +150,14 @@ export function parseVisual(text) {
 }
 
 /**
- * Разовый запуск vision-модели через opencode CLI с картинками.
+ * Разовый запуск vision-модели через Codex или OpenCode с картинками.
  * @returns {Promise<{ok:boolean, text:string, code:number|null, err:string}>}
  */
-export function runVisual({ model, cwd, prompt, shots = [], bin = opencodeBin(), timeoutMs = VISUAL_TIMEOUT_MS, spawnFn = spawn }) {
+export function runVisual({ model, cwd, prompt, shots = [], runtimeName = "opencode", bin, timeoutMs = VISUAL_TIMEOUT_MS, spawnFn = spawn }) {
+    if (runtimeName === "codex") {
+        return runOnce({ rt: runtime("codex"), cwd, model, prompt, images: shots.map(s => path.resolve(s.file)), readOnly: true, timeoutMs, spawnFn });
+    }
+    bin ??= opencodeBin();
     const args = ["run", "--format", "json", "-m", model, "--auto"];
     for (const s of shots) args.push("--file", s.file);
     args.push(prompt);

@@ -123,7 +123,7 @@ describe("ходы-процессы на поддельном бинарнике
   test("первый ход — новый тред с подсказкой роли, второй — resume <id>; очередь; прерывание; остановка", async () => {
     resetCalls()
     const events = []
-    const h = C.start({ cwd, model: "model-x", systemPrompt: "РОЛЬ: слот", bin: BIN, histRoot: hroot, network: false }, { spawn: cp.spawn, onEvent: (e) => events.push(e) })
+    const h = C.startExec({ cwd, model: "model-x", systemPrompt: "РОЛЬ: слот", bin: BIN, histRoot: hroot, network: false }, { spawn: cp.spawn, onEvent: (e) => events.push(e) })
     assert.equal(h.proc, null, "до первого сообщения процесса нет")
 
     // ход 1
@@ -204,7 +204,7 @@ describe("ходы-процессы на поддельном бинарнике
   test("сбой хода: turn.failed → turn.end ok:false; продолжение известной беседы, сеть из конфига", async () => {
     resetCalls()
     const events = []
-    const h = C.start({ cwd, resume: "th-1", systemPrompt: "РОЛЬ", bin: BIN, histRoot: hroot, network: true }, { spawn: cp.spawn, onEvent: (e) => events.push(e) })
+    const h = C.startExec({ cwd, resume: "th-1", systemPrompt: "РОЛЬ", bin: BIN, histRoot: hroot, network: true }, { spawn: cp.spawn, onEvent: (e) => events.push(e) })
     h.send("СБОЙ")
     const end = await waitFor(events, (e) => e.type === "turn.end")
     assert.deepEqual([end.ok, end.why], [false, "лимит исчерпан"])
@@ -217,7 +217,7 @@ describe("ходы-процессы на поддельном бинарнике
 
   test("нет бинарника: событие error (агент мёртв), а не зависание", async () => {
     const events = []
-    const h = C.start({ cwd, bin: { cmd: path.join(TMP, "нет-такого-codex"), pre: [] }, histRoot: hroot }, { spawn: cp.spawn, onEvent: (e) => events.push(e) })
+    const h = C.startExec({ cwd, bin: { cmd: path.join(TMP, "нет-такого-codex"), pre: [] }, histRoot: hroot }, { spawn: cp.spawn, onEvent: (e) => events.push(e) })
     h.send("x")
     await waitFor(events, (e) => e.type === "error")
     assert.equal(events.find((e) => e.type === "turn.end").ok, false)
@@ -285,11 +285,11 @@ describe("запреты слота", () => {
 })
 
 describe("регистрация и бинарник", () => {
-  test("runtime('codex'): экспериментальный, без разрешений, без постоянного процесса, без лимитов", () => {
+  test("runtime('codex'): клиент App Server с разрешениями и лимитами", () => {
     const rt = runtime("codex")
-    assert.equal(rt.name, "codex"); assert.equal(rt.experimental, true); assert.match(rt.label, /экспериментальный/)
-    assert.deepEqual(rt.caps, { permissionHook: false, persistentProcess: false, rateLimits: false })
-    assert.match(C.EXPERIMENTAL_NOTE, /не проверен на живом прогоне/)
+    assert.equal(rt.name, "codex"); assert.equal(rt.experimental, false); assert.match(rt.label, /Codex CLI/)
+    assert.deepEqual(rt.caps, { permissionHook: true, persistentProcess: true, rateLimits: true })
+    assert.match(C.EXPERIMENTAL_NOTE, /App Server/)
   })
   test("PATH: на Windows обёртка npm → node + codex.js; иначе — `codex`; agent.bin сильнее", () => {
     const dir = path.join(TMP, "bin"); fs.mkdirSync(path.join(dir, "node_modules", "@openai", "codex", "bin"), { recursive: true })
@@ -302,6 +302,6 @@ describe("регистрация и бинарник", () => {
     assert.deepEqual(C.findBin({ bin: "/opt/codex", env: {}, platform: "linux" }), { cmd: "/opt/codex", pre: [] })
     assert.match(C.findBin({ bin: "codex.cmd", env: { PATH: dir }, platform: "win32" }).pre[0].replace(/\\/g, "/"), /@openai\/codex\/bin\/codex\.js$/, "голое имя с расширением — из PATH")
     const p = C.probe({ bin: "", env: { PATH: path.join(TMP, "нет") }, platform: "linux" })
-    assert.equal(p.ok, false); assert.match(p.note, /экспериментальная/)
+    assert.equal(p.ok, false); assert.match(p.note, /App Server/)
   })
 })

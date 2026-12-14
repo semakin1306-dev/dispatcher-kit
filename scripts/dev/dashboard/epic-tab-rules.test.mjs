@@ -6,23 +6,23 @@ import assert from "node:assert/strict";
 import { epicTab, tabLabel, tabPaused, tabWhen } from "./epic-tab-rules.mjs";
 
 const EPIC = {
-    id: "cabinet-honesty",
-    title: "Кабинет без вранья: деньги, экраны, тексты",
+    id: "demo-catalog",
+    title: "Учебный каталог: поиск, фильтры, тексты",
     status: "open",
-    orchBranch: "dev/epic-cabinet-honesty",
+    orchBranch: "dev/epic-demo-catalog",
     slots: 6,
     pausedAt: "",
 };
 
 test("эпик в работе: подпись без метки, кнопка ставит паузу", () => {
     const t = epicTab(EPIC);
-    assert.equal(t.label, "Кабинет без вранья");
+    assert.equal(t.label, "Учебный каталог");
     assert.equal(t.paused, false);
     assert.equal(t.mark, "");
     assert.equal(t.action, "pause");
     assert.equal(t.icon, "pause");
     assert.equal(t.button, true);
-    assert.match(t.hint, /ветка оркестратора: dev\/epic-cabinet-honesty/);
+    assert.match(t.hint, /ветка оркестратора: dev\/epic-demo-catalog/);
     assert.match(t.hint, /слотов: 6/);
     assert.doesNotMatch(t.hint, /НА ПАУЗЕ/);
     assert.match(t.actionTitle, /Пауза: остановить всё по эпику/);
@@ -39,7 +39,7 @@ test("эпик на паузе: метка ⏸, кнопка возвращае�
 });
 
 test("подпись — до двоеточия; без названия — id", () => {
-    assert.equal(tabLabel(EPIC), "Кабинет без вранья");
+    assert.equal(tabLabel(EPIC), "Учебный каталог");
     assert.equal(tabLabel({ id: "x", title: "" }), "x");
     assert.equal(epicTab({ id: "x" }).label, "x");
 });

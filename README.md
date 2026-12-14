@@ -1,18 +1,12 @@
 # Диспетчерская
 
-**In English.** Dispatcher Kit is a local dashboard and toolkit for running several AI coding agents (Claude Code, Codex CLI, DeepSeek Harness or opencode) in parallel on one git repository: every task gets its own git worktree, its own checks and its own merge queue, and a human decides what gets merged and deployed. Zero dependencies, Node 22+, works with any stack. Status: early (0.1.x), used daily on Linux and Windows; macOS is covered by CI tests only, the Codex adapter is untested with a real binary. Language: the documentation, the UI and code comments are in Russian; issues and pull requests in English are welcome. See [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md).
+**In English.** Dispatcher Kit is a local dashboard and toolkit for running several AI coding agents (Claude Code, Codex CLI, DeepSeek Harness or opencode) in parallel on one git repository: every task gets its own git worktree, its own checks and its own merge queue, and a human decides what gets merged and deployed. Zero dependencies, Node 22+, works with any stack. Codex CLI chats have been tested on Linux. Language: the documentation, the UI and code comments are in Russian; issues and pull requests in English are welcome. See [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md).
 
 Инструмент, который ведёт параллельную работу нескольких агентов (Claude Code, Codex CLI, DeepSeek Harness или opencode) над одним git-репозиторием. Каждая задача получает свою рабочую копию, свои проверки и свою очередь на влив; человек видит всё на одной странице и решает, что вливать и что выкатывать.
 
 Для кого: для разработчика или небольшой команды, у которых агенты уже пишут код, и хочется вести сразу несколько задач без путаницы в ветках, папках и прогонах тестов. Подходит любой стек: диспетчерская запускает ваши команды и ничего не знает о языке проекта.
 
 Сама диспетчерская — Node 22+ без зависимостей: ни `package.json`, ни `npm install`. Всё, что она знает о вашем проекте, лежит в одном файле `dispatcher.project.json`, который собирается при первой настройке.
-
-<p align="center">
-  <img src="docs/screenshots/dashboard-now.jpg" alt="Диспетчерская: пульт «Сейчас», станции волн и задачи" width="100%">
-</p>
-
-<sub>Скриншоты сняты на демо-проекте `demo-shop`: пути, адреса и имена обезличены.</sub>
 
 ## Словарь
 
@@ -31,15 +25,14 @@
 
 Внутри диспетчерская зовёт интеграционную ветку вашего проекта `staging`, а прод-ветку — `main`, как бы они ни назывались у вас: настройка создаёт локальные ветки с этими именами, которые отслеживают ваши.
 
-## Как это выглядит
+## Как проходит задача
 
-| Ветки и станции | Порядок влива и поезда |
-|---|---|
-| ![Ветки по слотам: сводка, следующий шаг и станции](docs/screenshots/dashboard-branches.jpg) | ![Поезда и порядок влива в staging](docs/screenshots/dashboard-kanban.jpg) |
-
-**Запуски и ревью.** Прогоны идут с прогрессом и итогом; упавшее остаётся, пока его не уберут, а вердикт ревьюера виден рядом с волной.
-
-![Запуски и ревью](docs/screenshots/dashboard-jobs.jpg)
+```mermaid
+flowchart LR
+  A[План] --> B[Слот в git worktree] --> C[Проверки] --> D[Ревью]
+  D -->|Замечания| B
+  D -->|Принято| E[Влив в staging] --> F[Приёмка на стенде]
+```
 
 ## Что потребуется
 
@@ -56,7 +49,7 @@
 - **macOS** — вживую не проверялась: только CI. На этой системе проверено то, что покрывают тесты, и не больше.
 - **Ярлыки запуска и раскладка окон по слотам** — только Windows (модуль `win-desktop`: `desktop/*.bat`, `scripts/dev/slot-windows.ps1`). На Linux и macOS модуль не включается; сервер запускается командой `node scripts/dev/dashboard/server.mjs`, останавливается — `Ctrl+C` в его окне, безопасный перезапуск — `node tools/restart-dashboard.mjs`. Чтобы страница поднималась сама после перезагрузки — служба systemd, [рецепт](docs/recipes/linux-systemd.md).
 - **Удалённые машины прогонов** (модуль `machines`) — машина с `/proc`, то есть Linux; macOS удалённой машиной не годится (подробнее — [рецепт](docs/recipes/remote-machine.md)).
-- **Codex CLI** — вживую не проверялся, см. раздел «Codex — экспериментально».
+- **Codex CLI** — [настройка и ограничения](#codex-cli).
 
 ## Как начать
 
@@ -139,6 +132,8 @@
 
 Все три закрыты `.gitignore`. Код диспетчерской под проект не правится — поэтому её можно обновлять обычным `git pull`. После обновления — `node setup.mjs doctor`.
 
+Станция «Тексты» учитывает `stations.copyTerms` в локальном конфиге. Задайте список запрещённых подстрок, например `["черновик"]`. Регистр игнорируется. По умолчанию список пуст.
+
 ### Версии
 
 Версии — теги git `vX.Y.Z`, что в них поменялось — [CHANGELOG.md](CHANGELOG.md). Перед обновлением запомните, на какой вы версии, после — посмотрите, на какую перешли, и прочитайте разделы CHANGELOG между ними:
@@ -185,6 +180,10 @@ git describe --tags --always
 | `tgBot` | Бот в Телеграме работает (при модуле `tg`). | выкл |
 | `commitTrailer` | Строка-подпись коммитов, сделанных со страницы. | пусто |
 
+**Автоматический разбор ТРИЗ.** При включённом автопоезде первый обход проходит через минуту после старта, следующие — каждые три минуты. Оркестратор получает до четырёх поводов одним сообщением. Он сравнивает повторные падения одной проверки с тем же фильтром после изменения кода, разбирает циклы ожидания слотов и вагонов и ищет лишние расходы контекста. Учитываются доступные записи за семь дней. Для сравнения расхода нужны ещё минимум две волны того же эпика с измеренным расходом слотов. Кэшированный вход Codex входит в общее число один раз. Среднее служит сигналом для разбора, стоимость подписки по нему определить нельзя.
+
+При паузе, перезапуске или ожидании ответа владельца обход откладывается. Ветки с выключенным автопоездом исключены. Диагностический ответ остаётся в чате, команды из него не исполняются. Отправки видны в журнале по событию `triz.sent`, отметки для защиты от повторов хранятся в `triz-seen.json` в папке данных. Перед добавлением архитектурного компонента оркестратор и исполнитель применяют тот же навык в рамках текущего хода.
+
 Ответ настройки об автономии задаёт стартовый набор: `manual` — всё выключено, `commit` — включён автокоммит и `selfCommit: station`, `merge` — ещё и автовлив, автопоезд и разбор конфликтов.
 
 ## Безопасные умолчания
@@ -196,9 +195,9 @@ git describe --tags --always
 - Бот и полные разрешения агентов выключены.
 - Сервер слушает только `127.0.0.1`.
 
-## Codex — экспериментально
+## Codex CLI
 
-Адаптер Codex CLI (`scripts/dev/runtimes/codex.mjs`) написан по документации и **вживую не проверялся**: автор пользуется Claude Code и `opencode` (см. «Где проверено»), но не Codex CLI. Проверен он контрактным тестом на поддельном бинарнике.
+Чаты используют экспериментальный протокол Codex App Server по stdio. На Linux с Codex CLI 0.177.4 проверены поток текста, очередь, продолжение беседы, запрос разрешения и чтение квоты.
 
 Как подключить:
 
@@ -213,10 +212,10 @@ git describe --tags --always
 
 - Запреты слота держатся в основном текстом `AGENTS.override.md`: песочница `workspace-write` реально закрывает только запись вне папки слота и выход в сеть.
 - Коммит силами агента может не пройти: папка git рабочей копии лежит вне песочницы. Коммит — кнопкой.
-- Счётчик контекста — 0 (`ctxTokens`), поэтому ротация оркестратора по токенам не срабатывает.
-- Нет постоянного процесса: каждый ход — отдельный запуск `codex exec --json`, продолжение — через `resume`. Нет потока текста по мере ответа и нет запросов разрешений на инструмент. На Windows прерывание хода — снятие процесса.
+- Для оценки размера контекста чат использует последнее значение `last.totalTokens` из событий Codex.
+- Запросы Codex на команды и правки обрабатывает политика диспетчерской. Запросы дополнительных прав требуют решения владельца. Действия внутри песочницы могут выполняться без запроса.
 
-Обходов для этих ограничений нет — пробуйте свои. Заработало, нашли ошибку или доделали — присылайте pull request. Подробнее — [рецепт про Codex](docs/recipes/codex.md).
+Подробнее — [рецепт про Codex](docs/recipes/codex.md).
 
 ## Страница и тесты
 

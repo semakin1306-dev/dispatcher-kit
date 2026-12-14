@@ -1,23 +1,5 @@
-// runtimes/codex.mjs — адаптер Codex CLI на `codex exec --json`: флаги запуска хода, разбор событий JSONL в нормализованные
-// (runtimes/index.mjs), очередь сообщений между ходами, прерывание, своя запись истории ходов, разовый запуск и запреты слота.
-//
-// ЭКСПЕРИМЕНТАЛЬНЫЙ: написан по документации и исходникам Codex CLI и вживую не проверялся — автор диспетчерской пользуется
-// только Claude Code. Проверен лишь контрактным тестом на поддельном бинарнике (codex.test.mjs); флаги и события сверять
-// с `codex exec --help` установленной версии. Как подключить и известные ограничения (запреты в основном текстом
-// AGENTS.override.md; песочница закрывает только запись вне слота и сеть; коммит агента может не пройти — git-папка вне
-// песочницы; ctxTokens — верхняя оценка входа хода) — docs/recipes/codex.md.
-// Заработало, нашли ошибку или доделали — присылайте pull request.
-//
-// Как устроено:
-//   · ход = процесс. Первый ход — `codex exec --json … -` (задание в stdin), следующие — `codex exec --json … resume <id> -`;
-//     id беседы (thread_id) приходит событием `thread.started`. Между ходами процесса нет (caps.persistentProcess: false);
-//   · сообщения, пришедшие во время хода, копятся и уходят следующим ходом одним заданием;
-//   · прерывание — остановка процесса хода (SIGINT, на Windows — снятие дерева процессов); следующий ход идёт через resume;
-//   · запросов разрешения нет (caps.permissionHook: false): права задаёт песочница. Слот — `workspace-write` с папкой слота,
-//     разовые запуски — `read-only`. Сеть в песочнице выключена; включает её `agent.network: true` в конфиге проекта;
-//   · системной подсказки у `codex exec` нет — подсказка роли идёт началом первого задания новой беседы;
-//   · формат записей сессий самого Codex не подтверждён, поэтому история чата — своя: нормализованные события ходов пишутся
-//     в папку данных диспетчерской (<данные>/codex-sessions/<папка>/<thread_id>.jsonl).
+// Чаты работают через App Server. Разовые задания и резервный режим — codex exec.
+import { startApp, quotaState } from "./codex-app.mjs"
 import fs from "node:fs"
 import path from "node:path"
 import { execFileSync } from "node:child_process"
@@ -29,10 +11,20 @@ import { ensureExcluded } from "./git-exclude.mjs"
 import { findAgentBin, ownBinName } from "./bin.mjs"
 
 export const name = "codex"
-export const label = "Codex CLI (экспериментальный)"
-export const experimental = true
-export const EXPERIMENTAL_NOTE = "поддержка Codex экспериментальная: адаптер написан по документации и не проверен на живом прогоне"
-export const caps = { permissionHook: false, persistentProcess: false, rateLimits: false }
+export const label = "Codex CLI"
+export const experimental = false
+export const EXPERIMENTAL_NOTE = "Для чатов нужен Codex CLI с App Server"
+const execOnly = process.env.DASH_CODEX_EXEC === "1"
+export const caps = { permissionHook: !execOnly, persistentProcess: !execOnly, rateLimits: !execOnly }
+export const quota = env => execOnly ? null : quotaState(findBin(), env)
+
+export function start(opts, deps) {
+  if (execOnly) return startExec(opts, deps)
+  const bin = opts.bin || findBin()
+  if (!bin) throw new Error(NO_BIN)
+  const options = { ...opts, sandbox: sandboxOf(opts), network: networkOn(opts.network) }
+  return startApp(options, { kill: killTree, ...deps }, bin, historyWriter(opts.cwd, opts.histRoot || historyRoot()))
+}
 
 const fwd = (p) => String(p).replace(/\\/g, "/")
 const clip = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n) + "…" : s }
@@ -284,7 +276,7 @@ export const INTERRUPT_GRACE_MS = 5000
  * Кроме событий контракта шлёт `{ type: "turn.start", queued }`, когда сам начинает ход из очереди.
  * @returns {{proc, send(text), interrupt(), setModel(model), answerPermission(), kill(), queued():number}}
  */
-export function start(opts, { spawn, kill = killTree, onEvent, platform = process.platform }) {
+export function startExec(opts, { spawn, kill = killTree, onEvent, platform = process.platform }) {
   const bin = opts.bin || findBin(); if (!bin) throw new Error(NO_BIN)
   const sandbox = sandboxOf({ readOnly: opts.readOnly, sandbox: opts.sandbox })
   const network = networkOn(opts.network)
@@ -395,9 +387,10 @@ export function start(opts, { spawn, kill = killTree, onEvent, platform = proces
  * Команда разового запуска (ревью, ретро): `codex exec --json -s read-only -`, задание — в stdin.
  * allowBash и maxTurns у Codex не выражаются: в `read-only` команды идут, но ничего не пишут; предела ходов нет.
  */
-export function onceCommand({ prompt = "", model = "", readOnly = true, addDirs = [], network = null, bin = null } = {}) {
+export function onceCommand({ prompt = "", images = [], model = "", readOnly = true, addDirs = [], network = null, bin = null } = {}) {
   const b = bin || findBin(); if (!b) throw new Error(NO_BIN)
   const args = argv({ model, sandbox: readOnly ? "read-only" : "workspace-write", addDirs: readOnly ? [] : addDirs, network: networkOn(network) })
+  for (const file of images) args.splice(args.length - 1, 0, "--image", file)
   return { cmd: b.cmd, args: [...b.pre, ...args], env: {}, input: prompt }
 }
 

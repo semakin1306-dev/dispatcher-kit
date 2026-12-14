@@ -108,6 +108,12 @@ export function scanRepo({ root = HOME, extraRules = [] } = {}) {
   const findings = [], skipped = []
   let files = 0
   for (const rel of listFiles(root)) {
+    // Проверяем имя до чтения, в том числе для двоичных файлов, добавленных через git add -f.
+    const local = /^(?:dispatcher\.(?:project|home)\.(?:json|mjs)(?:\.|$)|projects?\/|\.hub\/|setup\/answers[^/]*\.json$)|(?:^|\/)(?:_dashboard\/|[^/]*\.private-denylist$)/i
+    if (local.test(rel)) {
+      findings.push({ file: rel, line: 0, rule: "local-file", what: "локальные данные установки", match: rel })
+      continue
+    }
     const abs = path.join(root, rel)
     let buf
     try { buf = fs.readFileSync(abs) } catch { continue } // удалён из рабочей папки, но ещё в индексе

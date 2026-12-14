@@ -109,7 +109,7 @@ export const STATIONS = [
         how: "соседи по тронутым путям зелёные на нынешнем коде: спеки тронутых областей, где упомянуты изменённые файлы, или задача области целиком",
     },
     { id: "secrets", soft: true, label: "Секреты", how: "в правке нет файлов с ключами и токенами (.env, credentials, *.pem, id_rsa); отметка вручную, если файлы затронуты" },
-    { id: "copy", soft: true, label: "Тексты", how: "тексты для читателя вычитаны: без «товар/продавец/покупатель/магазин», кодов джоб и TODO; станция включается, если правка трогает контент" },
+    { id: "copy", soft: true, label: "Тексты", how: "тексты для читателя вычитаны: без запрещённых проектом слов, кодов джоб и TODO; станция включается, если правка трогает контент" },
     { id: "a11y", soft: true, label: "Доступность", how: "контраст, alt, порядок табуляции на собранных страницах; включается, если правка трогает экраны; проверяет визуальный приёмщик или человек" },
     { id: "perf", soft: true, label: "Перф", how: "бюджет страницы не вырос: размер бандла и LCP собранной страницы; включается, если правка трогает экраны или сборку" },
     { id: "migrations", soft: true, label: "Миграции", how: "миграции и данные: есть обратимость (down/rollback) и бэкап-план; включается, если правка трогает migrations/sql" },
@@ -140,14 +140,15 @@ export function scanSecrets(patch) {
 }
 
 /** Вычитка добавленных строк: запретные слова, коды джоб, TODO — то же, что проверяет спека приёмки. */
-export function scanReadability(patch) {
+export function scanReadability(patch, terms = []) {
     const added = String(patch || "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
     const bad = [];
     const rules = [
-        [/(товар|продавц|покупател|магазин)/i, "запретное слово"],
+
         [/\b(WEB|OWN|AGT)-\d+/i, "код джобы"],
         [/\b(TODO|FIXME)\b/, "TODO"],
     ];
+    if (added.some((line) => terms.some((term) => line.toLowerCase().includes(term.toLowerCase())))) bad.push("запретное слово");
     for (const line of added) for (const [re, why] of rules) if (re.test(line)) { bad.push(why); }
     return [...new Set(bad)];
 }
@@ -568,7 +569,7 @@ export async function withStages(t, merges) {
         const secretHits = scanSecrets(patch);
         auto.secrets = has(/(^|\/)(\.env($|\.)|credentials|secrets?|id_rsa|id_ed25519|\.pem$|\.p12$)/i) || secretHits.length ? "" : "секретов в правке нет";
         if (secretHits.length) t.secretHits = secretHits;
-        const badWords = scanReadability(patch);
+        const badWords = scanReadability(patch, PROJECT.stations.copyTerms);
         auto.copy = has(/(^|\/)src\/content\//) || has(/(^|\/)(copy|texts|messages|i18n|locales)(\/|\.)/i) || badWords.length ? "" : "читательских текстов не касались";
         if (badWords.length) t.badWords = badWords;
         const mig = migrationRollback(patch);
@@ -695,7 +696,7 @@ export async function withStages(t, merges) {
         const last = rAll[0], withVerdict = rAll.find((j) => j.review && j.review.verdict);
         const rj = last && !(last.review && last.review.verdict) && withVerdict && withVerdict.fpEnd === last.fpEnd ? withVerdict : last;
         const rv = rj && rj.review;
-        let rf = !!rj && rj.fpStart === rj.fpEnd && rj.fpEnd === t.fp;
+        let rf = !!rv?.verdict && !!t.fp && rj.fpStart === rj.fpEnd && rj.fpEnd === t.fp;
         let carried = [];
         // «ЗА» переживает правки только тестов и документов: смысл кода, который смотрел ревьюер, не менялся.
         if (!rf && rv && rv.verdict === "ЗА" && rj.snap && cur) {

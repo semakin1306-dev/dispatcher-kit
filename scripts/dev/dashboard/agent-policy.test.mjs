@@ -132,7 +132,7 @@ describe("пути: своя папка, папки диспетчерской, 
     const cli = "node " + fwd(HOME) + "/scripts/dev/epic.mjs"
     const g = (s) => guardedBash({ guarded: [HOME, DATA, EPICS], home: HOME }, s)
     assert.equal(g(cli + " reset-slot П2 --epic e1"), true)
-    assert.equal(g(cli + " reset-slot П2 --epic e1 --to b22331da47"), true)
+    assert.equal(g(cli + " reset-slot П2 --epic e1 --to 8b4375629a"), true)
     assert.equal(g(cli + " reset-slot П2 --epic e1 --dry-run"), false)
     assert.equal(g(cli + " status e1"), false)
     assert.equal(g("cat " + fwd(path.join(DATA, "logs", "j1.log"))), false)

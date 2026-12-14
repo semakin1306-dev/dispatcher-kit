@@ -61,7 +61,7 @@ const tree = (o = {}) => ({
 });
 
 const AUTO = { committed: { plan: "найден файл плана волны", impl: "коммитов впереди staging: 1", ...CHECK_AUTO, commit: "коммитов впереди staging: 1, дерево чистое" } };
-AUTO.merged = { ...AUTO.committed, impl: "код влит в staging", commit: "влито в staging", staging: "влито: 46e748eac8" };
+AUTO.merged = { ...AUTO.committed, impl: "код влит в staging", commit: "влито в staging", staging: "влито: 2cb6848a05" };
 AUTO.stand = { ...AUTO.merged, stand: "стенд выкачен запуском j1700" };
 
 const view = (t, auto, mk = {}, ag = null) => {
@@ -348,7 +348,7 @@ describe("зелёный влив — карточка «влита» сразу
     await import("./wiring.mjs");
     const { markMergedTree } = await import("./stations.mjs");
     const { markMergedNow, snapNow } = await import("./snapshot.mjs");
-    const SHA = "46e748eac8f1c0ffee0000000000000000000000";
+    const SHA = "2cb6848a058a4e552dd5e628a218285aef88af6d";
     const ready = () => {
         const t = tree();
         t.stages = stagesOf(t, AUTO.committed, {});
@@ -368,7 +368,7 @@ describe("зелёный влив — карточка «влита» сразу
         assert.equal(m.ahead, 0);
         assert.deepEqual(m.merge, { sha: SHA, ct: 1700000000000, all: [SHA], optimistic: true });
         assert.equal(m.stages.find((s) => s.id === "staging").done, true);
-        assert.match(m.stages.find((s) => s.id === "staging").hint, /^влито: 46e748eac8/);
+        assert.match(m.stages.find((s) => s.id === "staging").hint, /^влито: 2cb6848a05/);
         assert.equal(m.verdict.merged, true);
         assert.equal("reconGate" in m, false, "разведки нет — поля нет");
         const real = tree({ ahead: 0, hasCode: false, verdict: { ...t.verdict, merged: true } }), r = look(Object.assign(real, { stages: stagesOf(real, AUTO.merged, {}) }));

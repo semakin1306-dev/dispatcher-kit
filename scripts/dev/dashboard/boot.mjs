@@ -14,6 +14,8 @@
 //   - в сухом режиме (DRY, пробный экземпляр) таймеры с действиями не ставятся: агенты, прогоны и git не трогаются;
 //   - все интервалы — unref(): процесс держит только HTTP-сервер.
 import "./wiring.mjs"
+import { trizWatch } from "./triz-watch.mjs"
+import { readEventsSince } from "./epic-progress.mjs"
 import { EPIC_FILE, PROJECT, fwd } from "../slots.mjs"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
@@ -59,7 +61,7 @@ import { MACHINE_SAMPLE_MS, memState, sampleMachine, sampleStack, startCpuSample
 import { resetVer, startHeartbeat } from "./events.mjs"
 import { activity, startLoopWatch } from "./loopwatch.mjs"
 import { loadOrderDismissed, loadTrain } from "./pipeline.mjs"
-import { SAFE_HOOKS, STAGING_BASELINE_RUNS, foreignRedBaseline, loadSpecHist, loadStgRed, recordSpecs, specHistMap } from "./regress.mjs"
+import { SUITE_FAM, SAFE_HOOKS, STAGING_BASELINE_RUNS, foreignRedBaseline, loadSpecHist, loadStgRed, recordSpecs, specHistMap } from "./regress.mjs"
 import {
     RELAY_FACTS_FILE,
     drainQueued,
@@ -495,6 +497,32 @@ loadTrain()
 // приёмка: данные чек-листов читают станции ядра, поэтому они загружаются всегда; прогоны и напоминания — модуль accept
 if (typeof acceptMod.loadAcceptance === "function") acceptMod.loadAcceptance()
 if (typeof acceptMod.loadReminders === "function") acceptMod.loadReminders()
+
+// Диагностика ТРИЗ использует готовый снимок. В ручном режиме и на паузе не будит агентов.
+if (!DRY) {
+  const file = path.join(DATA, "triz-seen.json")
+  const scan = trizWatch({
+    seen: readJson(file, {}), save: data => saveJson(file, data), record: logEvent,
+    checks: new Set(["build", ...PROJECT.stations.guards, ...PROJECT.stations.tests, ...Object.keys(SUITE_FAM)]),
+    readEvents: since => readEventsSince(EVENTS_JSONL, since),
+    ensure: epic => ensureAgent(orchKey(epic)),
+    send: (agent, text) => deliver(agent, text, "triz"),
+    state() {
+      const snap = snapNow()
+      if (!snap || drainState() || !settings.autoTrain) return []
+      const paused = pausedEpicIds()
+      return openEpics().filter(e => !paused.has(e.id)).map(e => {
+        const key = orchKey(e.id), a = agents.get(key)
+        const waiting = inboxCards().some(c => c.kind === "ownerq" && c.tree === key)
+        const trees = snap.trees.filter(t => t.epic === e.id && t.kind === "slot" && !t.archived && !settings.autoTrainOff?.[t.key])
+        return { epic: e.id, trees, jobs: jobList(), busy: waiting || !!(a && !a.dead && (a.busy || a.pending?.size || a.stopping)) }
+      }).filter(x => !x.busy && x.trees.some(t => t.train ? t.head : !t.verdict?.merged))
+    },
+  })
+  const check = () => scan().catch(e => console.error("ТРИЗ:", e.message))
+  setTimeout(check, 60000).unref()
+  setInterval(check, 180000).unref()
+}
 
 // ── карточка «запустить агента слота», передачи после подготовки ──
 setInterval(() => {

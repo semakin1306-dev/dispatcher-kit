@@ -146,8 +146,8 @@ test("«СБРОСИТЬ П2» по слову владельца — сброс
     assert.equal(it.cmd, "СБРОСИТЬ");
     assert.equal(it.state, "ok");
     assert.equal(sends.length, 0);
-    await R.orchGitCommands(agentWith([{ text: "откати П2 на b22331da47" }]), "СБРОСИТЬ П2 НА b22331da47", "msg_r2");
-    assert.equal(resets[1].to, "b22331da47");
+    await R.orchGitCommands(agentWith([{ text: "откати П2 на 8b4375629a" }]), "СБРОСИТЬ П2 НА 8b4375629a", "msg_r2");
+    assert.equal(resets[1].to, "8b4375629a");
 });
 
 test("без слова самого владельца — не исполняется (автоответ «без владельца» не в счёт); чужой слот — отказ", async () => {
@@ -169,7 +169,7 @@ test("отказ сброса — оркестратору с причиной",
 test("агент, позвавший «epic.mjs reset-slot» без --dry-run, получает вопрос владельцу; сухой прогон и прочие команды epic.mjs — без вопроса", () => {
     const cli = "node " + EPIC_CLI + " reset-slot П2 --epic e1";
     assert.equal(A.protectedBash(cli), true);
-    assert.equal(A.protectedBash(cli + " --to b22331da47"), true);
+    assert.equal(A.protectedBash(cli + " --to 8b4375629a"), true);
     assert.equal(A.protectedBash(cli + " --dry-run"), false);
     assert.equal(A.protectedBash("node " + EPIC_CLI + " status e1"), false);
 });

@@ -242,3 +242,14 @@ test("обрыв по связи (255) повторяем, отказ по де�
     assert.equal(R.retryableSsh(1, "ревьюер завершился с кодом 1"), false, "обычный отказ не повторяем");
     assert.equal(R.retryableSsh(0, ""), false);
 });
+
+test("технические сбои тормозят повторы только на прежнем маршруте и не расходуют лимит замечаний", () => {
+    const now = Date.now();
+    const j = { tree: "x", task: "review", status: "fail", reviewRoute: "a", endedAt: now, startedAt: now - 90000 };
+    assert.equal(R.reviewDelay([j,j], "a", now), 1800000);
+    assert.equal(R.reviewDelay([j,j], "b", now), 0);
+    assert.equal(R.reviewCapped("x", [j,j]), false);
+    const q = { ...j, review: { verdict: "ВОПРОСЫ" } };
+    assert.equal(R.reviewDelay([j,q], "a", now), 0);
+    assert.equal(R.reviewCapped("x", [q,q]), true);
+});

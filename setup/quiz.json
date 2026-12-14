@@ -132,7 +132,7 @@
     {
       "id": "agent.runtime", "block": "agent", "type": "choice", "ask": "auto", "options": ["claude", "codex"],
       "text": "Какой агент работает в слотах: Claude Code или Codex CLI?",
-      "why": "От рантайма зависит, как запускаются агенты и куда кладутся навыки. Поддержка Codex экспериментальная."
+      "why": "От рантайма зависит, как запускаются агенты и куда кладутся навыки. Для чатов Codex нужен App Server."
     },
     {
       "id": "agent.models", "block": "agent", "type": "object", "ask": "never",

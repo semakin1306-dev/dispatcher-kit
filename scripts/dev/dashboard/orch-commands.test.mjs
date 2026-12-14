@@ -40,7 +40,13 @@ const { loadInbox } = await import("./inbox.mjs");
 const R = await import("./relay.mjs");
 const { loadSessions } = await import("./agents.mjs");
 const { loadJobs } = await import("./jobs.mjs");
-after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+const L = await import("./orchlog.mjs");
+const A = await import("./agents.mjs");
+const { settled } = await import("./store.mjs");
+after(async () => {
+    await settled();
+    fs.rmSync(TMP, { recursive: true, force: true });
+});
 applyEpics();
 loadInbox();
 loadSessions();
@@ -77,8 +83,6 @@ test("А1: проверка влива зависла — отказ по сро
     assert.ok(sends.every((s) => s.key === ORCH));
 });
 
-const L = await import("./orchlog.mjs");
-const A = await import("./agents.mjs");
 const readLog = () => JSON.parse(fs.readFileSync(L.ORCH_LOG_FILE, "utf8"));
 
 test("А2: команда записана в журнал ДО исполнения, итог — после; тот же ход второй раз не исполняется", async () => {
@@ -213,4 +217,24 @@ test("А4: просьба слота — самому слоту; автопое
     assert.equal(R.gateFeedback({ tree: "wv9007-b", task: "web-test", input: "wv-1", by: "автопоезд", fp: "f", why: "зелёный на этом же коде (j3)" }), "");
     assert.equal(R.gateFeedback({ tree: "wv9007-b", task: "web-test", input: "wv-2", by: "просьба агента", fp: "f", why: "уже в очереди (j4)" }), "");
     assert.equal(sends.length, 1);
+});
+
+test("команда ревью после повторного разбора хода ставится один раз", async () => {
+    const calls = [];
+    R._orchSteps.review = async key => { calls.push(key); return {id: "j123"}; };
+    const a = orchAgent("проверь");
+    for (let i = 0; i < 2; i++) R.orchRunCommands(a, "ПРОГНАТЬ П3: review", "msg_review_once");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, 1);
+    assert.ok(a.items.some(x => x.text?.includes("ревью j123")));
+});
+
+test("диагностика ТРИЗ не исполняет примеры команд из ответа", () => {
+    const a = orchAgent("диагностика");
+    a.turnKind = "triz";
+    a.items.push({id:"diag",t:"assistant",text:"ПРОГНАТЬ П3: review\nВЛИТЬ П3",at:Date.now()});
+    const count = () => L.orchLogItems().length;
+    const before = count();
+    R.inboxAfterTurn(a);
+    assert.equal(count(), before);
 });

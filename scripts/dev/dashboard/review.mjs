@@ -200,6 +200,21 @@ export function startReview(key, force = false) {
     return q;
 }
 
+// Сбой провайдера не относится к коду. Не переносим паузу со старого маршрута на новый.
+export function reviewDelay(jobs, route, now = Date.now()) {
+    const failed = [];
+    for (const j of [...jobs].reverse()) {
+        if (j.task !== "review") continue;
+        if (j.status !== "fail" || j.review?.verdict || (j.reviewRoute && j.reviewRoute !== route)) break;
+        failed.push(j);
+        if (failed.length === 2) break;
+    }
+    const last = failed[0];
+    if (!last) return 0;
+    const pause = reviewRouteError(last) ? 15 : failed.length > 1 ? 30 : 0;
+    return Math.max(0, (last.endedAt || 0) + pause * 60000 - now);
+}
+
 export async function startReviewNow(key, force) {
     const t = treeByKey(key);
     if (!reviewEnabled())
@@ -211,9 +226,11 @@ export async function startReviewNow(key, force) {
         return dup;
     // Предпроверка без запуска модели: если ревью только что умерло из-за маршрута (нет ключа/профиля), новое
     // повторит ту же ошибку. Ждём починки маршрута, а не плодим провалы каждые полчаса.
-    const broke = [...jobList()].reverse().find((j) => j.tree === key && j.task === "review" && reviewRouteError(j));
-    if (broke && Date.now() - (broke.endedAt || 0) < 15 * 60e3)
-        throw new Error("маршрут ревьюера сломан: " + short(String(broke.summary || ""), 160) + " — поправьте маршрут модели, ревью пойдёт само");
+    const reviewers = REVIEW_MODELS(key);
+    const reviewRoute = JSON.stringify(reviewers.map(r => [r.name, r.rt.name, r.model]));
+    const delay = reviewDelay(jobList().filter(j => j.tree === key), reviewRoute);
+    if (delay > 0)
+        throw new Error("нет ответа ревьюеров, повтор через " + Math.ceil(delay / 60000) + " мин");
     {
         const ag = agents.get(key);
         if (ag && !ag.dead && ag.busy && !ag.pinging)
@@ -239,8 +256,7 @@ export async function startReviewNow(key, force) {
     const ctx = reviewContext(t, br);
     const diff = await reviewDiff(t.path, { wave: t.wagon || "" }).catch(() => null);
     const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
-    const reviewers = REVIEW_MODELS(key),
-        who = "ревьюер" + (reviewers.length > 1 ? "ы (" + reviewers.map((r) => r.name + " " + r.model).join(", ") + ")" : reviewers[0] && reviewers[0].model ? " " + reviewers[0].model : "");
+    const who = "ревьюер" + (reviewers.length > 1 ? "ы (" + reviewers.map((r) => r.name + " " + r.model).join(", ") + ")" : reviewers[0] && reviewers[0].model ? " " + reviewers[0].model : "");
     logEvent("review.start", { tree: key, force: !!force });
     // Ревьюер — разовый запуск рантайма: дерево только на чтение, из оболочки — только просмотр истории git.
     // Его ответ пишется в лог прогона, вердикт оттуда достаёт parseReview. Вывод рантайма (stderr) — только когда он
@@ -378,16 +394,10 @@ export async function startReviewNow(key, force) {
             }
             // Визуальный приёмщик — третий голос кворума: снимки изменённых страниц уходят vision-модели,
             // её вердикт идёт слоту тем же путём, что текстовые. Модели нет или снимать нечего — воздержание.
-            const vModel = (() => {
-                try {
-                    const a = epicAgentOf(key);
-                    const m = a && typeof a === "object" && a.models ? a.models.visual : "";
-                    return (typeof m === "string" && m.trim()) || ((PROJECT.agent.models && PROJECT.agent.models.visual) || "");
-                }
-                catch {
-                    return (PROJECT.agent.models && PROJECT.agent.models.visual) || "";
-                }
-            })();
+            const baseVisual = PROJECT.agent.runtimes?.visual || PROJECT.agent.runtime;
+            const runtimeName = epicAgent.runtimes?.visual || baseVisual;
+            const visualModel = epicAgent.models?.visual;
+            const vModel = (typeof visualModel === "string" && visualModel.trim()) || (runtimeName === baseVisual && PROJECT.agent.models?.visual);
             if (vModel && visualNeeded({ routes, firstVerdict })) {
                 const shots = await takeShots(t.path, routes, shotsDir(job.id)).catch(() => []);
                 let vr = null;
@@ -397,7 +407,7 @@ export async function startReviewNow(key, force) {
                         role: "visual",
                         primary: vModel,
                         epic: epicAgent,
-                        run: (m) => runVisual({ model: m, cwd: t.path, prompt: vPrompt, shots }).catch((e) => ({ ok: false, text: "", err: e.message })),
+                        run: (m) => runVisual({ runtimeName, model: m, cwd: t.path, prompt: vPrompt, shots }).catch((e) => ({ ok: false, text: "", err: e.message })),
                     });
                     vr = picked.result;
                     if (picked.usedFallback) write("резерв визуального приёмщика: " + picked.model + "\n");
@@ -409,7 +419,7 @@ export async function startReviewNow(key, force) {
             if (stderrNotes.length)
                 write("── вывод рантайма (stderr) ──\n" + stderrNotes.join("\n") + "\n");
         } };
-    return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step], extra: { auto: true } });
+    return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step], extra: { auto: true, reviewRoute } });
 }
 
 /** Ревьюер умер за первые секунды (нет профиля/ключа, обрыв) — это не вердикт и не «вопросы к коду». */
@@ -425,10 +435,11 @@ export function reviewFastRetryDue(tree, now = Date.now()) {
     return true;
 }
 
-export function reviewCapped(key) {
-    const day = Date.now() - 24 * 3600e3, lastZa = Math.max(0, ...jobList().filter((j) => j.tree === key && j.task === "review" && j.status === "ok").map((j) => j.endedAt || 0));
-    // Быстрые смерти (рантайм не поднялся) в потолок не идут: «дважды с вопросами» — про вердикты, а не про инфраструктуру.
-    return jobList().filter((j) => j.tree === key && j.task === "review" && j.status === "fail" && !reviewFastDeath(j) && (j.endedAt || 0) > Math.max(day, lastZa)).length >= 2;
+export function reviewCapped(key, jobs = jobList()) {
+    const day = Date.now() - 24 * 3600e3, lastZa = Math.max(0, ...jobs.filter((j) => j.tree === key && j.task === "review" && j.status === "ok").map((j) => j.endedAt || 0));
+    // Любой сбой без вердикта, даже долгий таймаут, не является замечанием к коду.
+    return jobs.filter(j => j.tree === key && j.task === "review" && j.status === "fail"
+        && ["ВОПРОСЫ", "ПРОТИВ"].includes(j.review?.verdict) && (j.endedAt || 0) > Math.max(day, lastZa)).length >= 2;
 }
 
 export function reviewEscalate(t) {

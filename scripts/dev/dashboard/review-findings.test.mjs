@@ -6,16 +6,16 @@ import { findingsSummary, parseFindingLine, parseReviewFindings, verdictOf } fro
 const j6029 = `── ревьюер A · opencode-go/deepseek-v4.1-flash ── — ВЕРДИКТ: ВОПРОСЫ ──
 ВЕРДИКТ: ВОПРОСЫ
 
-- \`apps/storefront/tests/e2e/acceptance/README.md:347\` — новый раздел утверждает «прокси по умолчанию», хотя в accept-run.mjs строки нет.
-- \`apps/storefront/tests/e2e/acceptance/target.ts:119\` — отказ печатает СЫРОЕ значение переменной.
+- \`apps/demo/tests/checks/README.md:347\` — новый раздел утверждает «прокси по умолчанию», хотя в accept-run.mjs строки нет.
+- \`apps/demo/tests/checks/target.ts:119\` — отказ печатает СЫРОЕ значение переменной.
 ── ревьюер B · opencode/deepseek-v4.1-flash-free ── — ВЕРДИКТ: нет ответа (воздержался) ──`;
 
 test("блоки A/B: автор, модель, вердикт; находки — на файл и строку", () => {
     const c = parseReviewFindings(j6029, { jobId: "j6029" });
     assert.equal(c.length, 2);
     assert.deepEqual(c.map((x) => [x.author.name, x.file, x.line, x.lineEnd, x.severity]), [
-        ["A", "apps/storefront/tests/e2e/acceptance/README.md", 347, 347, "blocking"],
-        ["A", "apps/storefront/tests/e2e/acceptance/target.ts", 119, 119, "blocking"],
+        ["A", "apps/demo/tests/checks/README.md", 347, 347, "blocking"],
+        ["A", "apps/demo/tests/checks/target.ts", 119, 119, "blocking"],
     ]);
     assert.equal(c[0].author.model, "opencode-go/deepseek-v4.1-flash");
     assert.match(c[0].body, /прокси по умолчанию/);

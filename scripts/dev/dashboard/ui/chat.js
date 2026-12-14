@@ -356,10 +356,7 @@ function chatState(c, d) {
                 lc.__h = h;
                 lc.innerHTML = h;
             }
-            const t = d.pending ? "🔐 ждёт вашего разрешения — карточка выше" : (d.activity || "думает…") + (d.turnAt ? " · " + Math.max(0, Math.round((Date.now() - d.turnAt) / 1000)) + " с" : "");
-            const lt = lv.querySelector('[data-r="livetext"]');
-            if (lt.textContent !== t)
-                lt.innerHTML = (d.pending ? "" : SPIN + " ") + esc(t);
+            liveTime(c);
         }
     }
     c.el.querySelector('[data-r="int"]').disabled = !d.busy;
@@ -405,32 +402,51 @@ function applyEvents(c, d) {
         log.scrollTop = log.scrollHeight;
 }
 
-export async function pollChat(c) {
-    try {
-        applyEvents(c, await call(`/api/agent/${encodeURIComponent(c.key)}/events?since=${c.rev}`));
-    }
-    catch { }
+function liveTime(c) {
+    const d = c.st, lv = c.el.querySelector('[data-r="live"]');
+    if (!d || !lv || lv.hidden) return;
+    const t = d.pending ? "🔐 ждёт вашего разрешения — карточка выше" : (d.activity || "думает…") + (d.turnAt ? " · " + Math.max(0, Math.round((Date.now() - d.turnAt) / 1000)) + " с" : "");
+    const lt = lv.querySelector('[data-r="livetext"]');
+    if (lt.textContent !== t)
+        lt.innerHTML = (d.pending ? "" : SPIN + " ") + esc(t);
 }
 
-let chatPolling = false;
+setInterval(() => {
+    for (const c of CHATS.values())
+        if (c.el.isConnected && c.st?.busy) liveTime(c);
+}, 1000);
 
-export async function pollChats() {
-    if (chatPolling)
+// Один запрос на чат. Сигнал, пришедший во время запроса, забираем следом.
+export async function pollChat(c) {
+    if (c.polling) {
+        c.again = true;
         return;
-    chatPolling = true;
+    }
+    c.polling = true;
     try {
-        for (const c of CHATS.values()) {
-            if (!c.el.isConnected)
+        do {
+            c.again = false;
+            const since = c.rev;
+            const d = await call(`/api/agent/${encodeURIComponent(c.key)}/events?since=${since}`, undefined, { timeoutMs: 10000 });
+            if (since !== c.rev || CHATS.get(c.key) !== c) continue;
+            if (since && d.rev < since) {
+                // После перезапуска сервер нумерует события заново.
+                c.rev = 0;
+                c.histShown = false;
+                c.again = true;
                 continue;
-            try {
-                applyEvents(c, await call(`/api/agent/${encodeURIComponent(c.key)}/events?since=${c.rev}`));
             }
-            catch { }
-        }
+            applyEvents(c, d);
+        } while (c.again && c.el.isConnected);
+    } catch (e) {
+        console.warn("Не удалось обновить чат", c.key, e.message);
+    } finally {
+        c.polling = false;
     }
-    finally {
-        chatPolling = false;
-    }
+}
+
+export function pollChats() {
+    return Promise.all([...CHATS.values()].filter(c => c.el.isConnected).map(c => pollChat(c)));
 }
 
 export let SIDECHAT = (() => {

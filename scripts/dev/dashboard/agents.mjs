@@ -503,9 +503,15 @@ export function onAgentMsg(a, ev) {
       try { a.rt.answerHook(ev.id, d) } catch { /* агент уже закрыт */ }
       return
     }
+    case "permission.closed": {
+      a.pending.delete(ev.id)
+      const item = itemById(a, "perm-" + ev.id)
+      if (item) { item.status = "denied"; touch(a, item) }
+      return
+    }
     case "permission": {
       // Политика решает сама (разрешить или отказать с причиной агенту); чего не решила — карточка человеку, и агент ждёт.
-      const dec = autoDecide(a, ev)
+      const dec = ev.manual ? null : autoDecide(a, ev)
       if (dec && dec.deny) {
         try {
           a.rt.answerPermission(ev.id, { allow: false, message: dec.deny })
@@ -679,6 +685,7 @@ function turnEnded(a, ev) {
       providerDown(a, why)
       push(a, { id: "tfb-" + a.rev, t: "status", text: "Провайдер моделей не может ответить (" + short(why, 140) + "): повтор не ставлю — зову владельца.", bad: true })
     }
+    else if (a.turnKind === "triz") { a.turnFails = 0 } // диагностика не порождает новые ходы при сбое
     else if (plan.retryIn) {
       const wait = retryJitter(a.key, plan.retryIn)
       push(a, {
@@ -703,7 +710,7 @@ function turnEnded(a, ev) {
     let text = ""; for (let i = a.items.length - 1; i >= 0; i--) { const x = a.items[i]; if (x.t === "user") break; if (x.t === "assistant" && x.text) { text = x.text; break } }
     const u = ev.usage || {}
     logEvent("agent.turn", {
-      key: a.key,
+      key: a.key, runtime: a.runtimeName, wave: a.turnWave || undefined,
       sec,
       ok: !!ev.ok,
       in: u.in || 0,
@@ -826,6 +833,7 @@ export async function startAgent(key, { resume = false, model = "" } = {}) {
   const a = {
     key,
     cwd,
+    runtimeName: rt.name,
     rt: null,
     proc: null,
     items: old ? old.items : [],
@@ -1216,7 +1224,8 @@ export const OWNER_TAG = "[Владелец пишет тебе в чат сло
 export function deliver(a, msg, kind = "msg", opt = {}) {
   // 04.12: пауза эпика — сообщение не уходит и не появляется в ленте: «ход» и есть работа эпика
   const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
-  msg = withPrimer(a, msg)
+  if (kind !== "triz") msg = withPrimer(a, msg)
+  a.turnWave = slotAgentKey(a.key) ? waveOfAgent(a.key) : ""
   const by = opt.by !== undefined ? opt.by : opt.owner ? "auto-owner" : ""
   logEvent("agent.message", { key: a.key, kind, chars: msg.length, brief: brief(msg), ...(by ? { by } : {}) })
   push(a, { id: "u-" + a.rev, t: "user", text: msg, ...(opt.owner ? { owner: true } : {}), ...(by ? { by } : {}) })

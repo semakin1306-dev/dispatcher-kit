@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { freezeSummary, pauseAllowed, pauseAudit, pauseBadge, pauseOf, pausePatch, pauseRefusal, shortEpicName } from "./epic-pause-rules.mjs";
 
-const EPIC = { id: "cabinet-honesty", title: "Кабинет без вранья: деньги, экраны, тексты", status: "open" };
+const EPIC = { id: "demo-catalog", title: "Учебный каталог: поиск, фильтры, тексты", status: "open" };
 
 test("пауза — поле реестра: постановка и снятие не оставляют следов в другом направлении", () => {
     assert.deepEqual(pauseOf(EPIC), { paused: false, since: "", by: "" });
@@ -23,7 +23,7 @@ test("пауза — поле реестра: постановка и сняти
 });
 
 test("имя эпика для текстов — до двоеточия", () => {
-    assert.equal(shortEpicName(EPIC), "Кабинет без вранья");
+    assert.equal(shortEpicName(EPIC), "Учебный каталог");
     assert.equal(shortEpicName({ id: "x" }), "x");
     assert.equal(shortEpicName(null), "");
 });
@@ -34,7 +34,7 @@ test("отказ говорит, что именно стоит и как это
     const at = new Date(2026, 11, 4, 7, 29, 0);
     const on = pausePatch(EPIC, true, { at: at.toISOString() });
     const why = pauseRefusal(on, "прогон", new Date(2026, 11, 4, 12, 0, 0));
-    assert.match(why, /эпик «Кабинет без вранья» на паузе/);
+    assert.match(why, /эпик «Учебный каталог» на паузе/);
     assert.match(why, /прогон не запускается/);
     assert.match(why, /с сегодня 07:29/); // тот же день — без даты, время местное
     assert.match(why, /▶ на вкладке эпика/);
@@ -50,20 +50,20 @@ test("отказ говорит, что именно стоит и как это
 
 test("на паузе останавливают живых агентов эпика и его незаконченные прогоны — и только их", () => {
     const agents = [
-        { key: "orchestrator@cabinet-honesty", epic: "cabinet-honesty", running: true },
-        { key: "tr-backend-cabinet-honesty", epic: "cabinet-honesty", running: true },
-        { key: "tr-backend-cabinet-honesty", epic: "cabinet-honesty", running: false }, // уже мёртв — не трогаем
+        { key: "orchestrator@demo-catalog", epic: "demo-catalog", running: true },
+        { key: "tr-backend-demo-catalog", epic: "demo-catalog", running: true },
+        { key: "tr-backend-demo-catalog", epic: "demo-catalog", running: false }, // уже мёртв — не трогаем
         { key: "orchestrator@demo-epic-parity", epic: "demo-epic-parity", running: true }, // чужой эпик — не трогаем
     ];
     const jobs = [
-        { id: "j1", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", status: "running" },
-        { id: "j2", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", status: "queued" },
-        { id: "j3", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", status: "ok" }, // закончен — не трогаем
+        { id: "j1", epic: "demo-catalog", tree: "tr-backend-demo-catalog", status: "running" },
+        { id: "j2", epic: "demo-catalog", tree: "tr-backend-demo-catalog", status: "queued" },
+        { id: "j3", epic: "demo-catalog", tree: "tr-backend-demo-catalog", status: "ok" }, // закончен — не трогаем
         { id: "j4", epic: "demo-epic-parity", tree: "tr-backend-demo-epic-parity", status: "running" },
-        { id: "j5", epic: "cabinet-honesty", tree: "orchestrator-staging", status: "waiting" },
+        { id: "j5", epic: "demo-catalog", tree: "orchestrator-staging", status: "waiting" },
     ];
-    const r = pauseAudit({ paused: ["cabinet-honesty"], agents, jobs });
-    assert.deepEqual(r.stopAgents, ["orchestrator@cabinet-honesty", "tr-backend-cabinet-honesty"]);
+    const r = pauseAudit({ paused: ["demo-catalog"], agents, jobs });
+    assert.deepEqual(r.stopAgents, ["orchestrator@demo-catalog", "tr-backend-demo-catalog"]);
     assert.deepEqual(r.cancelJobs, ["j1", "j2", "j5"]);
     // пустой список паузы — никого не останавливаем
     assert.deepEqual(pauseAudit({ paused: [], agents, jobs }), { stopAgents: [], cancelJobs: [] });

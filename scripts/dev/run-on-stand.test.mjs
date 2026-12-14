@@ -93,7 +93,7 @@ test("команда прод-уровня (exec.deny) не выполняетс
     assert.match(r.stderr, /прод-уровня/);
     assert.equal(fs.existsSync(path.join(TMP, "ssh.log")), false, "ssh не звали");
     const code = await new Promise((res) => {
-        const c = cp.spawn(process.execPath, [SCRIPT, "--report", "--prod", "--", "bash scripts/nginx-apply.sh"], {
+        const c = cp.spawn(process.execPath, [SCRIPT, "--report", "--prod", "--", "bash scripts/demo-apply.sh"], {
             env: { ...process.env, NODE_TEST_CONTEXT: "", DISPATCHER_PROJECT: cfg, DASH_URL: "http://127.0.0.1:" + srv.address().port,
                 PATH: bin + path.delimiter + process.env.PATH, DISPATCHER_SLOT: "" },
         });
@@ -101,5 +101,5 @@ test("команда прод-уровня (exec.deny) не выполняетс
     });
     assert.equal(code, 0);
     assert.equal(fs.existsSync(path.join(TMP, "ssh.log")), false, "при --report ssh не зовётся");
-    assert.deepEqual(got.map((x) => x.body), [{ op: "ran", cmd: "bash scripts/nginx-apply.sh", where: "prod", by: "run-on-stand", code: 0 }]);
+    assert.deepEqual(got.map((x) => x.body), [{ op: "ran", cmd: "bash scripts/demo-apply.sh", where: "prod", by: "run-on-stand", code: 0 }]);
 });

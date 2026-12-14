@@ -42,7 +42,7 @@ import { ANSI, DATA, DRY, FINAL, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, 
 import { infraFailure, infraRequeueDue } from "./host-health.mjs";
 import { NEED_PKGS, drainState, orchFollow } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
-import { TREES, epicOfKey, isOrch, treeByKey } from "./trees.mjs";
+import { TREES, epicOfKey, isOrch, trainWaveOf, treeByKey } from "./trees.mjs";
 import { DIST_TASKS, TASK_AREA, buildStampOf, codeFp, setBuildStamp } from "./fingerprint.mjs";
 import { exists, git, withGitPriority } from "./git.mjs";
 import { markTrain, saveTrain, trainFinished, trainNow } from "./pipeline.mjs";
@@ -63,7 +63,7 @@ import {
     stagingRedClear,
 } from "./regress.mjs";
 import { afterBuild, queueResult } from "./relay.mjs";
-import { autoSendReview, parseReview, reviewFastDeath, reviewFastRetryDue, reviewToChat, startReview } from "./review.mjs";
+import { autoSendReview, parseReview, reviewFastDeath, reviewFastRetryDue, reviewToChat } from "./review.mjs";
 import { importReviewFindings } from "./annot.mjs";
 import { kick, markMergedNow, rebuildFresh, rebuildMerged, rebuildOne, snapNow, touchSnap } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
@@ -696,6 +696,7 @@ export async function runJob(job) {
     }
     job.status = "running";
     job.startedAt = Date.now();
+    if (trainWaveOf(job.tree)) job.trizWave = trainWaveOf(job.tree);
     job.waitReason = "";
     save();
     kick();
@@ -1042,9 +1043,9 @@ export async function runJob(job) {
             // Умер за первые секунды — не вердикт и не повод звать владельца: повторяем сами (не чаще раза в 30 мин).
             if (reviewRouteError(job))
                 logEvent("review.route", { tree: job.tree, id: job.id, why: String(job.summary || "").replace(/\s+/g, " ").slice(0, 200) });
-            if (reviewFastDeath(job) && reviewFastRetryDue(job.tree)) {
+            if (autoTrainActive(job.tree) && reviewFastDeath(job) && reviewFastRetryDue(job.tree)) {
                 logEvent("review.retry", { tree: job.tree, id: job.id, sec: Math.round(((job.endedAt || 0) - (job.startedAt || 0)) / 1000) });
-                setTimeout(() => startReview(job.tree, true).catch((e) => console.error("повтор ревью:", e.message)), 2000);
+                setTimeout(() => autoChain(job.tree, "повтор ревью без вердикта").catch((e) => console.error("повтор ревью:", e.message)), 2000);
             }
             reviewToChat(job);
             try { importReviewFindings(job.tree, (job.review && job.review.findings) || []); } catch (e) { console.error("ревью → разметка:", e.message); }

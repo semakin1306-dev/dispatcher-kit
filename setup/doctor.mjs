@@ -267,15 +267,18 @@ export async function runDoctor({
   else {
     // .cmd и .bat на Windows запускаются только через оболочку; путь — в кавычках, аргументов от человека здесь нет
     const version = /\.(cmd|bat)$/i.test(bin) ? run(`"${bin}" --version`, [], { shell: true }) : run(bin, ["--version"])
+    const missingServer = rt === "codex" && !(/\.(cmd|bat)$/i.test(bin)
+      ? run(`"${bin}" app-server --help`, [], { shell: true })
+      : run(bin, ["app-server", "--help"]))
     add({
       id: "agent",
-      level: rt === "codex" ? "warn" : "ok",
+      level: missingServer ? "warn" : "ok",
       title: "Агент",
       detail:
         `${rt}: ${bin}` +
         (version ? ` (${version.split("\n")[0]})` : "") +
-        (rt === "codex"
-          ? "\n  • поддержка Codex экспериментальная: адаптер написан по документации и не проверен на живом прогоне"
+        (missingServer
+          ? "\n  • Не удалось проверить App Server. Обновите Codex CLI или включите DASH_CODEX_EXEC=1"
           : ""),
     })
   }

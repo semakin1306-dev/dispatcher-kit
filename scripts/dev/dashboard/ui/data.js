@@ -47,8 +47,10 @@ export async function refresh(force) {
             if (r0.unchanged) {
                 lastStateAt = Date.now();
                 bootHide();
-                if (S)
+                if (S) {
+                    S.codexQuota = r0.codexQuota;
                     headerPills();
+                }
                 return;
             }
             VER = r0.ver || 0;
@@ -143,6 +145,20 @@ function headerPills() {
     $("queue").innerHTML = `идёт: <b>${act}</b> · ждут: <b>${wait}</b>${off}`;
     $("queue").className = "pill" + (off ? " bad" : act ? " warn" : "");
     // 05.12: режим и здоровье — в шапке, чтобы они были видны и при закрытой панели «Сейчас».
+    const quota = S.codexQuota, badge = $("codexQuota");
+    if (badge) {
+        badge.style.display = quota ? "" : "none";
+        const windows = quota?.windows || [];
+        const left = Math.min(...windows.map(w => w.left));
+        const label = windows.map(w => {
+            const period = w.minutes === 10080 ? "Неделя" : w.minutes ? w.minutes + " мин" : "Лимит";
+            return period + " · осталось " + w.left + "%" + (w.reset ? " · сброс " + new Date(w.reset).toLocaleString("ru-RU") : "");
+        });
+        const warning = left <= 5 ? " · критично" : left <= 15 ? " · мало" : left <= 30 ? " · внимание" : "";
+        badge.className = "pill" + (quota?.stale ? " warn" : left <= 15 ? " bad" : left <= 30 ? " warn" : "");
+        badge.textContent = "Codex " + (quota?.stale ? "устарело" : windows.length ? windows.map(w => w.left + "%").join(" / ") + warning : quota?.loading ? "…" : "—");
+        badge.title = label.length ? label.join("\n") + "\nОбновлено " + new Date(quota.at).toLocaleTimeString("ru-RU") : "Остаток квоты пока неизвестен";
+    }
     const mv = modeView(S.settings || {}, { drain: S.drain });
     const mp = $("modePill");
     if (mp) {
@@ -297,12 +313,11 @@ export function startData() {
             refresh();
     }, 5000);
     setInterval(loadMonitor, 15000);
-    setInterval(() => {
-        if (!esUp)
-            pollChats();
-    }, 5000);
+    // Открытый SSE не гарантирует доставку последнего события хода.
+    setInterval(pollChats, 5000);
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
+            pollChats();
             refresh();
             loadMonitor();
         }

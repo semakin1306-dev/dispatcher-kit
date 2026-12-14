@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "stations": { "copyTerms": [] },
   "name": "demo-shop",
   "repo": {
     "main": "~/code/demo-shop",

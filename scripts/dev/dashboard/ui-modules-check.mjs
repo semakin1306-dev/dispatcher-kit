@@ -36,7 +36,7 @@ export const acornAvailable = () => !!acornPath();
 export const BROWSER = new Set(("AbortSignal Array Boolean CSS Date Element Error EventSource JSON Map Math MutationObserver NodeFilter Number Object Promise " +
     "RegExp Set String clearInterval clearTimeout confirm console document encodeURIComponent fetch innerHeight innerWidth localStorage location " +
     "matchMedia navigator prompt requestAnimationFrame scrollY setInterval setTimeout undefined window " +
-    "Infinity URLSearchParams devicePixelRatio getComputedStyle performance queueMicrotask Intl").split(" "));
+    "Infinity AbortController Blob URL URLSearchParams devicePixelRatio getComputedStyle performance queueMicrotask Intl").split(" "));
 const LEAVES = { "state.js": [], "core.js": ["state.js"] };
 
 function declPattern(p, out) {

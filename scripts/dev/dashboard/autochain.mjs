@@ -15,7 +15,7 @@
 //
 // Ворота перед прогоном (runTaskNow): красные спеки прошлых прогонов дописываются к набору, затем «волна закоммичена —
 // дальше проверяет поезд влива», затем runGate из loops.mjs (то же уже прошло или упало на этом коде).
-import { mergedBranches, stuckMark, stuckSteps, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
+import { reviewStep, reviewAnswered, mergedBranches, stuckMark, stuckSteps, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
 import { NO_GATE, canonInput, carryRedSpecs, runGate, twoRedGateAct } from "./loops.mjs";
 import { drainState } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
@@ -399,7 +399,7 @@ export async function autoChain(key, why, tries = 0) {
 
 async function autoChainStep(key, why, tries, keep) {
     // Перед перезапуском диспетчерской (drainState) новых прогонов не ставим: их пришлось бы снимать.
-    if (!autoTrainActive(key) || drainState())
+    if (!autoTrainActive(key) || drainState() || epicPaused(treeByKey(key)?.epic))
         return;
     const tr = treeByKey(key);
     if (!tr || tr.readOnly || /^orchestrator/.test(key) || !exists(tr.path))
@@ -562,7 +562,7 @@ async function autoChainStep(key, why, tries, keep) {
     const rv = (t.stages || []).find((x) => x.id === "review");
     if (rv && !rv.done) {
         // Свежее ревью на этом коде уже есть (вопросы ушли агенту) — новое не ставим, ждём правок.
-        if (t.review && t.review.fresh)
+        if (reviewAnswered(t))
             return;
         // Два круга ревью с вопросами — третий сам не ставится: спор агента и ревьюера решают люди.
         if (reviewCapped(key)) {
@@ -572,11 +572,14 @@ async function autoChainStep(key, why, tries, keep) {
             reviewEscalate(t);
             return;
         }
-        if (!once("review"))
+        const step = reviewStep(t);
+        if (!once(step))
             return;
         note("ревью", "review");
         const r = await startReview(key).catch((e) => {
-            console.error("автопоезд, ревью:", e.message);
+            // Отказ до создания задания не расходует попытку. Сторож повторит после паузы маршрута.
+            autoRan.delete(key + "|chain|" + t.fp + "|" + step);
+            note("ревью отложено: " + e.message, "review-wait");
             return null;
         });
         if (r)

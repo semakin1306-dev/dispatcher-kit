@@ -40,6 +40,8 @@ export const TOOLS = [
     },
 ];
 
+const actorState = a => a ? { state: a.state, busy: a.busy, last: String(a.lastText || "").slice(0, 400) } : null;
+
 /** Сжатая сводка состояния: странице нужны все поля, агенту — кто где стоит и что ждёт. */
 export function compactState(s, epic = "") {
     const trees = (s.trees || []).filter((t) => !epic || t.epic === epic);
@@ -57,7 +59,8 @@ export function compactState(s, epic = "") {
             dirty: { tracked: t.dirtyTracked, untracked: t.dirtyUntracked },
             running: !!t.running,
             stages: (t.stages || []).map((x) => ({ id: x.id, done: !!x.done, hint: x.hint || "", skipped: !!x.skipped })),
-            agent: t.agent ? { state: t.agent.state, busy: t.agent.busy, last: String(t.agent.lastText || "").slice(0, 400) } : null,
+            agent: actorState(t.agent || s.agents?.[t.key]),
+            next: t.next?.text || "",
             review: t.review ? { verdict: t.review.verdict, fresh: t.review.fresh } : null,
             train: t.train || null,
         })),
@@ -104,7 +107,7 @@ const clamp = (n, lo, hi, d) => (Number.isFinite(+n) ? Math.max(lo, Math.min(hi,
 /** Ответ инструмента: текст (JSON для состояния и радиуса, лог как есть). */
 export async function callTool(name, args = {}, deps = {}) {
     if (name === "dash_state") {
-        const s = await getJson("/api/state", deps);
+        const s = await getJson("/api/state" + (args.epic ? "?epic=" + encodeURIComponent(args.epic) : ""), deps);
         return { text: JSON.stringify(compactState(s, String(args.epic || "")), null, 1) };
     }
     if (name === "dash_log") {

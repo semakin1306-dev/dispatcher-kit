@@ -1,6 +1,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
+    mergeEnabled,
     ASK_DONE_WAIT_MS,
     NOT_DONE_WHY,
     askDoneAct,
@@ -132,14 +133,14 @@ describe("22.11 «ГОТОВО» не доложен: спросить аген�
 });
 
 describe("mergePin — влив ровно проверенного коммита", () => {
-    const H = "5a9f7e5e6a" + "0".repeat(30);
+    const H = "72dcef23f7" + "0".repeat(30);
     test("ветка на коммите снимка — вливается её полный sha", () => {
-        assert.deepEqual(mergePin({ head: H, snapSha: "5a9f7e5e6a" }), { ok: true, sha: H, why: "" });
+        assert.deepEqual(mergePin({ head: H, snapSha: "72dcef23f7" }), { ok: true, sha: H, why: "" });
     });
     test("ветка ушла вперёд после снимка — не вливаем, причина с обоими коммитами", () => {
-        const r = mergePin({ head: "cd1a34f90e" + "1".repeat(30), snapSha: "44abf22c5a" });
+        const r = mergePin({ head: "6c8db148ba" + "1".repeat(30), snapSha: "ddc585aa85" });
         assert.equal(r.ok, false);
-        assert.match(r.why, /ушла вперёд после снимка \(44abf22c5a → cd1a34f90e\)/);
+        assert.match(r.why, /ушла вперёд после снимка \(ddc585aa85 → 6c8db148ba\)/);
     });
     test("нет коммита ветки или снимка — не вливаем", () => {
         assert.equal(mergePin({ head: "", snapSha: "abc" }).ok, false);
@@ -174,4 +175,12 @@ test("тишина после просьбы о «ГОТОВО»: через 8 �
     assert.equal(silentDoneDue({ asked, fp: "f1", why: "другая причина", now }), false, "дело не в докладе");
     assert.equal(silentDoneDue({ asked, fp: "f1", why: NOT_DONE_WHY, busy: true, now }), false, "агент занят");
     assert.equal(silentDoneDue({}), false);
+});
+
+test("выключенный автопоезд не вливается при общем обходе", () => {
+    const settings = { autoMerge: true, autoTrainOff: { a: 123 } };
+    assert.equal(mergeEnabled(settings, "a"), false);
+    assert.equal(mergeEnabled(settings, "b"), true);
+    assert.equal(mergeEnabled(settings), true);
+    assert.equal(mergeEnabled({ autoMerge: false }, "b"), false);
 });

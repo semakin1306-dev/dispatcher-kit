@@ -223,6 +223,8 @@ export function validateProject(raw) {
   const stations = optObj("stations")
   if (stations) {
     refTasks(stations.tests, "stations.tests"); refTasks(stations.guards, "stations.guards")
+    if (stations.copyTerms !== undefined && (!Array.isArray(stations.copyTerms) || stations.copyTerms.some((s) => typeof s !== "string" || !s.trim())))
+      E("stations.copyTerms", "ожидается список непустых строк")
     // afterMerge — соседние наборы после влива: [{ task, input?, paths? }] гоняются на staging после влива ветки/поезда
     // (paths — только если влив тронул эти пути); красное уходит владельцу влитой волны
     if (stations.afterMerge !== undefined) {
@@ -589,6 +591,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     protected: (raw.protected || []).map(fwd),
     slotPrepare: (raw.slotPrepare || []).map((s) => ({ run: s.run, when: s.when || "always" })),
     stations: {
+      copyTerms: (st.copyTerms || []).map((s) => s.trim()),
       tests: st.tests || Object.keys(tasks).filter((id) => !gateIds.includes(id)),
       guards: st.guards || gateIds,
       specPattern: st.specPattern || DEFAULT_SPEC_PATTERN,

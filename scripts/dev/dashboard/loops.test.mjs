@@ -261,7 +261,7 @@ describe("deployWriteWhy — запись в защищённые файлы и�
         no("grep -n FRONTEND_RE deploy.sh");
         no("sed -n 870,924p deploy.sh");
         no("cat deploy.sh | head");
-        no("git show 3610a6d19d:deploy.sh | head");
+        no("git show 03ce73fed0:deploy.sh | head");
         no("git diff -- deploy.sh");
         no("bash -n deploy.sh");
     });
@@ -271,7 +271,7 @@ describe("deployWriteWhy — запись в защищённые файлы и�
     });
     test("python heredoc с open(..., 'w') — нельзя", () => yes("cd /x; python3 - <<'EOF'\ns=open('deploy.sh').read()\nopen('deploy.sh','w').write(s)\nEOF"));
     test("перенаправление, sed -i, tee, cp — нельзя", () => {
-        yes("git show 3610a6d19d:deploy.sh > deploy.sh");
+        yes("git show 03ce73fed0:deploy.sh > deploy.sh");
         yes("sed -i 's/a/b/' deploy.sh");
         yes("echo x | tee -a deploy-staging.sh");
         yes("cp /tmp/d deploy.sh");
@@ -279,7 +279,7 @@ describe("deployWriteWhy — запись в защищённые файлы и�
     });
     test("git add / checkout файла выката — нельзя", () => {
         yes("git add deploy.sh docs/notes.md && git commit -m x");
-        yes("git checkout 3610a6d19d -- deploy.sh");
+        yes("git checkout 03ce73fed0 -- deploy.sh");
     });
     test("node writeFileSync — нельзя", () => yes("node -e \"require('fs').writeFileSync('deploy.sh', s)\""));
     test("без защищённых файлов в конфиге — проверки нет; шаблон с * не выходит за слово", () => {
@@ -426,7 +426,7 @@ describe("retrySpecs — какие упавшие спеки перепрогн
 });
 
 describe("factsDelta — справка диспетчерской разностью", () => {
-    const snap = { "apps/backend/src/api/middlewares.ts": "31760e5a6aed", "apps/backend/package.json": "ca20768aa428", "docs/plan.md": "0a1b2c3d4e5f" };
+    const snap = { "apps/backend/src/api/sample.ts": "31760e5a6aed", "apps/backend/package.json": "ca20768aa428", "docs/plan.md": "0a1b2c3d4e5f" };
     const cur = { planHash: "p1", fp: FP, snap, reds: ["j1101", "j1119"] };
     test("первая передача — всё целиком", () => {
         assert.deepEqual(factsDelta({ prev: null, cur }), { full: true, plan: true, diff: "all", files: [], reds: ["j1101", "j1119"] });
@@ -441,7 +441,7 @@ describe("factsDelta — справка диспетчерской разнос�
         assert.equal(factsDelta({ prev: { ...cur, planHash: "p0" }, cur }).plan, true);
     });
     test("сменился код, снимки есть — список файлов: изменённые, исчезнувшие, новые; порядок — по прошлому снимку, потом новые", () => {
-        const prev = { ...cur, fp: FP2, snap: { "apps/backend/src/api/middlewares.ts": "31760e5a6aed", "apps/backend/package.json": "старый", "apps/backend/src/old.ts": "x" } };
+        const prev = { ...cur, fp: FP2, snap: { "apps/backend/src/api/sample.ts": "31760e5a6aed", "apps/backend/package.json": "старый", "apps/backend/src/old.ts": "x" } };
         const d = factsDelta({ prev, cur });
         assert.equal(d.full, false);
         assert.equal(d.diff, "files");

@@ -125,7 +125,7 @@ import { hygieneNow, hygieneRefresh, hygieneRun } from "./worktree-hygiene.mjs";
 import { slotReset } from "./slot-reset.mjs";
 import { tgPublic, tgSettingsChanged } from "./tg.mjs";
 import { pipelineAction, wordGrants } from "./owner-word.mjs";
-import { caps } from "../runtimes/index.mjs";
+import { caps, runtime, proxyEnv } from "../runtimes/index.mjs";
 import { enabled, moduleHandler, moduleOfPath, modulesPublic, routeGate } from "./modules.mjs";
 import { buildLineage } from "./lineage.mjs";
 import { skillCatalog, skillCatalogCached } from "../skills-catalog.mjs";
@@ -806,9 +806,10 @@ document.addEventListener("click", async (e) => {
             const b = rebuildState();
             return send(res, 200, { booting: true, now: Date.now(), boot: { ms: b.ms, since: b.since, phase: b.phase, running: b.running } });
         }
+        const codexQuota = !DRY && [PROJECT.agent.runtime, ...Object.values(PROJECT.agent.runtimes || {})].includes("codex") ? runtime("codex").quota(proxyEnv()) : null;
         // Версия состояния не изменилась — короткий ответ: страница опрашивает часто, полное состояние тяжёлое.
         if (url.searchParams.get("ver") && Number(url.searchParams.get("ver")) === (stateVerNow() || 0))
-            return send(res, 200, { unchanged: true, ver: stateVerNow() || 0, now: Date.now() });
+            return send(res, 200, { unchanged: true, codexQuota, ver: stateVerNow() || 0, now: Date.now() });
         const { pl } = snapNow(), mine = (t) => !t.epic || t.epic === VIEW, trees = snapNow().trees.filter(mine);
         const running = new Set(jobList().filter((j) => j.status === "running").map((j) => j.tree));
         const jobsNow = jobsForState(), ctx = { inbox: inboxPublic(), reqs: testReqsPublic() };
@@ -854,6 +855,7 @@ document.addEventListener("click", async (e) => {
             settings,
             drain: drainState(),
             activeEpic: VIEW,
+            codexQuota,
             dry: DRY,
             epics: epicsPublic(VIEW),
             testReqs: ctx.reqs,
@@ -1550,7 +1552,7 @@ document.addEventListener("click", async (e) => {
             saveJson(SETTINGS_FILE, settings);
             logEvent("autochain.toggle", { tree: key, on: b.on });
             if (!b.on)
-                return send(res, 200, { ok: true, on: false, message: "Автопоезд ветки выключен: станции, коммит и поезд — вручную" });
+                return send(res, 200, { ok: true, on: false, message: "Автопоезд ветки выключен: станции, коммит, влив и поезд — вручную" });
         }
         // Кнопка владельца: забыть, какие станции автопоезд уже ставил на этой ветке, и прогнать его один раз для этой
         // волны без изменения глобальной настройки settings.autoTrain.

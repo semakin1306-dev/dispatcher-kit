@@ -246,10 +246,10 @@ test("у шага влива есть откат git merge --abort (упавши
 
 test("автовлив с проверенным sha вливает sha, а не имя ветки; без sha — ветку, как раньше", async () => {
     const { recipe, mergeTarget } = await import("./pipeline.mjs");
-    const sha = "5a9f7e5e6a" + "0".repeat(30);
+    const sha = "72dcef23f7" + "0".repeat(30);
     const st = recipe("merge", { slotKey: null, branch: "dev/x", sha }).steps.find((s) => s.cmd === "git" && s.args[0] === "merge");
     assert.equal(st.args[2], sha);
-    assert.match(st.show, /dev\/x@5a9f7e5e6a/);
+    assert.match(st.show, /dev\/x@72dcef23f7/);
     const { mergedBranches } = await import("./idle.mjs");
     assert.equal(st.branch, "dev/x");
     assert.deepEqual(mergedBranches({ steps: recipe("merge", { slotKey: null, branch: "dev/x", sha }).steps }), ["dev/x"]);
@@ -281,8 +281,8 @@ test("depWave — шаблон коммитов волны-зависимост�
 });
 
 test("cherryMerged — вся ветка зависимости в staging по содержимому: git cherry без «+» — да, с «+» или ошибкой — нет", () => {
-    assert.equal(P.cherryMerged({ ok: true, out: "- 87c1b5c301\n- 0061ec36af" }), true);
-    assert.equal(P.cherryMerged({ ok: true, out: "- 87c1b5c301\n+ 0061ec36af" }), false);
+    assert.equal(P.cherryMerged({ ok: true, out: "- 293c9de695\n- 7917f27bef" }), true);
+    assert.equal(P.cherryMerged({ ok: true, out: "- 293c9de695\n+ 7917f27bef" }), false);
     assert.equal(P.cherryMerged({ ok: false, out: "" }), false);
     assert.equal(P.cherryMerged(null), false);
 });

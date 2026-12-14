@@ -19,11 +19,15 @@ export function syncTargets({ trees, epic, staging, done, busy = new Set(), now 
 
 export const syncMemo = (r) => (r.skip && /работает|прогоны/.test(r.skip) ? null : r.ok ? "ok" : r.skip ? "skip" : r.conflict ? "conflict" : "fail");
 
+// Сбой без вердикта не закрывает станцию. Новый id сбоя отделяет повтор от первой попытки на том же коде.
+export const reviewStep = t => t.review?.jobId && !t.review.verdict ? "review-retry-" + t.review.jobId : "review";
+export const reviewAnswered = t => !!(t.review?.fresh && t.review.verdict);
+
 export function untriedSteps(t, need, ran, { presets = 0, commitTried = false } = {}) {
     const was = (id) => ran.has(t.key + "|chain|" + t.fp + "|" + id);
     return need.filter((id) => {
         if (id === "review")
-            return !was("review") && !was("review-cap") && !(t.review && t.review.fresh);
+            return !was(reviewStep(t)) && !was("review-cap") && !reviewAnswered(t);
         if (id === "tests" && !presets)
             return false;
         if (id === "regress" && !(t.regress || []).length)
@@ -71,7 +75,9 @@ export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = fals
     // ничего не идёт. Раньше такой слот выпадал из всех проверок, и молчание никто не замечал (Т6, 02.12.2026).
     if (!declared && !silentOk)
         return { act: "", why: "агент не ждёт на нынешнем коде" };
-    if (declared && dec.word === "ЖДУ" && WAIT_HUMAN_RE.test(dec.detail || ""))
+    const waitsForReview = /ревью|вердикт.*провер|вердикт.*реценз/i.test(dec?.detail || "")
+        && !/владел|руками|ответ оркестр|решени/i.test(dec?.detail || "");
+    if (declared && dec.word === "ЖДУ" && !waitsForReview && WAIT_HUMAN_RE.test(dec.detail || ""))
         return { act: "", why: "агент ждёт человека: " + dec.detail };
     if (ownerQ)
         return { act: "", why: "вопрос владельцу открыт" };
@@ -86,6 +92,9 @@ export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = fals
         return { act: "", why: "оркестратор уже разбужен по этому коду" };
     const said = dec && (dec.detail || dec.word) ? "ждёт «" + (dec.detail || dec.word) + "»" : "молчит";
     const why = "агент " + said + ", а задач по ветке нет " + Math.round(quiet / 60000) + " мин";
+    if (declared && waitsForReview && reviewAnswered(t) && t.review.verdict !== "ЗА") {
+        return { act: "orch", why: why + ". На текущем коде уже есть " + t.review.jobId + " с замечаниями. Сверь их с ответом автора и передай конкретную правку слоту" };
+    }
     return tried === t.fp + "|chain" ? { act: "orch", why } : { act: "chain", why };
 }
 

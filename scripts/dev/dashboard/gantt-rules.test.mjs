@@ -129,12 +129,12 @@ test("закрытый эпик по журналу: выдача — train.wago
     const t = train("tr-x", "Т1", [wag("WV-1099", "", {}), wag("WV-1095", "", {})].map((w) => ({ ...w, state: undefined, tone: undefined })));
     const events = [
         { at: at(0), type: "train.wagon", tree: "tr-x", wave: "WV-1099" }, { at: at(1), type: "slot.done", tree: "tr-x" },
-        { at: at(2), type: "job.end", task: "merge", status: "ok", tree: "orchestrator-staging", summary: "(в основной папке)  ·  merge-коммит dev/tr-x: 252a8c43fb67" },
+        { at: at(2), type: "job.end", task: "merge", status: "ok", tree: "orchestrator-staging", summary: "(в основной папке)  ·  merge-коммит dev/tr-x: 7c8ddbe39a48" },
         { at: at(3), type: "train.wagon", tree: "tr-x", wave: "WV-1095" }, { at: at(4), type: "slot.done", tree: "tr-x" },
         { at: at(5), type: "job.end", task: "merge", status: "ok", tree: "orchestrator-staging", summary: "merge-коммит dev/tr-x: 99999999aaaa" },
     ];
     const r = ganttLayout({ trees: [t], events, now: NOW }).rows[1];
-    assert.deepEqual(r.bars.map((b) => [b.wave, b.start, b.doneAt, b.mergedAt, b.mergeSha]), [["WV-1099", at(0), at(1), at(2), "252a8c43fb67"], ["WV-1095", at(3), at(4), at(5), "99999999aaaa"]]);
+    assert.deepEqual(r.bars.map((b) => [b.wave, b.start, b.doneAt, b.mergedAt, b.mergeSha]), [["WV-1099", at(0), at(1), at(2), "7c8ddbe39a48"], ["WV-1095", at(3), at(4), at(5), "99999999aaaa"]]);
     const t2 = train("tr-y", "Т2", [wag("WV-2001", "work", { issuedAt: at(2), firstCommitAt: at(2) }), wag("WV-2002", "depot")]);
     const b2 = ganttLayout({ trees: [t2], events: [{ at: at(1), type: "agent.start", key: "tr-y" }, { at: at(6), type: "agent.start", key: "tr-y" }], now: NOW }).rows[1].bars;
     assert.deepEqual([b2[0].start, b2[1].start], [at(1), 0]);

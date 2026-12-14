@@ -3,6 +3,10 @@
 // «ГОТОВО» вагона) и когда подтянуть staging в ветку при конфликте.
 export const MERGE_STATIONS = ["build", "tests", "guards", "review", "regress"];
 
+export function mergeEnabled(settings, key) {
+    return settings.autoMerge === true && !(key && settings.autoTrainOff?.[key]);
+}
+
 export function mergePin({ head = "", snapSha = "" } = {}) {
     const h = String(head || "").trim(), s = String(snapSha || "").trim();
     if (!/^[0-9a-f]{40}$/.test(h))

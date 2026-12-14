@@ -1,0 +1,253 @@
+// Codex App Server по stdio. Один процесс на беседу, короткий отдельный запрос для шапки.
+import { spawn } from "node:child_process"
+import { createInterface } from "node:readline"
+import { randomUUID } from "node:crypto"
+
+function connect(bin, opts, launch, notify, closed) {
+  const proc = launch(bin.cmd, [...bin.pre, "app-server"], { cwd: opts.cwd, env: { ...process.env, ...opts.env }, windowsHide: true })
+  const pending = new Map()
+  let seq = 0, done = false
+  const write = m => proc.stdin.write(JSON.stringify(m) + "\n")
+  const request = (method, params = {}) => new Promise((resolve, reject) => {
+    if (done) return reject(new Error("Codex остановлен"))
+    const id = ++seq
+    const timer = setTimeout(() => {
+      pending.delete(id)
+      reject(new Error("Нет ответа Codex на " + method))
+    }, 30000)
+    pending.set(id, m => {
+      clearTimeout(timer)
+      if (m.error) reject(new Error(m.error.message))
+      else resolve(m.result)
+    })
+    write({ id, method, params })
+  })
+  const finish = (code, error) => {
+    if (done) return
+    done = true
+    for (const fn of pending.values()) fn({ error: { message: error || "Codex остановлен" } })
+    pending.clear()
+    closed(code, error)
+  }
+  proc.on("error", e => finish(null, e.message))
+  proc.on("close", code => finish(code))
+  proc.stdin.on("error", () => proc.kill())
+  proc.stderr.resume()
+  createInterface({ input: proc.stdout }).on("line", line => {
+    let m
+    try { m = JSON.parse(line) } catch { return }
+    if (m.method) notify(m)
+    else { pending.get(m.id)?.(m); pending.delete(m.id) }
+  })
+  const ready = request("initialize", { clientInfo: { name: "dispatcher_kit", version: "1.0" } }).then(() => write({ method: "initialized", params: {} }))
+  return { proc, ready, request, write }
+}
+
+let quota, fetching = false, next = 0
+export function windowsOf(snapshot) {
+  return [snapshot?.primary, snapshot?.secondary].filter(w => Number.isFinite(w?.usedPercent)).map(w => ({
+    left: Math.max(0, Math.min(100, 100 - w.usedPercent)), minutes: w.windowDurationMins, reset: w.resetsAt ? w.resetsAt * 1000 : null,
+  }))
+}
+function update(snapshot) {
+  const windows = windowsOf(snapshot)
+  if (!windows.length) return
+  quota = { windows, at: Date.now() }
+  next = quota.at + 120000
+}
+
+// /api/state не ждёт сети. После сбоя старые показатели помечаются устаревшими.
+export function quotaState(bin, env) {
+  const now = Date.now()
+  if (bin && !fetching && now >= next) {
+    fetching = true
+    next = now + 60000
+    void (async () => {
+      const rpc = connect(bin, { env }, spawn, () => {}, () => {})
+      const timeout = setTimeout(() => rpc.proc.kill(), 15000)
+      try {
+        await rpc.ready
+        const r = await rpc.request("account/rateLimits/read")
+        if (!quota || quota.at <= now) update(r.rateLimits)
+      } finally { clearTimeout(timeout); rpc.proc.kill() }
+    })().catch(() => {}).finally(() => { fetching = false })
+  }
+  if (!quota) return { loading: fetching }
+  return { ...quota, stale: now - quota.at > 180000 || quota.windows.some(w => w.reset && w.reset <= now) }
+}
+
+export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
+  let model = opts.model, thread, active, dead = false, stopped = false
+  const queue = [], permissions = new Map(), prefix = randomUUID() + ":"
+  const emit = e => {
+    history.write(e)
+    try { onEvent(e) } catch (err) { console.error("Событие Codex", e.type, err.message) }
+  }
+  function end(ok, why = "") {
+    if (!active) return
+    const t = active
+    active = null
+    for (const id of permissions.keys()) emit({ type: "permission.closed", id })
+    permissions.clear()
+    const u = t.usage, last = t.tokens?.last || {}
+    const usage = { in: u.inputTokens || 0, out: u.outputTokens || 0, cacheRead: u.cachedInputTokens || 0, cacheWrite: u.cacheWriteInputTokens || 0 }
+    emit({ type: "turn.end", ok, why, ms: Date.now() - t.at, usage, cost: 0, ctxTokens: last.totalTokens || 0 })
+    if (queue.length && !active && !t.cancel && !dead && !stopped) {
+      emit({ type: "turn.start", queued: queue.length })
+      send(queue.splice(0).join("\n\n"))
+    }
+  }
+  function fail(err) {
+    if (dead || stopped) return
+    stopped = true
+    end(false, err.message)
+    emit({ type: "error", message: err.message })
+    kill(rpc.proc)
+  }
+  function approval(m, p) {
+    const id = prefix + m.id
+    const cmd = m.method === "item/commandExecution/requestApproval"
+    const file = m.method === "item/fileChange/requestApproval"
+    if (!cmd && !file && m.method !== "item/permissions/requestApproval") {
+      rpc.write({ id: m.id, error: { code: -32601, message: "Запрос не поддерживается" } })
+      return
+    }
+    permissions.set(id, m)
+    const path = p.grantRoot || active?.paths.get(p.itemId)
+    const name = cmd ? "Команда Codex" : file ? "Изменение файлов Codex" : "Дополнительные права Codex"
+    const input = { command: policyCommand(p, opts.cwd), description: p.reason, path,
+      text: JSON.stringify({ command: p.command, reason: p.reason, path, permissions: p.permissions, network: p.networkApprovalContext }) }
+    const auto = opts.sandbox === "workspace-write"
+    const kind = auto && cmd && p.command && (!p.cwd || p.cwd === opts.cwd) && !p.networkApprovalContext ? "bash" : auto && file && path && !p.grantRoot ? "edit" : "other"
+    emit({ type: "permission", id, name, kind, input, manual: kind === "other" })
+  }
+  function notify(m) {
+    const p = m.params || {}, item = p.item
+    if (m.id != null) return approval(m, p)
+    if (m.method === "account/rateLimits/updated") {
+      update(p.rateLimits)
+      for (const w of windowsOf(p.rateLimits)) emit({ type: "limits", limit: String(w.minutes), util: (100 - w.left) / 100, resetsAt: w.reset, status: w.left ? "allowed" : "limited" })
+      return
+    }
+    if (m.method === "serverRequest/resolved" && permissions.delete(prefix + p.requestId)) emit({ type: "permission.closed", id: prefix + p.requestId })
+    if (!active || (p.threadId && p.threadId !== thread)) return
+    const tid = p.turnId || p.turn?.id
+    if (tid && active.id && tid !== active.id) return
+    if (m.method === "turn/started") active.id = tid
+    if (m.method === "thread/tokenUsage/updated" && p.tokenUsage?.last) {
+      // total накоплен за беседу. Первый вызов после resume считаем по last.
+      const { last, total } = p.tokenUsage
+      for (const key of ["inputTokens", "outputTokens", "cachedInputTokens", "cacheWriteInputTokens"]) {
+        const delta = total?.[key] - active.tokens?.total?.[key]
+        active.usage[key] = (active.usage[key] || 0) + (delta >= 0 ? delta : last[key] || 0)
+      }
+      active.tokens = p.tokenUsage
+    }
+    if (m.method === "turn/completed") {
+      const ok = p.turn.status === "completed"
+      end(ok, ok ? "" : p.turn.error?.message || (p.turn.status === "interrupted" ? "cancelled" : p.turn.status))
+      return
+    }
+    const id = prefix + (item?.id || p.itemId)
+    if (m.method === "item/agentMessage/delta") {
+      if (!active.live.has(id)) { active.live.add(id); emit({ type: "text.delta", msgId: id, text: "" }) }
+      emit({ type: "text.delta", msgId: id, text: p.delta })
+    }
+    const start = m.method === "item/started"
+    if (!item || (!start && m.method !== "item/completed")) return
+    if (item.type === "agentMessage") {
+      if (!start) emit({ type: "text", msgId: id, text: item.text })
+      return
+    }
+    const kind = { commandExecution: "bash", fileChange: "edit", mcpToolCall: "other", webSearch: "search", dynamicToolCall: "other" }[item.type]
+    if (!kind) return
+    const path = item.changes?.map(c => c.path).join(", ")
+    if (item.changes?.length === 1) active.paths.set(item.id, path)
+    if (start) emit({ type: "tool.start", id, name: item.tool || item.type, kind, input: { command: item.command, path, pattern: item.query, text: item.tool } })
+    else emit({ type: "tool.end", id, ok: !["failed", "declined"].includes(item.status) && !item.exitCode, result: (item.aggregatedOutput || item.error?.message || "").slice(0, 1500) })
+  }
+  const rpc = connect(bin, opts, spawn, notify, (code, error) => {
+    dead = true
+    end(false, stopped ? "cancelled" : error || "Codex остановлен")
+    if (error) emit({ type: "error", message: error })
+    emit({ type: "exit", code })
+  })
+  const ready = rpc.ready.then(async () => {
+    if (dead || stopped) return
+    const args = { cwd: opts.cwd, developerInstructions: opts.systemPrompt || null, model: model || null, approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: opts.sandbox,
+      config: {
+        ...(opts.mcpServers ? { mcp_servers: opts.mcpServers } : {}),
+        "sandbox_workspace_write.network_access": opts.network,
+        "sandbox_workspace_write.writable_roots": opts.addDirs || [],
+      } }
+    let result
+    if (opts.resume) {
+      try {
+        for (let attempt = 0; !stopped && !dead; attempt++) {
+          try { result = await rpc.request("thread/resume", { ...args, threadId: opts.resume, excludeTurns: true }); break }
+          catch (err) {
+            if (!/active writer/i.test(err.message) || attempt >= 6) throw err
+            await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)))
+          }
+        }
+      }
+      catch (err) {
+        if (!/not found|no rollout|invalid thread|invalid.*uuid|invalid.*id/i.test(err.message)) throw err
+        emit({ type: "stderr", text: "Прежняя беседа недоступна, начинаю новую" })
+      }
+    }
+    if (dead || stopped) return
+    if (!result) result = await rpc.request("thread/start", args)
+    thread = result.thread.id
+    history.setId(thread)
+    emit({ type: "session", id: thread, model: result.model || model })
+  }).catch(fail)
+  function interrupt(t) {
+    if (!t || t.cancel) return
+    t.cancel = true
+    if (t.id) t.interruptSent = rpc.request("turn/interrupt", { threadId: thread, turnId: t.id }).catch(err => { if (active === t) fail(err) })
+  }
+  function send(text) {
+    if (dead || stopped) throw new Error("Codex остановлен")
+    if (active) { queue.push(text); return }
+    const prompt = [...queue.splice(0), text].join("\n\n")
+    const t = active = { at: Date.now(), usage: {}, live: new Set(), paths: new Map(), model }
+    history.write({ type: "user", text: prompt })
+    ready.then(async () => {
+      if (dead || stopped || active !== t) return
+      if (t.cancel) return end(false, "cancelled")
+      const r = await rpc.request("turn/start", { threadId: thread, model: t.model || null, input: [{ type: "text", text: prompt, text_elements: [] }] })
+      if (active !== t) return
+      if (!t.interruptSent && t.cancel) await rpc.request("turn/interrupt", { threadId: thread, turnId: r.turn.id })
+      t.id = r.turn.id
+    }).catch(fail)
+  }
+  return {
+    proc: rpc.proc, send, queued: () => queue.length, setModel(m) { model = m }, interrupt() { interrupt(active) },
+    kill() {
+      if (stopped || dead) return
+      stopped = true
+      queue.length = 0
+      const close = () => { if (!dead) rpc.proc.stdin.end() }
+      if (thread && !active) rpc.request("thread/unsubscribe", { threadId: thread }).then(close, close)
+      else close()
+      setTimeout(() => { if (!dead) kill(rpc.proc) }, 3000).unref()
+    },
+    answerPermission(id, { allow }) {
+      const m = permissions.get(id)
+      if (!m) return
+      permissions.delete(id)
+      const result = m.method === "item/permissions/requestApproval" ? { permissions: allow ? m.params.permissions : {}, scope: "turn" } : { decision: allow ? "accept" : "decline" }
+      rpc.write({ id: m.id, result })
+    },
+  }
+}
+
+// Codex показывает запуск через оболочку. Раскрываем только буквальное сообщение
+// коммита в своей папке. Само разрешение по-прежнему проверяет agent-policy.
+export function policyCommand({ command, cwd }, root) {
+  if (!root || cwd !== root || !command) return command
+  const m = command.match(/^\/(?:usr\/)?bin\/(?:bash|sh) -lc (['"])(git commit(?: -m (?:'[^']*'|"[^"]*"))+)\1$/)
+  if (!m || m[2].includes(m[1]) || /[$`\\]/.test(m[2])) return command
+  return m[2]
+}

@@ -128,3 +128,11 @@ test("запуск: общие шаблоны работают и в CI", () => 
   const r = cli(root, "--ci")
   assert.equal(r.status, 1); assert.match(r.stderr, /key-anthropic/)
 })
+
+test("даже принудительно добавленные локальные данные останавливают публикацию", () => {
+  const files = ["dispatcher.project.json.prev", "project/data.bin", ".private-denylist", "projects/demo/local.json", "data/_dashboard/log"]
+  const root = repoWith({ ".gitignore": "*", ...Object.fromEntries(files.map((file) => [file, "\0"])) })
+  assert.equal(scanRepo({ root }).findings.length, 0)
+  execFileSync("git", ["-C", root, "add", "-f", "--", ...files])
+  assert.deepEqual(scanRepo({ root }).findings.filter((x) => x.rule === "local-file").map((x) => x.file), files.sort())
+})

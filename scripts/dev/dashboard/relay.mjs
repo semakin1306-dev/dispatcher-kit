@@ -174,6 +174,10 @@ export function orchRunCommands(a, text, turn = "") {
             push(a, { id: "orun-" + a.rev + m.index, t: "status", text: "«ПРОГНАТЬ " + m[1] + "»: нет такого слота в эпике." });
             continue;
         }
+        if (/^(review|ревью)$/i.test(m[2].trim())) {
+            requestReview(a, t, once).catch(e => console.error("команда ревью:", e.message));
+            continue;
+        }
         const parsed = parseRunList(m[2], TASKS), reqs = parsed.reqs, bad = parsed.bad.map((x) => x.word);
         if (reqs.length)
             setTestReqs(t.key, reqs, "просьба оркестратора");
@@ -201,6 +205,27 @@ export function orchRunCommands(a, text, turn = "") {
                       ")."
                     : ""),
         });
+    }
+}
+
+// Ревью — отдельная задача без фильтра. Не записывать в набор тестов и не подменять принятие ревью.
+async function requestReview(a, t, once) {
+    let ok = false, detail;
+    try {
+        const held = pauseRefusalFor(t.key, "ревью");
+        if (held || drainState() || t.readOnly || t.archived) throw new Error(held || "слот недоступен или сервер перезапускается");
+        const job = await _orchSteps.review(t.key);
+        if (!job) throw new Error("постановка уже идёт, проверь очередь");
+        detail = "ревью " + job.id;
+        ok = true;
+    } catch (e) { detail = e.message; }
+    cmdEnd(once, ok, detail);
+    logEvent("orch.command", { tree: a.key, cmd: "ПРОГНАТЬ", target: t.tag, ok, detail: detail.slice(0, 200) });
+    const text = "«ПРОГНАТЬ " + t.tag + ": review»: " + detail;
+    push(a, { id: "orv-" + a.rev, t: "status", text });
+    if (!ok && Date.now() - (orchFailSeen.get(text + a.key) || 0) > 30 * 60000) {
+        orchFailSeen.set(text + a.key, Date.now());
+        _orchSteps.send(a.key, "[Диспетчерская] " + text);
     }
 }
 
@@ -488,7 +513,9 @@ export const ORCH_STEP_MS = Number(process.env.DASH_ORCH_STEP_MS) || 120000;
 
 // Внешние шаги команд оркестратора одним объектом: тесты подменяют их (проверку влива, постановку задачи, отправку) и
 // проверяют разбор команд без git и без агентов.
-export const _orchSteps = { preflight, mergePhrase, recipe: (action, o) => recipe(action, o), agentCommit: (k) => agentCommit(k), reset: (o) => slotReset(o), enqueue: (o) => enqueue(o),
+export const _orchSteps = {
+    review: key => runTask(key, "review", "", "просьба оркестратора"),
+    preflight, mergePhrase, recipe: (action, o) => recipe(action, o), agentCommit: (k) => agentCommit(k), reset: (o) => slotReset(o), enqueue: (o) => enqueue(o),
     send: (key, msg, about) => {
         if (!DRY)
             sendWhenFree(key, msg, about);
@@ -1057,6 +1084,11 @@ export async function orchAfterBoot({ readSession = readSessionTail, lastAnswer 
  */
 export function inboxAfterTurn(a) {
     const key = a.key, ans = lastAnswerItem(a), text = ans ? ans.text : "", turn = ans ? ans.id : "";
+    // В диагностическом ответе могут быть примеры команд. Не исполняем их и после перезапуска.
+    if (isOrch(key) && a.turnKind === "triz") {
+        turnSeen(key);
+        return;
+    }
     if (key === BACKLOG_KEY)
         return backlogAfterTurn(a, text);
     // Карточки передач от этого агента пересобираются по новому ответу: прежний ответ устарел.

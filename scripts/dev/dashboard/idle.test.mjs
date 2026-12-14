@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { SYNC_RETRY_MS, WAIT_STUCK_MS, mergedBranches, stuckMark, stuckSteps, syncMemo, syncTargets, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
 
-const WB = "epic-a", RP = "epic-b", STG = "46e748eac8", STG2 = "c0c90474b3";
+const WB = "epic-a", RP = "epic-b", STG = "2cb6848a05", STG2 = "a2dfd7f787";
 const tree = (key, o = {}) => ({ key, kind: "slot", epic: WB, exists: true, behind: 2, ahead: 0, dirtyTracked: 0, dirtyUntracked: 0, ...o });
 const pick = (trees, o = {}) => syncTargets({ trees, epic: WB, staging: STG, done: new Map(), ...o }).map((t) => t.key);
 
@@ -84,7 +84,10 @@ describe("untriedSteps — толкать ли поезд", () => {
     test("ревью: ставилось, упёрлось в потолок или на этом коде уже с вопросами — не толкать", () => {
         assert.deepEqual(untriedSteps(t, ["review"], ran("review")), []);
         assert.deepEqual(untriedSteps(t, ["review"], ran("review-cap")), []);
-        assert.deepEqual(untriedSteps({ ...t, review: { fresh: true } }, ["review"], ran()), []);
+        assert.deepEqual(untriedSteps({ ...t, review: { fresh: true, verdict: "ВОПРОСЫ" } }, ["review"], ran()), []);
+        const failed = { ...t, review: { fresh: true, verdict: null, jobId: "j7" } };
+        assert.deepEqual(untriedSteps(failed, ["review"], ran("review")), ["review"]);
+        assert.deepEqual(untriedSteps(failed, ["review"], ran("review-retry-j7")), []);
         assert.deepEqual(untriedSteps(t, ["review"], ran()), ["review"]);
     });
     test("тестов волны нет или регресс пустой — станцию автопоезд не везёт", () => {
@@ -109,7 +112,7 @@ describe("mergedBranches — какие ветки влил прогон", () =>
             }),
             ["dev/a", "dev/b"],
         );
-        const sha = "dab595183b56c355f6df98e57c0f71c2f84e9c82";
+        const sha = "5e2a3e5f06dfeff7a94e0ea40de0165e90c5b784";
         assert.deepEqual(mergedBranches({ steps: [{ cmd: "git", args: ["merge", "--no-ff", sha, "-m", "m"], branch: "dev/tr-x" }] }), ["dev/tr-x"]);
         assert.deepEqual(mergedBranches({ steps: [{ cmd: "git", args: ["merge", "--no-ff", sha, "-m", "m"] }] }), []);
     });

@@ -126,3 +126,31 @@ test("отказ модели (лимит) виден в err, а не теряе
     assert.match(r.err, /limit reached/);
     assert.equal(V.parseVisual(r.text), "");
 });
+
+test("Codex получает оба снимка, читает задание из stdin и возвращает вердикт", async (t) => {
+    const oldPath = process.env.PATH;
+    const dir = process.env.DASH_DATA;
+    fs.writeFileSync(path.join(dir, process.platform === "win32" ? "codex.exe" : "codex"), "", { mode: 0o755 });
+    process.env.PATH = dir + path.delimiter + oldPath;
+    t.after(() => { process.env.PATH = oldPath; });
+    const shots = ["один снимок.png", "два.png"].map(file => ({ file: path.resolve(file) }));
+    let argv, input;
+    const spawnFn = (_, args) => {
+        argv = args;
+        const ch = new EventEmitter();
+        ch.stdout = new EventEmitter();
+        ch.stderr = new EventEmitter();
+        ch.stdin = new EventEmitter();
+        ch.stdin.end = value => {
+            input = value;
+            ch.stdout.emit("data", JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "ВЕРДИКТ: ЗА" } }) + "\n");
+            ch.emit("close", 0);
+        };
+        return ch;
+    };
+    const r = await V.runVisual({ runtimeName: "codex", model: "vision-test", cwd: os.tmpdir(), prompt: "смотри", shots, spawnFn });
+    assert.equal(input, "смотри");
+    assert.ok(argv.includes("read-only"));
+    assert.deepEqual(argv.slice(-5), ["--image", shots[0].file, "--image", shots[1].file, "-"]);
+    assert.equal(r.text, "ВЕРДИКТ: ЗА");
+});

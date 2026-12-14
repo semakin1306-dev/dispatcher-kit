@@ -1200,10 +1200,14 @@ export async function rotateOrchIfDue(a) {
   return b
 }
 
-/** Сообщение с вводной сессии и (у оркестратора) накопленными сведениями — в начале. slotOf — для тестов (см. takeHeld). */
+/** Сообщение с вводной сессии и (у оркестратора) накопленными сведениями. slotOf — для тестов (см. takeHeld).
+ *  В новой сессии первым идёт само сообщение владельца/доклад, а справка — после: иначе «делай сид» теряется
+ *  в конце 4 тыс. знаков контекста, и агент начинает с чтения планов вместо действия. */
 export const withPrimer = (a, msg, slotOf = heldSlotOf) => {
   const held = isOrch(a.key) ? takeHeld(a.key, slotOf) : "", p = a.primer || ""; a.primer = null
-  return [p, held, msg].filter(Boolean).join("\n\n────────\n\n")
+  if (p)
+    return [msg, held, p].filter(Boolean).join("\n\n────────\n\n")
+  return [held, msg].filter(Boolean).join("\n\n────────\n\n")
 }
 
 /** Сообщение диспетчерской агенту: в ленту, в журнал эпика и ходом агенту. opt.owner — от имени владельца (по умолчанию — автоответ). */

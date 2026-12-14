@@ -46,6 +46,20 @@ describe("orchWake — будить или копить (на настоящих
     });
 });
 
+describe("вводная новой сессии не хоронит слово владельца", () => {
+    test("сообщение владельца первым, справка после", () => {
+        const msg = A.withPrimer({ key: "orchestrator@e9", primer: "СПРАВКА: планы и слоты" }, "делай сид");
+        assert.match(msg, /^делай сид/);
+        assert.ok(msg.indexOf("делай сид") < msg.indexOf("СПРАВКА"), "справка не должна идти перед командой");
+    });
+    test("вводная не велит читать планы до ответа", async () => {
+        const { orchPrimer } = await import("./prompt.mjs");
+        const text = orchPrimer({ ep: "e1", orchDir: "/o", prevId: "x", ctx: 1 });
+        assert.match(text, /сначала выполни/i);
+        assert.doesNotMatch(text, /прежде чем отвечать/);
+    });
+});
+
 describe("сведение копится и уезжает попутно с настоящим поводом", () => {
     test("sendWhenFree: отказ ворот оркестратору — в копилку, не ходом; следующее сообщение несёт его в начале; слоту — как раньше", () => {
         S.orchHeld = {};

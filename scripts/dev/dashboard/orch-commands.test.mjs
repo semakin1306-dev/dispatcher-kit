@@ -238,3 +238,29 @@ test("диагностика ТРИЗ не исполняет примеры к�
     R.inboxAfterTurn(a);
     assert.equal(count(), before);
 });
+
+test("подтянуть staging в свой слот можно без слова владельца, один раз за ход и без принуждения", async () => {
+    const calls = [], a = orchAgent("статус");
+    R._orchSteps.sync = async t => { calls.push(t.key); return { ok: true, text: "уже на staging" }; };
+    for (let i = 0; i < 2; i++) await R.orchGitCommands(a, "ПОДТЯНУТЬ П3\nПОДТЯНУТЬ П9\nПОДТЯНУТЬ П7 ПРИНУДИТЕЛЬНО", "sync_once");
+    assert.deepEqual(calls, ["wv9003-a"]);
+    assert.ok(sends.some(x => x.text.includes("уже на staging")));
+    assert.ok(a.items.some(x => x.text?.includes("уже на staging")));
+    assert.ok(sends.some(x => x.text.includes("П9") && x.text.includes("П7")));
+});
+
+test("команда подтягивает локальный staging в назначенную ветку, сохраняя независимые правки", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const cwd = path.join(TMP, "wt", "wv9003-a");
+    const git = (...args) => execFileSync("git", ["-c", "user.name=Demo", "-c", "user.email=demo@localhost", ...args], { cwd, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "staging");
+    git("commit", "--allow-empty", "-qm", "base");
+    git("branch", "dev/wv-9003");
+    git("commit", "--allow-empty", "-qm", "next");
+    git("switch", "-q", "dev/wv-9003");
+    fs.writeFileSync(path.join(cwd, "local.txt"), "demo");
+    await R.orchGitCommands(orchAgent("статус"), "ПОДТЯНУТЬ П3", "sync_git");
+    assert.equal(git("rev-parse", "HEAD"), git("rev-parse", "staging"));
+    assert.equal(git("branch", "--show-current"), "dev/wv-9003");
+    assert.equal(fs.readFileSync(path.join(cwd, "local.txt"), "utf8"), "demo");
+});

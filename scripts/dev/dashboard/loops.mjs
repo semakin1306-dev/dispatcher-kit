@@ -101,13 +101,19 @@ export function canonInput(task, input) {
 
 /**
  * Последний зелёный прогон задачи в дереве, который годится «на этом коде»: fresh(j) — правило свежести (зелёный на этом
- * же отпечатке или после него менялись только файлы вне области задачи). Берётся ЛЮБОЙ такой прогон, а не только самый
+ * же отпечатке или после него менялись только файлы вне области задачи). Берётся любой такой прогон после последнего падения, а не только самый
  * последний зелёный: последний мог быть без снимка (удалённая машина) и считаться устаревшим. Одно правило для ворот
  * прогона и проверки влива — иначе ворота не дают повтор («зелёный, менялось вне области»), а влив требует гардов
  * «на этом коде», и поезд стоит.
  */
 export function lastFreshOk(jobs, { tree, task, same = null, fresh = () => false }) {
-    return (jobs || []).filter((j) => j.tree === tree && j.task === task && j.status === "ok" && (!same || same(j)) && fresh(j)).pop() || null;
+    for (let i = (jobs || []).length - 1; i >= 0; i--) {
+        const j = jobs[i];
+        if (j.tree !== tree || j.task !== task || (same && !same(j))) continue;
+        if (j.status === "fail") return null;
+        if (j.status === "ok" && fresh(j)) return j;
+    }
+    return null;
 }
 
 export const NO_GATE = new Set(["review", "commit", "merge", "accept-run", "accept-ask", "slot-up", "train", "deploy-staging"]);
@@ -124,7 +130,10 @@ export function runGate({ jobs, tree, task, input = "", fp, dist = false, covers
     if (!fp)
         return { run: true };
     const onFp = (j) => j.fpStart === fp && j.fpEnd === fp;
-    const green = jobs.filter((j) => j.tree === tree && j.task === task && j.status === "ok" && onFp(j) && (same(j) || (covers && covers(j))) && (!dist || j.runOn || j.buildFp === j.fpStart)).pop();
+    // Позднее падение того же набора отменяет прежний успех, даже если изменились только тесты.
+    const sinceFail = jobs.findLastIndex((j) => j.status === "fail" && same(j)) + 1;
+    const green = jobs.slice(sinceFail).filter((j) => j.tree === tree && j.task === task && j.status === "ok"
+        && onFp(j) && (same(j) || (covers && covers(j))) && (!dist || j.runOn || j.buildFp === j.fpStart)).pop();
     if (green)
         return { run: false, job: green, why: "зелёный на этом же коде (" + green.id + ")" };
     const areaGreen = lastFreshOk(jobs, { tree, task, same, fresh: freshOk });
@@ -152,16 +161,17 @@ export function twoRedGateAct({ why = "", agentAlive = false } = {}) {
 }
 
 export function verdictJob({ jobs, task, input, fp, fresh }) {
-    const mine = jobs.filter((j) => j.task === task && ["ok", "fail"].includes(j.status));
-    const latest = mine[0];
-    if (!latest)
-        return null;
-    if (latest.status === "fail" && latest.fpEnd && latest.fpEnd === fp)
-        return latest;
-    if (latest.status === "ok" && fresh(latest))
-        return latest;
-    const same = (j) => input === undefined || canonInput(task, j.input) === canonInput(task, input);
-    return mine.find((j) => j.status === "ok" && same(j) && fresh(j)) || latest;
+    // Список от новых к старым. Чужой фильтр не закрывает станцию и не отменяет её успех.
+    const want = input === undefined ? null : canonInput(task, input);
+    let latest = null;
+    for (const j of jobs) {
+        if (j.task !== task || (want !== null && canonInput(task, j.input) !== want)) continue;
+        if (j.status === "fail") return latest || j;
+        if (j.status !== "ok") continue;
+        if (fresh(j)) return j;
+        latest ||= j;
+    }
+    return latest;
 }
 
 const base = (p) => String(p || "").replace(/\\/g, "/").split("/").pop();

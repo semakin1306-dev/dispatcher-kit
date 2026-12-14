@@ -79,7 +79,7 @@ export function parseSync(out) {
     if (/^OK merge/.test(first))
         return { ok: true, text: "staging влит в ветку волны" };
     if (/^SKIP/.test(first))
-        return { skip: "у ветки свои коммиты — только кнопкой владельца" };
+        return { skip: "у ветки свои коммиты — нужна команда оркестратора или кнопка владельца" };
     if (/^CONFLICT/.test(first)) {
         const files = first.replace(/^CONFLICT\s*/, "").split(/\s+/).filter(Boolean);
         const dirty = files.length ? [] : dirtyBlockers(why);

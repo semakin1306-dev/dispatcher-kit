@@ -535,3 +535,11 @@ describe("resetSlotPlan — когда отказать и что сбросит
         assert.equal(resetSlotCmd("П2", "", false, "/kit/scripts/dev/epic.mjs"), "node /kit/scripts/dev/epic.mjs reset-slot П2");
     });
 });
+
+test("позднее падение отменяет старый успех до следующего успешного прогона того же набора", () => {
+    const old = job({ fpStart: FP2, fpEnd: FP2 }), red = job({ status: "fail" }), freshOk = () => true;
+    assert.deepEqual(gate([old, red], { freshOk }), { run: true });
+    assert.deepEqual(gate([job(), red], { freshOk }), { run: true });
+    assert.equal(gate([old, red, job()], { freshOk }).run, false);
+    assert.equal(gate([old, job({ status: "fail", tree: "other" })], { freshOk }).run, false);
+});

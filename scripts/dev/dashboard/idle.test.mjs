@@ -54,7 +54,7 @@ describe("syncMemo — какой итог перемотки запоминат
     });
     test("перемотано, свои коммиты, конфликт, неудача — запоминаются", () => {
         assert.equal(syncMemo({ ok: true, text: "перемотано на staging (+2)" }), "ok");
-        assert.equal(syncMemo({ skip: "у ветки свои коммиты — только кнопкой владельца" }), "skip");
+        assert.equal(syncMemo({ skip: "у ветки свои коммиты — нужна команда оркестратора или кнопка владельца" }), "skip");
         assert.equal(syncMemo({ conflict: ["a.ts"] }), "conflict");
         assert.equal(syncMemo({ fail: "на сервере: нет ответа" }), "fail");
     });

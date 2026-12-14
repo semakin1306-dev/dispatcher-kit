@@ -44,7 +44,7 @@ import { readJson, saveJson, writeJsonSync } from "./store.mjs";
 import path from "node:path";
 import { S } from "./state.mjs";
 import { extraPresetAllowed } from "./preset-rules.mjs";
-import { drainState } from "./epics.mjs";
+import { drainState, syncSlot, syncReport } from "./epics.mjs";
 import { pauseRefusalFor } from "./epic-pause.mjs";
 import { jobList } from "./jobs.mjs";
 import { remAddFromText } from "./accept.mjs";
@@ -85,7 +85,7 @@ import { deadlockText, normWhy, streakClear, streakNote } from "./deadlock.mjs";
 import { cmdBegin, cmdEnd, cmdKey, lastTurnSeen, orchLogSince, ownerWord, takeInterrupted, turnSeen } from "./orchlog.mjs";
 import { wordGrants } from "./owner-word.mjs";
 import { SUITE_FAM, curSnapOf, failingSpecs, inheritedRed, jobCovers, knownRed, onStagingRed, onlyStagingRed, realFail, redCarryOf, specHistMap, stgRedMap, stgRedText } from "./regress.mjs";
-import { dropSnap, kick, rebuild, rebuildFresh, snapNow } from "./snapshot.mjs";
+import { dropSnap, isSyncing, kick, rebuild, rebuildFresh, snapNow } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
 import { digestSession } from "./digest-ledger.mjs";
 import { DECISION_HELP, FACTS_RULES_FULL, FACTS_RULES_SHORT, RESULTS_BAD_MAX, VERDICT_WORDS, reportMessage, resultsMessage, slotStateLine } from "./prompt.mjs";
@@ -456,7 +456,7 @@ export async function commitStep(t, write) {
 // ───────────────────────────── команды оркестратора: ВЛИТЬ, КОММИТ, СБРОСИТЬ ─────────────────────────────
 
 // Строка команды — целиком отдельной строкой (разметка markdown вокруг допускается): упоминание в тексте не исполняется.
-export const ORCH_GIT_RE = /^[\s>*_`-]*(ВЛИТЬ|КОММИТ)\s+([ПТ]\d+)(\s+ПРИНУДИТЕЛЬНО)?[\s.*_`]*$/gim;
+export const ORCH_GIT_RE = /^[\s>*_`-]*(ВЛИТЬ|КОММИТ|ПОДТЯНУТЬ)\s+([ПТ]\d+)(\s+ПРИНУДИТЕЛЬНО)?[\s.*_`]*$/gim;
 export const OWNER_WORD = { ВЛИТЬ: /вле[йи]|влить|влива|слей|слить|мерж|merge/i, КОММИТ: /коммит|закоммит|commit/i };
 // Что снимает «принудительно» — только мягкие проверки влива (id из pipeline.preflightRun → человеческое название):
 // sec — гарды, done — доклад агента «ГОТОВО» по вагону поезда (его снимает и кнопка «Влить всё равно»). Конфликт,
@@ -514,6 +514,16 @@ export const ORCH_STEP_MS = Number(process.env.DASH_ORCH_STEP_MS) || 120000;
 // Внешние шаги команд оркестратора одним объектом: тесты подменяют их (проверку влива, постановку задачи, отправку) и
 // проверяют разбор команд без git и без агентов.
 export const _orchSteps = {
+    sync: async t => {
+        if (!exists(t.path) || isSyncing(t.key)) throw new Error("слот отсутствует или уже синхронизируется");
+        const branch = await git(t.path, ["branch", "--show-current"]);
+        if (!branch.ok || !t.plannedBranch || branch.out.trim() !== t.plannedBranch || isSyncing(t.key)) throw new Error("проверь ветку и состояние слота");
+        const slot = { ...t, branch: t.plannedBranch };
+        const r = await syncSlot(slot, { ffOnly: false, why: "команда оркестратора" });
+        kick();
+        syncReport(slot, r);
+        return r;
+    },
     review: key => runTask(key, "review", "", "просьба оркестратора"),
     preflight, mergePhrase, recipe: (action, o) => recipe(action, o), agentCommit: (k) => agentCommit(k), reset: (o) => slotReset(o), enqueue: (o) => enqueue(o),
     send: (key, msg, about) => {
@@ -897,6 +907,20 @@ async function orchGitRun(a, text, fails, flush = () => { }, turn = "") {
         const t = TREES.find((x) => x.kind === "slot" && x.epic === epicOfKey(a.key) && x.tag.toLowerCase() === m[2].toLowerCase());
         if (!t) {
             say("нет такого слота в эпике.", false);
+            continue;
+        }
+        if (op === "ПОДТЯНУТЬ") {
+            try {
+                const held = pauseRefusalFor(t.key, "подтягивание staging");
+                if (held || force || drainState() || t.readOnly || t.archived)
+                    throw new Error(held || "слот недоступен либо запрошено принудительное действие");
+                flush();
+                const r = await _orchSteps.sync(t);
+                say(r.text || r.skip || r.fail || "конфликт со staging, передан слоту", !!r.ok);
+                if (r.ok) _orchSteps.send(a.key, "[Диспетчерская] " + t.tag + " · " + r.text + ". Продолжай по плану, повторять синхронизацию не нужно.");
+            } catch (e) {
+                say(e.message, false);
+            }
             continue;
         }
         const lw = ownerLastWord(a), said = lw && OWNER_WORD[op].test(lw.text) && wordGrants(lw.by, op === "ВЛИТЬ" ? "merge" : "commit") ? lw : null;

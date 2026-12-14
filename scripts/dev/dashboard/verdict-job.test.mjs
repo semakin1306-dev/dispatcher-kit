@@ -17,16 +17,18 @@ test("последний прогон свежий — берётся он; св
     assert.equal(pick([]), null);
 });
 
-test("красный на ЭТОМ коде побеждает любой старый зелёный; красный на другом коде — нет", () => {
+test("после падения на прежнем коде нужен новый результат", () => {
     const red = J("r", "sf-typecheck", "fail", { fpEnd: FP }), green = J("g", "sf-typecheck", "ok", { fresh: true });
     assert.equal(pick([red, green]).id, "r", "нельзя прикрыть красное старым зелёным");
-    assert.equal(pick([J("r2", "sf-typecheck", "fail", { fpEnd: "old" }), green]).id, "g", "красный на старом коде про нынешний ничего не говорит");
+    assert.equal(pick([J("r2", "sf-typecheck", "fail", { fpEnd: "old" }), green]).id, "r2", "станция покажет устаревшее падение до перепрогона");
 });
 
 test("чужие задачи не подмешиваются; у пресетов с вводом разные вводы не подменяют друг друга", () => {
     assert.equal(pick([J("s", "security", "ok", { fresh: true }), J("t", "sf-typecheck", "ok")]).id, "t");
     const st = (jobs, input) => verdictJob({ jobs, task: "selftest", input, fp: FP, fresh: (j) => !!j.fresh });
     const jobs = [J("n", "selftest", "ok", { input: "landing-docs-endpoints" }), J("o", "selftest", "ok", { input: "authority-window", fresh: true })];
+    assert.equal(st(jobs.slice().reverse(), "landing-docs-endpoints").id, "n");
+    assert.equal(st(jobs, "unknown"), null);
     assert.equal(st(jobs, "authority-window").id, "o", "свежий прогон своего ввода");
     assert.equal(st(jobs, "landing-docs-endpoints").id, "n", "свежий чужого ввода не засчитывается — остаётся последний своего, устаревший");
 });

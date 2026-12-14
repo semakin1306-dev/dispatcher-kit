@@ -248,22 +248,12 @@ function guardsGreen(t, fp, { noProd, trainOk }) {
         return true;
     const sn = snapNow() && snapNow().trees.find((x) => x.key === t.key);
     return ids.every((g) => {
-        // То же правило, что у ворот прогона (loops.mjs lastFreshOk): любой зелёный, годный «на этом коде», а не только
-        // самый последний — иначе ворота отказывают в повторе, а влив ждёт гардов, и поезд стоит.
-        const fresh = !!sn && sn.fp === fp ? lastFreshOk(jobList(), { tree: t.key, task: g, fresh: (j) => jobFresh(j, sn) === "ok" }) : null;
-        return (
-            !!fresh ||
-            lastOk(t.key, g, t.tree) ||
-            jobList().some(
-                (j) =>
-                    j.tree === t.key &&
-                    j.task === g &&
-                    j.status === "ok" &&
-                    j.fpStart &&
-                    j.fpStart === j.fpEnd &&
-                    j.fpEnd === fp,
-            )
-        );
+        // Старый успех не закрывает более позднее падение даже при совпадении дерева Git.
+        return !!lastFreshOk(jobList(), {
+            tree: t.key, task: g,
+            fresh: j => (sn && sn.fp === fp && jobFresh(j, sn) === "ok") ||
+                (j.cleanAtStart && j.treeSha === t.tree) || (j.fpStart && j.fpStart === j.fpEnd && j.fpEnd === fp),
+        });
     });
 }
 

@@ -373,7 +373,7 @@ async function syncSlotRaw(t, { ffOnly, why }) {
         return ff.ok ? { ok: true, text: "перемотано на staging (+" + behind + ")" } : { fail: "перемотка не прошла: " + (ff.err || ff.out).split("\n").slice(-2).join(" ") };
     }
     if (ffOnly)
-        return { skip: "у ветки свои коммиты — только кнопкой владельца" };
+        return { skip: "у ветки свои коммиты — нужна команда оркестратора или кнопка владельца" };
     const m = await git(t.path, ["merge", "--no-edit", "-q", "staging"], 180000);
     if (m.ok)
         return { ok: true, text: "staging влит в ветку волны (+" + behind + ")" };

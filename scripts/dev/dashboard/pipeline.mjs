@@ -271,6 +271,8 @@ async function preflightRun(action, slotKey, opt = {}) {
         if (t && t.exists) {
             c.push(chk("branch", t.branch && t.branch !== "staging" && t.branch !== "main" && t.branch !== "HEAD", `ветка слота — ${t.branch}`, "вливать можно только ветку волны"));
             c.push(chk("clean", t.dirtyTracked === 0, "в слоте нет незакоммиченных изменений", t.dirtyTracked ? `изменённых файлов: ${t.dirtyTracked} — сначала коммит` : ""));
+            const base = await git(t.path, ["merge-base", "--is-ancestor", "staging", "HEAD"]);
+            c.push(chk("base", base.ok, "ветка проверена поверх актуального staging", "подтяните staging в слот и повторите затронутые проверки"));
             c.push(chk("ahead", t.ahead > 0, `в ветке есть что вливать (впереди staging: ${t.ahead})`));
             // Отпечаток кода берётся заново, а не из снимка: снимок мог отстать от последней правки агента.
             const fp = await codeFp(t.path, true), sn = snapNow() && snapNow().trees.find((x) => x.key === t.key);
@@ -278,6 +280,7 @@ async function preflightRun(action, slotKey, opt = {}) {
                 trainOk = !!(
                     S.train &&
                     S.train.status === "green" &&
+                    (S.train.runs.find(r => r.id === S.train.green) || {}).staging === pl.stagingTree &&
                     (S.train.runs.find((r) => r.id === S.train.green) || { fps: {} }).fps[t.key] === fp
                 );
             const gids = guardIds();
@@ -313,6 +316,17 @@ async function preflightRun(action, slotKey, opt = {}) {
         }
         {
             const st = snapNow() && snapNow().trees.find((x) => x.key === slotKey), rg = st && (st.stages || []).find((x) => x.id === "regress");
+            if (t?.exists) {
+                const current = st && st.fp === await codeFp(t.path, true);
+                for (const id of PROJECT.stations.beforeBuild) {
+                    const station = st?.stages?.find(x => x.id === id);
+                    c.push(chk(id, !!(current && station?.done), TASKS[id].label, station?.hint || "нужна проверка"));
+                }
+                for (const id of ["build", "tests"]) {
+                    const station = st?.stages?.find(x => x.id === id);
+                    c.push(chk(id, !!current && stageSatisfied(st.stages, id), id === "tests" ? "актуальные тесты слота" : "актуальная сборка слота", station?.hint || "обновите проверки"));
+                }
+            }
             // Станции нет в списке — значит, она снята как «проверять нечего» (stagesOf отбрасывает optional).
             // Раньше preflight требовал станцию и красил влив красным, хотя карточка уже говорила «регресс пройден».
             const rgDone = stageSatisfied(st && st.stages, "regress");
@@ -362,7 +376,7 @@ async function preflightRun(action, slotKey, opt = {}) {
             );
         if (enabled("machines") && typeof shardApi().summary === "function") {
             const sm = shardApi().summary(), head = (await git(MAIN, ["rev-parse", "staging"])).out, same = sm && sm.sha === head;
-            const green = same && sm.status === "done" && !sm.fail && !sm.notrun && sm.ok >= sm.total;
+            const green = same && sm.passed === true;
             c.push(
                 chk(
                     "shard",
@@ -472,6 +486,7 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
                 {
                     cmd: "git",
                     args: ["merge", "--no-ff", what, "-m", msg],
+                    requireBase: what,
                     branch,
                     show: `git merge --no-ff ${what === branch ? branch : branch + "@" + what.slice(0, 10)} -m "${msg}"`,
                     cwd: MAIN,

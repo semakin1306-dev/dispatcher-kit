@@ -62,6 +62,7 @@ import {
 } from "./regress.mjs";
 import { parseTaskLog } from "./parsers.mjs";
 import { PRESETS, TREES, isOrch, orchOfKey, trainWaveOf, treeByKey } from "./trees.mjs";
+import { earlyState } from "./early-checks.mjs";
 import { TASKS, buildHow, buildNeed } from "./tasks.mjs";
 import { autoChain, frozenAfterCommit } from "./autochain.mjs";
 import { applyTrain } from "./trains.mjs";
@@ -85,6 +86,7 @@ export const STATIONS = [
         how: "в ветке есть тесты и улики красного: тесты раньше кода в истории, или красный прогон был до зелёного",
     },
     { id: "impl", label: "Код", how: "в ветке есть коммиты или изменённые файлы" },
+    ...PROJECT.stations.beforeBuild.map(id => ({ id, label: label(id), how: "проверка текущего кода перед сборкой" })),
     {
         id: "build",
         label: "Сборка",
@@ -967,6 +969,10 @@ export const NOTHING_TO_CHECK = new RegExp(
 
 export function stagesOf(t, auto, mk) {
     const list = STATIONS.filter((s) => stationOn(s.id)).map((s) => {
+        if (PROJECT.stations.beforeBuild.includes(s.id)) {
+            const state = earlyState(jobList(), t.key, s.id, t.fp);
+            return { id:s.id, label:s.label, ...state, source:state.done ? "auto" : "none", optional: !t.hasCode || t.readOnly };
+        }
         const man = mk[s.id], a = auto[s.id] || "";
         // Мягкая станция (секреты, тексты, доступность, перф, миграции, откат) не блокирует, пока не доказано,
         // что правка её касается: авто-факт появляется только тогда (см. withStages) — иначе вагон просто идёт дальше.

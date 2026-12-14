@@ -96,7 +96,7 @@ function railBadge(m) {
     if (m === "ship")
         return S.train && S.train.cur && S.train.cur.status === "green" ? 1 : 0;
     if (m === "health")
-        return Object.keys(S.stagingRed || {}).length;
+        return Object.keys(S.stagingRed || {}).length + (S.shard?.fail || 0);
     if (m === "modules")
         return 0;
     if (m === "accept")
@@ -265,7 +265,7 @@ function modulesPanel() {
 
 function healthPanel() {
     const red = Object.entries(S.stagingRed || {}), fl = S.flaky || [], base = S.jobs.filter((j) => j.tree === "orchestrator-staging" && (j.baseline || j.train)).slice(-8).reverse();
-    return `<div class="sp-h">Красное в самом staging <span class="chip ${red.length ? "fail" : "ok"}">${red.length}</span></div>${red.map(([f, e]) => `<div class="srow" data-act="log" data-id="${esc(e.jobId)}"><span>✗</span><div class="d mono">${esc(f)}</div><span class="mute">${esc(e.jobId)}</span></div>`).join("") || '<div class="sub">Нет.</div>'}
+    return `${S.shard ? `<div class="sp-h">Полный прогон · упало частей ${Number(S.shard.fail || 0)} из ${Number(S.shard.total || 0)} · ${esc(S.shard.outcome || S.shard.status)}</div>` : ""}<div class="sp-h">Отдельные упавшие спеки staging <span class="chip ${red.length ? "fail" : "ok"}">${red.length}</span></div>${red.map(([f, e]) => `<div class="srow" data-act="log" data-id="${esc(e.jobId)}"><span>✗</span><div class="d mono">${esc(f)}</div><span class="mute">${esc(e.jobId)}</span></div>`).join("") || '<div class="sub">Нет.</div>'}
     <div class="sp-h" style="margin-top:12px">Карантин <span class="chip">${fl.length}</span></div>${flakyCards() || '<div class="sub">Нестабильных спек нет: то, что падает в staging, падает стабильно.</div>'}
     <div class="sp-h" style="margin-top:12px">Последние сверки и поезда</div>${base.map((j) => `<div class="srow" data-act="log" data-id="${j.id}"><span>${j.status === "ok" ? "✓" : j.status === "fail" ? "✗" : "⏳"}</span><div><div class="t">${esc(j.label)}</div><div class="d">${esc((j.input || "").slice(0, 90))}</div></div><span class="mute">${j.id}</span></div>`).join("") || '<div class="sub">Нет.</div>'}`;
 }

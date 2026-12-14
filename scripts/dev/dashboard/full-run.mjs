@@ -449,8 +449,9 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
             const sm = summarize(run, byId());
             if (sm && sm.status === "done") {
                 run.status = "done";
+                Object.assign(run, { outcome: sm.outcome, passed: sm.passed, fail: sm.fail, notrun: sm.notrun, ok: sm.ok, skipped: sm.skipped, total: sm.total });
                 run.endedAt = Date.now();
-                logEvent("fullrun.done", { id: run.id, ok: sm.ok, fail: sm.fail, skipped: sm.skipped, notrun: sm.notrun, total: sm.total });
+                logEvent("fullrun.done", { id: run.id, outcome: sm.outcome, ok: sm.ok, fail: sm.fail, skipped: sm.skipped, notrun: sm.notrun, total: sm.total });
                 // Конец полного прогона — это событие, которого ждут: 03.12 оркестратор написал «ждём прогона» в 11:04,
                 // прогон кончился в 11:11, и до 13:48 никто не двинулся. Будим автопоезд и кладём сводку в копилку.
                 try { if (base.onDone) base.onDone(run, sm); } catch (e) { logEvent("fullrun.wake.error", { id: run.id, error: String((e && e.message) || e).slice(0, 160) }); }

@@ -28,7 +28,7 @@ const ACTION = { retry: "повторить", stand: "чинить стенд", 
 let o;
 try { o = await get("/api/accept-state"); }
 catch (e) { console.log("Приёмка недоступна (" + B + "): " + e.message); process.exit(2); }
-const waves = (o.waves || []).map((w) => {
+const waves = (o.waves || []).filter(w => !EPIC || w.epic === EPIC).map((w) => {
     const items = w.items || [], auto = items.filter(isAuto), man = items.filter((x) => !isAuto(x));
     return {
         key: w.key, tag: w.tag, title: cut(w.title, 80), verdict: w.verdict || "", onStand: !!w.onStand,

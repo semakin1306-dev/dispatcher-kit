@@ -8,10 +8,13 @@
 // перезапуск сервера, тоже должна остановить работу, а не только запретить новую. Сторож ничего не делает, пока
 // нет ни одного эпика на паузе (одна проверка множества — без чтения реестра).
 
-import { agents, stopAgent } from "./agents.mjs";
+import { agents, rememberPausedTurn, restorePausedTurns, stopAgent } from "./agents.mjs";
 import { jobList } from "./jobs.mjs";
 import { cancelJobNow } from "./runner.mjs";
-import { epicOfKey } from "./trees.mjs";
+import { checkOnly } from "./recovery-rules.mjs";
+import { PROJECT } from "../slots.mjs";
+import { drainState } from "./epics.mjs";
+import { epicOfKey, trainWaveOf, treeByKey } from "./trees.mjs";
 import { inboxCards, keepCards, saveInbox } from "./inbox.mjs";
 import { logEvent } from "./config.mjs";
 import { pausedEpic, pausedEpicIds } from "./epic-pause.mjs";
@@ -63,6 +66,7 @@ export async function freezeEpic(id, { why = "эпик на паузе", quiet =
         if (!a || a.dead)
             continue;
         try {
+            rememberPausedTurn(a, id);
             stopAgent(a, why);
         }
         catch (e) {
@@ -76,6 +80,12 @@ export async function freezeEpic(id, { why = "эпик на паузе", quiet =
         if (!j)
             continue;
         try {
+            if (checkOnly(j, PROJECT.stations)) {
+                j.pausedEpic = id;
+                j.pausedBranch = treeByKey(j.tree)?.plannedBranch;
+                j.pausedWave = trainWaveOf(j.tree);
+                j.pausedAt = Date.now();
+            }
             if (await cancelJobNow(j, why))
                 cancelled++;
         }
@@ -102,6 +112,7 @@ export async function freezeEpic(id, { why = "эпик на паузе", quiet =
  * Возвращает итоги по эпикам, где что-то пришлось остановить.
  */
 export async function pauseWatch() {
+    if (!drainState()) await restorePausedTurns();
     const ids = pausedEpicIds();
     if (!ids.size)
         return [];

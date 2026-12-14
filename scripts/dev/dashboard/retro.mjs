@@ -1,3 +1,4 @@
+import { meter } from "./service-usage.mjs";
 // retro.mjs — ретро эпика: после закрытия эпика разовый агент разбирает журнал событий, прогоны и провалы проверок и
 // предлагает правки процесса (гард, навык, правило диспетчерской) — они заводятся карточками бэклога. Модуль включается
 // в конфиге проекта и требует бэклога.
@@ -179,7 +180,7 @@ export async function runAgent(id, { prompt, dir, plans }) {
     running.add(id);
     let r;
     try {
-        r = await runOnce({ prompt, cwd: MAIN, model, readOnly: true, allowBash: false, addDirs, maxTurns: 80, timeoutMs: RETRO_LIMIT_MS });
+        r = await runOnce({ onUsage: meter("orchestrator@" + id, "retro"), prompt, cwd: MAIN, model, readOnly: true, allowBash: false, addDirs, maxTurns: 80, timeoutMs: RETRO_LIMIT_MS });
     }
     finally {
         running.delete(id);

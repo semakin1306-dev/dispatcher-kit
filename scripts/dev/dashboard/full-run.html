@@ -63,7 +63,7 @@ function run(r) {
   if (!r) return `<span class="mut">Полного прогона ещё не было.</span>`;
   const t = r.total || 1, w = (n) => (100 * n / t).toFixed(2) + "%";
   const bar = `<div class="prog"><i style="width:${w(r.ok)};background:var(--ok)"></i><i style="width:${w(r.fail)};background:var(--bad)"></i><i style="width:${w(r.running)};background:var(--run)"></i><i style="width:${w(r.skipped)};background:var(--mut)"></i></div>`;
-  const head = `<div class="row" style="margin-bottom:8px"><span class="chip ${r.status === "running" ? "running" : r.fail || r.notrun ? "fail" : "ok"}">${r.status === "running" ? "идёт" : r.status === "cancelled" ? "остановлен" : r.fail || r.notrun ? "есть красные" : "зелёный"}</span>
+  const head = `<div class="row" style="margin-bottom:8px"><span class="chip ${r.status === "running" ? "running" : r.passed ? "ok" : "fail"}">${r.status === "running" ? "идёт" : r.status === "cancelled" ? "остановлен" : r.fail ? "есть красные" : r.passed ? "зелёный" : r.rerunOf ? "частичный повтор" : "неполный прогон"}</span>
     <span>staging <code>${esc(String(r.sha).slice(0, 10))}</code> ${esc(r.subject)}</span><span class="mut small">${r.rerunOf ? "перепрогон красных · " : ""}✓ ${r.ok} · ✗ ${r.fail} · идёт ${r.running} · неприменимо ${r.skipped} · не прогнано ${r.notrun} · всего ${r.total}</span></div>${bar}`;
   const per = Object.entries(r.machines || {}).map(([k, m]) => `<span class="chip">${esc(m.label || k)}: готово ${m.done}${m.fail ? `, ✗ ${m.fail}` : ""}${m.running ? `, идёт ${m.running}${m.current ? " (" + esc(m.current) + ")" : ""}` : ""}</span>`).join(" ");
   const rows = (r.parts || []).map((p) => `<tr><td><code>${esc(p.id)}</code></td><td class="${p.status}">${ST[p.status] || esc(p.status)}</td><td>${esc(p.mLabel || "")}</td><td>${dur(p.sec)}</td><td>${p.tries > 1 ? p.tries + "×" : ""}</td>
@@ -71,7 +71,7 @@ function run(r) {
   return head + `<div style="margin:8px 0">${per}</div><table><thead><tr><th>часть</th><th>итог</th><th>машина</th><th>время</th><th>попытки</th><th>выжимка</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 function hist(h) {
-  return (h || []).map((r) => r && `<div class="small">${new Date(r.startedAt).toLocaleString("ru-RU")} · <code>${esc(String(r.sha).slice(0, 10))}</code> · ${r.status === "running" ? "идёт" : r.status === "cancelled" ? "остановлен" : r.fail || r.notrun ? "✗ " + r.fail + (r.notrun ? ", не прогнано " + r.notrun : "") : "✓ зелёный"} · частей ${r.total}${r.rerunOf ? " · перепрогон" : ""}</div>`).join("") || "—";
+  return (h || []).map((r) => r && `<div class="small">${new Date(r.startedAt).toLocaleString("ru-RU")} · <code>${esc(String(r.sha).slice(0, 10))}</code> · ${r.status === "running" ? "идёт" : r.status === "cancelled" ? "остановлен" : !r.passed && !r.fail && !r.notrun ? "неполный прогон" : r.fail || r.notrun ? "✗ " + r.fail + (r.notrun ? ", не прогнано " + r.notrun : "") : "✓ зелёный"} · частей ${r.total}${r.rerunOf ? " · перепрогон" : ""}</div>`).join("") || "—";
 }
 function prepLine(p) {
   const el = $("prepst"), log = $("preplog"), sha = p ? String(p.sha || "").slice(0, 10) : "";

@@ -24,6 +24,7 @@
 import { MAIN, PROJECT, fwd } from "../slots.mjs";
 import { canonInput, reviewRouteError, runGate } from "./loops.mjs";
 import { killTree as killTreeW, lowerPriority, spawn } from "./spawner.mjs";
+import { technicalRetry, restoreReason } from "./recovery-rules.mjs";
 import { classifyInfra, distGate, infraAdvice, preflight } from "./preflight.mjs";
 import fs from "node:fs";
 import { rewriteJsonl } from "./store.mjs";
@@ -35,7 +36,7 @@ import { inboxCards } from "./inbox.mjs";
 import { addJob, jobList, keepLastJobs, nextSeq } from "./jobs.mjs";
 import { acceptAsk, acceptAutoRun, remCheck, remJobDone } from "./accept.mjs";
 import { agents, push, recordRelay, slotOf } from "./agents.mjs";
-import { autoChain, autoTrain, autoTrainActive, manualChain, runTask } from "./autochain.mjs";
+import { kickStalled, autoChain, autoTrain, autoTrainActive, manualChain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
 import { SPLIT_LANE, coordinatorStep, envPrefix, planSplit, procsEnv, recordTimes, splitCfg } from "./split.mjs";
 import { ANSI, DATA, DRY, FINAL, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
@@ -872,6 +873,16 @@ export async function runJob(job) {
             break;
         }
         write(`\n$ ${step.show}\n  (в ${fwd(step.cwd)})\n`);
+        // Между постановкой и стартом в очереди другая ветка могла изменить staging.
+        if (step.requireBase) {
+            const branch = await git(step.cwd, ["branch", "--show-current"]);
+            const base = await git(step.cwd, ["merge-base", "--is-ancestor", "staging", step.requireBase]);
+            if (branch.out !== "staging" || !base.ok) {
+                write("\nСостав staging изменился. Сначала синхронизируйте слот и повторите проверки.\n");
+                code = 1;
+                break;
+            }
+        }
         if (step.js) {
             try {
                 await step.js(write, job);
@@ -1001,6 +1012,8 @@ export async function runJob(job) {
     if (job.task === "review" && job.status === "ok" && autoTrainActive(job.tree))
         setTimeout(() => autoChain(job.tree, "ревью «ЗА»").catch((e) => console.error("автопоезд после ревью:", e.message)), 3000);
     if (job.task === "merge" && job.status === "ok") {
+        const epic = job.slot && epicOfKey(job.slot);
+        if (epic) setTimeout(() => kickStalled("пересмотр зависимостей после " + job.id, epic), 3000).unref();
         setTimeout(() => orchFollow("влив " + job.id).catch((e) => console.error("папка оркестратора:", e.message)), 1000);
         try {
             markMergedNow(job);
@@ -1074,8 +1087,14 @@ export async function runJob(job) {
         console.error("история спек:", e.message);
     }
     try {
-        if (!part)
-            autoRetry(job);
+        if (!part && technicalRetry(job, PROJECT.stations) && treeByKey(job.tree)?.kind === "slot" && autoTrainActive(job.tree)) {
+            job.pausedEpic = treeByKey(job.tree).epic;
+            job.pausedBranch = treeByKey(job.tree).plannedBranch;
+            job.pausedWave = trainWaveOf(job.tree);
+            job.retryAt = Date.now() + 15000;
+            save();
+            logEvent("job.retry.scheduled", { tree: job.tree, id: job.id, why: job.envFail });
+        } else if (!part && !job.envRetryOf) autoRetry(job);
     }
     catch (e) {
         console.error("автоповтор:", e.message);
@@ -1099,7 +1118,7 @@ export async function runJob(job) {
         console.error("поезд:", e.message);
     }
     try {
-        if (!part)
+        if (!part && !job.retryAt)
             queueResult(job);
     }
     catch { }
@@ -1397,17 +1416,31 @@ export async function requeueInterrupted() {
             return false;
         }
     };
-    for (const j of jobList().filter((x) => !x.requeued && (x.bootInterrupted || infraRequeueDue(x, { hostUp: hostBack() })))) {
+    if (drainState()) return;
+    for (const j of jobList().filter(x => !x.requeued && (x.bootInterrupted || (x.pausedAt && FINAL.includes(x.status)) ||
+        (x.retryAt && Date.now() >= x.retryAt) || infraRequeueDue(x, { hostUp: hostBack() })))) {
+        if (epicPaused(jobEpic(j)) || j.requeued) continue;
+        if (j.pausedAt || j.retryAt) {
+            const tree = treeByKey(j.tree);
+            let reason = restoreReason(j, tree, trainWaveOf(j.tree));
+            if (!reason && !j.pausedAt && !autoTrainActive(j.tree)) reason = "автопоезд выключен";
+            if (!reason && (await git(tree.path, ["branch", "--show-current"])).out !== tree.plannedBranch) reason = "ветка сменилась";
+            if (j.requeued || epicPaused(jobEpic(j))) continue;
+            if (reason || jobList().some(k => k.requeuedFrom === j.id)) {
+                j.requeued = true;
+                logEvent("job.restore.skip", { id: j.id, tree: j.tree, why: reason || "уже восстановлено" });
+                if (j.retryAt && reason) queueResult(j);
+                save();
+                continue;
+            }
+        }
         j.requeued = true;
         // часть деления сама не возвращается: её повторит родитель (а оборванного перезапуском родителя — поставит заново целиком)
         if (j.splitOf)
             continue;
         const task = TASKS[j.task], isStg = j.tree === "orchestrator-staging", tree = isStg ? null : treeByKey(j.tree);
-        // 04.12: эпик на паузе — прерванный прогон не возвращается (он не должен ожить после перезапуска сервера)
-        const pe = jobEpic(j);
-        if (pe && epicPaused(pe))
-            continue;
-        if (!task || j.pipeline || (isBaselineJob(j) && !STAGING_BASELINE_RUNS) || (Date.now() - (j.queuedAt || 0)) > 6 * 3600e3 || (!isStg && (!tree || !exists(tree.path))))
+
+        if (!task || j.pipeline || (isBaselineJob(j) && !STAGING_BASELINE_RUNS) || (!j.pausedAt && (Date.now() - (j.queuedAt || 0)) > 6 * 3600e3) || (!isStg && (!tree || !exists(tree.path))))
             continue;
         try {
             const cwd = isStg ? MAIN : tree.path;
@@ -1430,6 +1463,15 @@ export async function requeueInterrupted() {
                     continue;
                 }
             }
+            if (j.pausedAt || j.retryAt) {
+                if (epicPaused(jobEpic(j)) || drainState()) { j.requeued = false; continue; }
+                const r = await runTask(j.tree, j.task, j.input || "", j.pausedAt ? "после паузы" : "технический повтор", {
+                    requeuedFrom: j.id, ...(j.retryAt || j.envRetryOf ? { envRetryOf: j.envRetryOf || j.id } : {}),
+                });
+                logEvent("job.restore", { id: j.id, tree: j.tree, next: r?.id || "", why: j.pausedAt ? "пауза" : j.envFail });
+                save();
+                continue;
+            }
             const steps = task.dynamic ? await task.dynamic(cwd) : [stepOfTask(task, cwd, j.input || "")];
             if (!steps)
                 continue;
@@ -1451,6 +1493,10 @@ export async function requeueInterrupted() {
             console.log("снова в очереди после перезапуска:", j.id, j.task, j.tree);
         }
         catch (e) {
+            if (j.pausedAt || j.retryAt) {
+                logEvent("job.restore.error", { id: j.id, tree: j.tree, why: e.message });
+                if (j.retryAt) queueResult(j);
+            }
             console.error("не поставил заново", j.id, e.message);
         }
     }
@@ -1461,7 +1507,7 @@ export const liveTail = new Map();
 
 // Списки сьютов и текст ревью уходят только для идущих прогонов и по отдельному запросу (full): ответ /api/state лёгкий.
 export const publicJob = (j, full = false) => {
-    const { steps, snap, suiteDone, suiteExp, review, ...rest } = j;
+    const { steps, snap, suiteDone, suiteExp, review, reviewSessions, ...rest } = j;
     const qq = queues[j.lane] || [], i = qq.indexOf(j);
     const t = j.status === "running" ? liveTail.get(j.id) : null;
     const tailLines = t ? t.replace(ANSI, "").split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-7).map((l) => l.slice(0, 220)) : undefined;

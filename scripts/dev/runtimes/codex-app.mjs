@@ -207,7 +207,9 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     t.cancel = true
     if (t.id) t.interruptSent = rpc.request("turn/interrupt", { threadId: thread, turnId: t.id }).catch(err => { if (active === t) fail(err) })
   }
-  function send(text) {
+  let restoreSandbox = false
+  function send(text, { plan = false } = {}) {
+    if (plan && (active || queue.length)) throw new Error("для плана коммита нужен свободный агент")
     if (dead || stopped) throw new Error("Codex остановлен")
     if (active) { queue.push(text); return }
     const prompt = [...queue.splice(0), text].join("\n\n")
@@ -216,7 +218,12 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     ready.then(async () => {
       if (dead || stopped || active !== t) return
       if (t.cancel) return end(false, "cancelled")
-      const r = await rpc.request("turn/start", { threadId: thread, model: t.model || null, input: [{ type: "text", text: prompt, text_elements: [] }] })
+      const policy = plan ? { type: "readOnly", networkAccess: false } :
+        opts.sandbox === "workspace-write" ? { type: "workspaceWrite", writableRoots: opts.addDirs || [], networkAccess: !!opts.network } :
+          { type: opts.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" }
+      const override = plan || restoreSandbox ? { sandboxPolicy: policy } : {}
+      restoreSandbox = plan
+      const r = await rpc.request("turn/start", { ...override, threadId: thread, model: t.model || null, input: [{ type: "text", text: prompt, text_elements: [] }] })
       if (active !== t) return
       if (!t.interruptSent && t.cancel) await rpc.request("turn/interrupt", { threadId: thread, turnId: r.turn.id })
       t.id = r.turn.id

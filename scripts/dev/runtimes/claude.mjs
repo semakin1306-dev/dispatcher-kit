@@ -292,11 +292,12 @@ export function lastAnswer(jsonl) {
 // ───────────────────────────── разовый запуск ─────────────────────────────
 
 /** Команда разового запуска (`claude -p`): задание — в stdin, ответ — текстом. */
-export function onceCommand({ prompt = "", model = "", readOnly = true, allowBash = false, addDirs = [], maxTurns = 60, bin = null } = {}) {
+export function onceCommand({ prompt = "", resume = null, model = "", readOnly = true, allowBash = false, addDirs = [], maxTurns = 60, bin = null } = {}) {
   const b = bin || findBin(); if (!b) throw new Error(NO_BIN)
   // Без пользовательских настроек: их правила разрешений не должны действовать на разового агента.
-  const args = ["-p", "--output-format", "text", "--max-turns", String(maxTurns), "--setting-sources", "project", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
+  const args = ["-p", "--output-format", "json", "--max-turns", String(maxTurns), "--setting-sources", "project", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
   if (model) args.push("--model", model)
+  if (resume) args.push("--resume", resume)
   const allowed = ["Read", "Grep", "Glob"], denied = []
   if (allowBash === true) allowed.push("Bash")
   else if (Array.isArray(allowBash) && allowBash.length) allowed.push(...allowBash.map((c) => `Bash(${c}:*)`))
@@ -336,4 +337,12 @@ export function writeSlotPolicy(dir, { deny = PROJECT.deny, editDeny = [], allow
   // файл запретов — не правка слота: строка в info/exclude, если проект сам не держит его в git
   const excluded = trackedIn(dir, ".claude/settings.local.json") ? false : ensureExcluded(dir, "/.claude/settings.local.json")
   return { file: fwd(file), deny: denyList.length, merged: Object.keys(cur).length > 0, excluded }
+}
+
+export function onceText(raw) {
+  try {
+    const m = JSON.parse(raw)
+    if (m?.type === "result") return m.is_error ? "" : String(m.result || "")
+  } catch { /* старый CLI с обычным текстом */ }
+  return raw
 }

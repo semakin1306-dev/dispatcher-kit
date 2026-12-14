@@ -176,6 +176,7 @@ export async function runTaskNow(key, taskId, input, by, more) {
                 realFail,
                 inherited: (j) => onlyStagingRed(j.id),
                 freshOk: (k) => {
+                    if (PROJECT.stations.beforeBuild.includes(taskId)) return false;
                     const tt = snapNow() && snapNow().trees.find((x) => x.key === key);
                     return !!tt && tt.fp === fp && jobFresh(k, tt) === "ok";
                 },
@@ -239,7 +240,7 @@ export async function runTaskNow(key, taskId, input, by, more) {
 export const STAGE_TASK = { build: "build", guards: GUARDS[0] || "*", tests: TESTS[0] || "*", regress: "*", review: "review", commit: "commit" };
 
 /** Станции, без которых поезд влива ветку не берёт. */
-export const TRAIN_NEEDS = ["build", "tests", "guards", "regress", "review"];
+export const TRAIN_NEEDS = [...PROJECT.stations.beforeBuild, "build", "tests", "guards", "regress", "review"];
 
 /** Станции, которые проверяет задача task (с вводом input; null — любой) у дерева t. */
 export function stagesOfTask(t, task, input = null) {
@@ -492,6 +493,12 @@ async function autoChainStep(key, why, tries, keep) {
         }
         return run(task, input);
     };
+    for (const task of PROJECT.stations.beforeBuild) {
+        if (t.stages?.some(s => s.id === task && s.done)) continue;
+        if (!once(task)) return;
+        note(TASKS[task].label, task);
+        return run(task);
+    }
     if (t.buildNeeded && v.build !== "ok") {
         if (!once("build"))
             return;
@@ -565,7 +572,7 @@ async function autoChainStep(key, why, tries, keep) {
         if (reviewAnswered(t))
             return;
         // Два круга ревью с вопросами — третий сам не ставится: спор агента и ревьюера решают люди.
-        if (reviewCapped(key)) {
+        if (reviewCapped(key, undefined, t)) {
             if (!once("review-cap"))
                 return;
             note("ревью: уже два раза с вопросами — третье само не ставлю, решение за оркестратором и владельцем", "review-cap");
@@ -631,6 +638,7 @@ async function autoChainStep(key, why, tries, keep) {
     if (
         rv &&
         rv.done &&
+        !t.stages.some(s => TRAIN_NEEDS.includes(s.id) && !s.done) &&
         settings.autoCommit !== false &&
         !commitTried &&
         (t.dirtyTracked || t.dirtyUntracked) &&
@@ -638,8 +646,8 @@ async function autoChainStep(key, why, tries, keep) {
         !jobList().some((j) => j.tree === key && j.task === "commit" && !FINAL.includes(j.status))
     ) {
         if (!once("commit")) return;
-        note("коммит: гарды, тесты, ревью «ЗА» и регресс зелёные — коммит силами агента", "commit");
-        const r = await agentCommit(key).catch((e) => {
+        note("коммит: гарды, тесты, ревью «ЗА» и регресс зелёные, запускаю коммит", "commit");
+        const r = await agentCommit(key, { fp: t.fp, wagon: t.wagon }).catch((e) => {
             console.error("автопоезд, коммит:", e.message);
             return null;
         });
@@ -756,12 +764,12 @@ export const kickWhy = (why, stage) => why + ": поезд стоял на «" +
  * Толчок застрявшим (таймер и события): слоты с непройденными станциями, где ничего не идёт, агент свободен и есть
  * шаг, который автопоезд на этом коде ещё не пробовал. Толчки разнесены по 20 с, чтобы не поднять все прогоны разом.
  */
-export function kickStalled(why) {
+export function kickStalled(why, epic = "") {
     if (DRY || !settings.autoTrain || !snapNow() || !openEpics().length)
         return;
-    autoMergeReady(why).catch((e) => console.error("автовлив:", e.message));
+    autoMergeReady(why, epic).catch((e) => console.error("автовлив:", e.message));
     let i = 0;
-    for (const x of epicSlots().filter((z) => !z.archived)) {
+    for (const x of epicSlots().filter((z) => !z.archived && (!epic || z.__epic === epic))) {
         // 04.12: эпик на паузе — автопоезд его слотов не толкает вовсе (иначе каждые 3 мин в очередь падают
         // прогоны, которые сторож паузы тут же снимает: шум в журнале и пустые карточки)
         if (epicPaused(x.__epic) || !autoTrainActive(x.slot))
@@ -777,7 +785,7 @@ export function kickStalled(why) {
         }
         if (!t || !t.exists || t.readOnly || !t.hasCode || (t.verdict && t.verdict.merged))
             continue;
-        const need = (t.stages || []).filter((s) => ['build', 'tests', 'guards', 'regress', 'review'].includes(s.id) && !s.done);
+        const need = (t.stages || []).filter((s) => TRAIN_NEEDS.includes(s.id) && !s.done);
         if (!need.length && settings.autoCommit !== false && (t.dirtyTracked || t.dirtyUntracked) && (t.stages || []).some((s) => s.id === 'review' && s.done))
             need.push({ id: 'commit', label: 'Коммит' });
         // Все нужные станции заморожены коммитом — проверяет поезд влива, толкать нечего.

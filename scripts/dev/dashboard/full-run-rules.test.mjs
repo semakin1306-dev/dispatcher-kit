@@ -134,3 +134,12 @@ describe("failedFilesOf: перепрогон только упавших фай
         assert.equal(failedFilesOf(LOG, { ...CFG, failRe: "(" }), null);
     });
 });
+
+test("завершение, успех и частичный повтор различимы без списка красных тестов", () => {
+    const run = runOf([{ id: "a", jobs: ["j1"] }]);
+    const red = summarize(run, mapOf(J("j1", "fail")));
+    assert.deepEqual([red.completed, red.passed, red.outcome], [true,false,"failed"]);
+    const green = mapOf(J("j1", "ok"));
+    assert.equal(summarize(run, green).passed, true);
+    assert.equal(summarize({ ...run, rerunOf:"old" }, green).passed, false);
+});

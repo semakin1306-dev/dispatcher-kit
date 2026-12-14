@@ -1,3 +1,4 @@
+import { meter } from "./service-usage.mjs";
 // accept.mjs — приёмка волн, влитых в staging (модуль `accept`).
 //
 // Путь волны: влита в staging → выкачена на стенд → диспетчерская просит у агента её слота чек-лист в строгом формате
@@ -727,7 +728,8 @@ export function uiAuditWave(key, wave) {
         role: "visual",
         primary,
         epic,
-        run: (m) => runVisual({ model: m, cwd: MAIN, prompt: UI_AUDIT_PROMPT, shots: shots.map((f) => ({ file: f })) }).catch((e) => ({ ok: false, text: "", err: e.message })),
+        run: (m) => runVisual({ onUsage: meter(key.split("|")[0].split("#")[0], "accept-ui"), model: m, cwd: MAIN, prompt: UI_AUDIT_PROMPT, shots: shots.map((f) => ({ file: f })) })
+                        .catch((e) => ({ ok: false, text: "", err: e.message })),
     })
         .then((picked) => {
             const verdict = parseVisual(picked.result && picked.result.text);
@@ -754,7 +756,8 @@ export function uiAuditWave(key, wave) {
 }
 
 /** Записи по волнам: верхняя папка — волна, внутри — папки тестов (видео/скриншот/трасса). */
-export function acceptRecordings() {
+export function acceptRecordings(epic = "") {
+    const allowed = epic && new Set(accWaves().filter(t => t.epic === epic).map(t => String(t.wave || t.branch || t.key).replace(/[^\w.-]+/g, "_")));
     const out = {};
     const walk = (dir, wave, rel, id) => {
         let ent = [];
@@ -788,6 +791,7 @@ export function acceptRecordings() {
         return out;
     }
     for (const w of waves) {
+        if (allowed && !allowed.has(w)) continue;
         walk(path.join(ACCEPT_REC, w), w, w, "");
         // JSON-отчёт Playwright: привязка записей к пунктам по метке [iN] в имени теста (папка часто обрезана).
         const rep = path.join(ACCEPT_REC, w, "report.json"), byName = {};
@@ -1088,10 +1092,18 @@ export function standFreshness() {
     const merges = jobList().filter((j) => j.task === "merge" && j.status === "ok").map((j) => j.endedAt || 0);
     return standStale(dep ? dep.endedAt || 0 : 0, merges);
 }
-const lastRun = () => [...jobList()].reverse().find((j) => j.task === "accept-run");
+export function scopedRuns(jobs, waves, epic) {
+    const keys = new Set(waves.map(t => t.key));
+    return jobs.filter(j => j.task === "accept-run").flatMap(j => {
+        if (!epic) return [j];
+        const mine = (j.accWaves || []).filter(k => keys.has(k));
+        if (!mine.length) return [];
+        return [mine.length === j.accWaves.length ? j : { ...j, accWaves: mine, prog: null, summary: "", status: FINAL.includes(j.status) ? "mixed" : j.status }];
+    });
+}
 /** Все живые прогоны приёмки: при шардинге по волнам их несколько, и спиннер должен быть только у своей волны. */
-const liveRuns = () =>
-    jobList()
+const liveRuns = jobs =>
+    jobs
         .filter((j) => j.task === "accept-run" && ["queued", "waiting", "running"].includes(j.status))
         .map((j) => ({ id: j.id, status: j.status, waves: j.accWaves || [], prog: j.prog || null, live: j.prog ? { n: j.prog.done, of: j.prog.total, wave: j.prog.phase || "" } : null }));
 const common = () => ({ syncing: accSyncing(), runnable: !!PROJECT.accept.run, specGlob: PROJECT.accept.specGlob, standUrl: STAND_URL });
@@ -1125,13 +1137,14 @@ export function acceptProgress(epic = "") {
     const mineWaves = (j) => (j.accWaves || []).filter((k) => !epicKeys || epicKeys.has(k));
     // Итоги берём по последнему пакету шардов, а «кто идёт сейчас» — по всем живым задачам приёмки:
     // автоприёмка может запускать пакеты чаще, и прогресс не должен отставать от машин.
-    const withBatch = jobs.filter((j) => j && j.accBatch);
+    const withBatch = jobs.filter((j) => j && j.accBatch && (!epicKeys || mineWaves(j).length));
     const batch = withBatch.length ? withBatch.reduce((a, b) => (Number(b.queuedAt || 0) >= Number(a.queuedAt || 0) ? b : a)).accBatch : "";
     const mine = withBatch.filter((j) => j.accBatch === batch && (!epicKeys || mineWaves(j).length));
     const live = jobs.filter((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status) && (!epicKeys || mineWaves(j).length));
     // Ручная приёмка: вердикты и отметки пунктов. Считаем всегда, даже когда авто-прогона не было, — иначе полоса
     // показывает 0/0 и не видно, сколько волн уже принято руками и сколько осталось.
     const waves = accWaves().filter((t) => !epic || (t.epic || "") === epic);
+    const mineKeys = new Set(waves.map(accKey));
     const counts = acceptanceCounts(waves, (t) => S.acc[accKey(t)]);
     if (!mine.length && !live.length && !waves.length)
         return null;
@@ -1141,7 +1154,7 @@ export function acceptProgress(epic = "") {
     for (const j of mine.length ? mine : live) {
         const m = touch(j.runOn || "local");
         let mOk = 0, mFail = 0;
-        const keys = Object.entries(j.accKeys || {}).filter(([n, k]) => !epicKeys || mineWaves(j).includes(k) || epicKeys.has(k));
+        const keys = Object.entries(j.accKeys || {}).filter(([n, k]) => !epicKeys || mineKeys.has(k));
         for (const [, k] of keys) {
             const e = S.acc[k];
             for (const it of (e && e.items) || []) {
@@ -1194,11 +1207,11 @@ export function acceptResetAll() {
 export function acceptBrief(epic = "") {
     settleShards();
     autoCloseTick();
-    const ws = accWaves().map((t) => {
+    const ws = accWaves().filter(t => !epic || t.epic === epic).map((t) => {
         const e = S.acc[accKey(t)] || {};
         return { key: t.key, tag: t.tag, epic: t.epic || null, verdict: e.verdict || null, itemsN: (e.items || []).length, autoClosed: !!e.autoClosed, ui: e.ui || null };
     });
-    const run = lastRun();
+    const jobs = scopedRuns(jobList(), ws, epic), run = jobs.at(-1);
     return {
         brief: true,
         ...common(),
@@ -1206,10 +1219,10 @@ export function acceptBrief(epic = "") {
         waiting: ws.filter((w) => !w.verdict && w.itemsN).length,
         readiness: standPassport(),
         tiles: [],
-        runs: liveRuns(),
-        records: acceptRecordings(),
+        runs: liveRuns(jobs),
+        records: acceptRecordings(epic),
         progress: acceptProgress(epic),
-        run: run && !FINAL.includes(run.status)
+        run: run && run.status !== "mixed" && !FINAL.includes(run.status)
             ? {
                   id: run.id,
                   status: run.status,
@@ -1226,7 +1239,7 @@ export function acceptPublic(epic = "") {
     settleShards();
     autoCloseTick();
     const dep = lastStand();
-    const waves = accWaves().map((t) => {
+    const waves = accWaves().filter(t => !epic || t.epic === epic).map((t) => {
         const e = S.acc[accKey(t)] || {};
         return {
             key: t.key,
@@ -1264,10 +1277,10 @@ export function acceptPublic(epic = "") {
             ui: e.ui || null,
         };
     });
-    const run = lastRun();
+    const jobs = scopedRuns(jobList(), waves, epic), run = jobs.at(-1);
     return { ...common(), waves, stand: { ...(dep ? { job: dep.id, at: dep.endedAt } : {}), ...standFreshness() }, readiness: standPassport(), shard: null, tiles: [],
-        runs: liveRuns(),
-        records: acceptRecordings(),
+        runs: liveRuns(jobs),
+        records: acceptRecordings(epic),
         progress: acceptProgress(epic),
         run: run
             ? {

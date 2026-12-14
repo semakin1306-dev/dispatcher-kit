@@ -168,7 +168,10 @@ function checks() {
         env,
       })
     } catch (e) {
-      process.stdout.write(String(e.stdout || "").slice(-4000) + String(e.stderr || "").slice(-2000))
+      const output = String(e.stdout || "")
+      const failed = output.search(/^\s*not ok /m)
+      if (failed >= 0 && failed < output.length - 4000) process.stdout.write(output.slice(failed, failed + 2000) + "\n")
+      process.stdout.write(output.slice(-4000) + String(e.stderr || "").slice(-2000))
       console.log(
         "Перезапуск отменён: " +
           name +

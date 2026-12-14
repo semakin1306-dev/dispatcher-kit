@@ -97,6 +97,8 @@ test("сквозной прогон: настройка → сервер → э�
     // путь к поддельному рантайму — agent.bin конфига (у человека его ставит квиз или правка руками)
     const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
     cfg.agent.bin = fwd(fake)
+    cfg.tasks.quick = { label:"Быстрая проверка", run:"node tools/lint.mjs" }
+    cfg.stations = { ...cfg.stations, beforeBuild:["quick"] }
     fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 2) + "\n")
     assert.match(r.stdout, /Ветка-роль staging → origin\/develop: создана/)
     assert.equal(git(REPO, "rev-parse", "--abbrev-ref", "staging@{upstream}"), "origin/develop")
@@ -159,7 +161,7 @@ test("сквозной прогон: настройка → сервер → э�
     assert.ok(token, "токен страницы")
     const s = await state()
     assert.equal(s.project.name, "toy")
-    assert.deepEqual(s.stations, { tests: ["api-test", "web-test"], guards: ["lint"] })
+    assert.deepEqual(s.stations, { tests: ["api-test", "web-test"], guards: ["lint"], beforeBuild:["quick"] })
     assert.equal(s.tasks.lint.gate, true)
     assert.equal(s.pipeline.upStaging, "origin/develop")
     assert.equal(s.modules.find((m) => m.id === "release").on, false)
@@ -206,9 +208,18 @@ test("сквозной прогон: настройка → сервер → э�
   })
 
   await t.test("влив ветки слота в staging через API", async (t) => {
+    const closed = (await post("/api/preflight", { action: "merge", slot })).body
+    assert.ok(closed.checks.some(c => c.id === "quick" && c.ok === false))
+    const quick = await post("/api/run", { tree:slot, task:"quick" })
+    assert.equal((await jobDone(quick.body.id)).status,"ok")
     // гарды на новом коде — снова зелёные (влив проверяет их на нынешнем отпечатке)
     const g = await post("/api/run", { tree: slot, task: "lint", force: true })
     if (g.body && g.body.id) await jobDone(g.body.id)
+    for (const task of ["api-test", "web-test"]) {
+      const testRun = await post("/api/run", { tree: slot, task, force: true })
+      assert.equal((await jobDone(testRun.body.id)).status, "ok")
+    }
+    await post("/api/rebuild", {})
     const branch = git(path.join(TMP, "toy-wt", slot), "rev-parse", "--abbrev-ref", "HEAD")
     const pre = await until("проверки влива", async () => {
         const p = (await post("/api/preflight", { action: "merge", slot })).body

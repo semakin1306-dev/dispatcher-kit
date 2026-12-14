@@ -159,7 +159,7 @@ report.deploys = recentEnd
     );
 
 if (acc && acc.waves)
-    report.accept = acc.waves.map(
+    report.accept = acc.waves.filter(w => !EPIC || w.epic === EPIC).map(
         (w) =>
             w.key +
             ": " +

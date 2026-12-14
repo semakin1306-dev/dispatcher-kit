@@ -13,7 +13,7 @@ import { late } from "./late.mjs";
 import { mergeEnabled, askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, mergePin, silentDoneDue } from "./auto-merge-rules.mjs";
 import { git } from "./git.mjs";
 import { TASKS } from "./tasks.mjs";
-import { MAIN } from "../slots.mjs";
+import { MAIN, PROJECT } from "../slots.mjs";
 
 const { preflight, recipe } = late("pipeline.mjs", ["preflight", "recipe"]);
 const { enqueue } = late("runner.mjs", ["enqueue"]);
@@ -65,13 +65,25 @@ export async function autoMerge(key, why = "автопоезд") {
     try {
         const p = await preflight("merge", key);
         const bad = (p.checks || []).filter((c) => c.ok === false);
+        if (bad.some(c => c.id === "base") && !bad.some(c => ["dep", "branch", "clean"].includes(c.id))) {
+            const slot = treeByKey(key);
+            if (!slot || !autoSyncOn() || settings.autoTrainOff?.[key] || slot.plannedBranch !== t.branch || t.dirtyUntracked || busyOf(key) || !autoMergeOn(key))
+                return { ok: false, why: "сначала синхронизация свободного слота" };
+            const r = await syncSlot({ ...slot, ...t }, { ffOnly: false, why: "проверка совместимости перед автовливом" });
+            syncReport(t, r);
+            if (r.ok) {
+                await rebuildOne(key);
+                setTimeout(() => autoChain(key, "проверки после синхронизации staging").catch(e => console.error(e.message)), 1000).unref();
+            }
+            return { ok: false, why: r.text || r.fail || r.skip || "конфликт со staging" };
+        }
         if (bad.length) {
             const sig = t.fp + "|" + bad.map((c) => c.id).join(",");
             if (refused.get(key) !== sig) {
                 refused.set(key, sig);
                 logEvent("merge.auto.refused", { tree: key, why, detail: bad.map((c) => c.text + (c.detail ? " (" + c.detail + ")" : "")).join("; ").slice(0, 300) });
                 // Недостающую станцию влива ставим сами: иначе отказ называет факт, но ничего не делает (BL-0219).
-                const fixable = bad.filter((c) => ["build", "tests", "guards", "review", "regress"].includes(c.id));
+                const fixable = bad.filter((c) => [...PROJECT.stations.beforeBuild, "build", "tests", "guards", "sec", "review", "regress"].includes(c.id));
                 if (fixable.length) {
                     logEvent("merge.auto.refill", { tree: key, checks: fixable.map((c) => c.id) });
                     setTimeout(() => autoChain(key, "автовлив: недостаёт " + fixable.map((c) => c.id).join(", ")).catch(() => { }), 3000);
@@ -114,11 +126,11 @@ export async function autoMerge(key, why = "автопоезд") {
     }
 }
 
-export async function autoMergeReady(why = "проверка простоя") {
+export async function autoMergeReady(why = "проверка простоя", epic = "") {
     if (DRY || !autoMergeOn() || !snapNow() || mergeLive())
         return;
     // 04.12: эпик на паузе — его ветки не вливаются сами (влив — работа эпика, а не общий фон)
-    const keys = new Set(epicSlots().filter((x) => !x.archived && autoMergeOn(x.slot) && !epicPaused(x.__epic)).map((x) => x.slot));
+    const keys = new Set(epicSlots().filter((x) => !x.archived && (!epic || x.__epic === epic) && autoMergeOn(x.slot) && !epicPaused(x.__epic)).map((x) => x.slot));
     for (const t of snapNow().trees.filter((x) => keys.has(x.key))) {
         if (autoMergeAct({ t: t.conflict == null ? { ...t, conflict: [] } : t, final: waveFinalOf(t), busy: busyOf(t.key), hold: holdReason(slotDecisionOf(t.key), t.fp) }).act !== "merge") {
             askDone(t);

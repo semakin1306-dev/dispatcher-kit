@@ -296,3 +296,10 @@ test("модуль выключен (у демо-проекта нет accept.ru
     assert.deepEqual(await A.acceptAsk(null), []);
     await assert.rejects(A.acceptRunJob(null, false, null, null), /accept\.run/);
 });
+
+test("статистика эпика скрывает чужие прогоны и общий итог смешанного запуска", async () => {
+    const { scopedRuns } = await import("./accept.mjs");
+    const run = { task: "accept-run", accWaves: ["x","y"], summary: "общий итог", status: "ok", prog: { done: 2 } };
+    assert.deepEqual(scopedRuns([run, { ...run, accWaves: ["y"] }], [{key:"x"}], "a"),
+        [{ ...run, accWaves:["x"], summary:"", status:"mixed", prog:null }]);
+});

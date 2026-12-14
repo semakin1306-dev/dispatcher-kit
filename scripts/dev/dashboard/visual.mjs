@@ -1,3 +1,4 @@
+import { onceUsage } from "../runtimes/once-usage.mjs";
 // visual.mjs — визуальный приёмщик: снимает собранные страницы правки и отдаёт их vision-модели,
 // чтобы вердикт «как это выглядит» шёл слоту вместе с текстовым ревью. Только чтение дерева:
 // снимки кладутся в DATA/shots, в рабочую копию ничего не пишется.
@@ -153,9 +154,9 @@ export function parseVisual(text) {
  * Разовый запуск vision-модели через Codex или OpenCode с картинками.
  * @returns {Promise<{ok:boolean, text:string, code:number|null, err:string}>}
  */
-export function runVisual({ model, cwd, prompt, shots = [], runtimeName = "opencode", bin, timeoutMs = VISUAL_TIMEOUT_MS, spawnFn = spawn }) {
+export function runVisual({ onUsage, model, cwd, prompt, shots = [], runtimeName = "opencode", bin, timeoutMs = VISUAL_TIMEOUT_MS, spawnFn = spawn }) {
     if (runtimeName === "codex") {
-        return runOnce({ rt: runtime("codex"), cwd, model, prompt, images: shots.map(s => path.resolve(s.file)), readOnly: true, timeoutMs, spawnFn });
+        return runOnce({ onUsage, rt: runtime("codex"), cwd, model, prompt, images: shots.map(s => path.resolve(s.file)), readOnly: true, timeoutMs, spawnFn });
     }
     bin ??= opencodeBin();
     const args = ["run", "--format", "json", "-m", model, "--auto"];
@@ -190,6 +191,7 @@ export function runVisual({ model, cwd, prompt, shots = [], runtimeName = "openc
         child.on("close", (code) => {
             clearTimeout(lim);
             const raw = Buffer.concat(out).toString("utf8");
+            onUsage?.({ runtime: runtimeName, model, usage: onceUsage(runtimeName, raw) });
             let text = "", note = "";
             for (const line of raw.split("\n")) {
                 try {

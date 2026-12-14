@@ -34,7 +34,7 @@ const diff = git(["diff", "--stat", "main..staging"]);
 let state = null, acc = null;
 try { state = await get("/api/state"); } catch { /* ниже скажем */ }
 try { acc = await get("/api/accept-state"); } catch { /* приёмка может быть выключена */ }
-const full = (() => {
+const full = state?.shard || (() => {
     try {
         const o = JSON.parse(fs.readFileSync(path.join(DATA, "full-run.json"), "utf8"));
         return (o.runs || []).slice(-1)[0] || null;
@@ -45,10 +45,14 @@ const full = (() => {
 const rem = state && (state.reminders || []).filter((r) => r.st === "ready" || r.st === "fail" || r.st === "wait");
 const ownerq = state && (state.inbox || []).filter((c) => c.kind === "ownerq");
 const red = state && Object.keys(state.stagingRed || {}).length;
-const waves = (acc && acc.waves) || [];
+const waves = ((acc && acc.waves) || []).filter(w => !EPIC || w.epic === EPIC);
 const waitAcc = waves.filter((w) => !w.verdict && (w.items || []).length).length;
 const accepted = waves.filter((w) => w.verdict === "accepted").length;
+const rejected = waves.filter(w => w.verdict === "rejected").length;
 const reasons = [];
+if (rejected) reasons.push("отклонено при приёмке волн " + rejected);
+if (!acc && state?.modules?.some(m => m.id === "accept" && m.on)) reasons.push("нет данных приёмки");
+if (!full && state?.modules?.some(m => m.id === "machines" && m.on)) reasons.push("нет результата полного прогона");
 if (!staging || !main) reasons.push("не вижу ветки staging/main в git");
 if (behind !== "0") reasons.push("main впереди staging на " + behind + " — staging надо догнать main");
 if (ahead === "0") reasons.push("в staging нет коммитов сверх main — выкатывать нечего");
@@ -56,14 +60,16 @@ if (red) reasons.push("staging красный: " + red + " спек");
 if (waitAcc) reasons.push("приёмка: " + waitAcc + " волн без вердикта");
 if (rem && rem.length) reasons.push("после выката висят карточки: " + rem.length);
 if (ownerq && ownerq.length) reasons.push("вопросы владельцу без ответа: " + ownerq.length);
-const fullOk = full && full.status === "done" && !full.fail;
-if (full && !fullOk) reasons.push("полный прогон: " + (full.status || "нет статуса") + (full.fail ? ", красных " + full.fail : ""));
+const fullOk = full?.passed === true && full.sha === git(["rev-parse", "staging"]);
+if (!state) reasons.push("нет данных диспетчерской");
+if (full && full.passed && !fullOk) reasons.push("после прогона staging изменился");
+if (full && !full.passed) reasons.push("полный прогон: " + (full.outcome || "нет подтверждённого итога") + (full.fail ? ", красных " + full.fail : ""));
 
 const report = {
     at: Date.now(), epic: EPIC || null, staging, main, ahead, behind, diff: cut(diff, 400),
-    full: full ? { id: full.id, status: full.status, fail: full.fail || 0, sha: String(full.sha || "").slice(0, 10) } : null,
-    accept: { waves: waves.length, accepted, waiting: waitAcc }, reminders: rem ? rem.length : 0,
-    ownerQuestions: ownerq ? ownerq.length : 0, stagingRed: red || 0,
+    full: full ? { id: full.id, status: full.status, outcome: full.outcome || "unknown", currentPassed: fullOk, fail: full.fail ?? null, sha: String(full.sha || "").slice(0, 10) } : null,
+    accept: { waves: waves.length, accepted, rejected, waiting: waitAcc }, reminders: rem ? rem.length : 0,
+    ownerQuestions: ownerq ? ownerq.length : 0, stagingRed: red ?? null, failedParts: full?.fail ?? null,
     verdict: reasons.length ? "ЖДАТЬ" : "МОЖНО", reasons,
 };
 if (JSON_OUT) { console.log(JSON.stringify(report, null, 1)); process.exit(0); }
@@ -71,9 +77,9 @@ if (JSON_OUT) { console.log(JSON.stringify(report, null, 1)); process.exit(0); }
 const P = (s) => console.log(s);
 P("ГОТОВНОСТЬ ПРОДА · " + (EPIC || "все эпики") + " · " + new Date().toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }));
 P("staging " + (staging || "?") + " · main " + (main || "?") + " · staging впереди на " + (ahead || "?") + " · main впереди на " + (behind || "?"));
-P("Полный прогон: " + (full ? full.status + (full.fail ? " · красных " + full.fail : "") : "нет"));
+P("Полный прогон: " + (full ? (full.outcome || "нет подтверждённого итога") + (full.fail ? " · красных " + full.fail : "") : "нет"));
 P("Приёмка: " + accepted + " принято · " + waitAcc + " ждут · post-deploy " + (rem ? rem.length : 0) +
-    " · вопросы " + (ownerq ? ownerq.length : 0) + " · staging red " + (red || 0));
+    " · вопросы " + (ownerq ? ownerq.length : 0) + " · отдельных красных спек staging " + (red ?? "нет данных"));
 if (report.diff) P("diff main..staging: " + report.diff);
 P("\n" + (report.verdict === "МОЖНО" ? "✅ МОЖНО катить" : "⛔ ПОКА НЕЛЬЗЯ"));
 for (const r of reasons) P("  - " + r);

@@ -137,7 +137,9 @@ export function summarize(run, jobsById) {
     const running = n(RUNNING), ok = n(["ok"]), fail = n(["fail"]), skipped = n(["skipped"]);
     const notrun = st.length - running - ok - fail - skipped;
     const status = run.status === "cancelled" ? "cancelled" : running ? "running" : "done";
+    const outcome = status !== "done" ? status : fail ? "failed" : notrun || skipped || !ok ? "incomplete" : run.rerunOf ? "partial" : "passed";
     return {
+        outcome, completed: status === "done", passed: outcome === "passed",
         id: run.id, sha: run.sha, subject: run.subject || "", status, prepOnly: false,
         ok, fail, skipped, notrun, running, total: st.length, startedAt: run.startedAt, endedAt: run.endedAt || null, by: run.by || "",
         rerunOf: run.rerunOf || null,

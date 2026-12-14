@@ -253,3 +253,80 @@ test("технические сбои тормозят повторы тольк
     assert.equal(R.reviewDelay([j,q], "a", now), 0);
     assert.equal(R.reviewCapped("x", [q,q]), true);
 });
+
+test("повтор замечаний требует подтверждения от каждого голосующего и изменённого кода после двух отказов", () => {
+    const vote = { verdict: "ЗА", text: "ПРОВЕРЕНО rc-j1-0 проверка в файле a.js" };
+    assert.deepEqual(R.unchecked(["rc-j1-0"], [vote, vote]), []);
+    assert.deepEqual(R.unchecked(["rc-j1-0"], [vote, { ...vote, text: "ЗА" }]), ["rc-j1-0"]);
+    const j = { tree: "x", task: "review", fpEnd: "a", endedAt: Date.now(), status: "fail",
+        review: { verdict: "ПРОТИВ", findings: [{ id: "rc-j1-0", severity: "blocking", status: "open" }] } };
+    assert.equal(R.reviewCapped("x", [j,j], { fp: "a" }), true);
+    assert.equal(R.reviewCapped("x", [j,j], { fp: "b" }), false);
+    assert.equal(R.reviewCapped("x", [j,j,j], { fp: "b" }), true);
+});
+
+test("запись коммита по плану сохраняет чужой индекс и отклоняет изменения после снимка", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { commitPlan, fileStamp, writeSlotCommit } = await import("./native-commit.mjs");
+    const { workChanges } = await import("./changes.mjs");
+    const cwd = fs.mkdtempSync(path.join(DATA, "repo-")), branch = "dev/wv-0010";
+    const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", branch);
+    git("config", "user.name", "Demo");
+    git("config", "user.email", "demo@localhost");
+    git("commit", "--allow-empty", "-qm", "base");
+    const write = (p, s) => fs.writeFileSync(path.join(cwd, p), s);
+    write("other", "x");
+    git("add", "other");
+    write("a.txt", "a");
+    const files = await workChanges(cwd);
+    const planFor = ids => commitPlan(JSON.stringify({files: ids, message: "fix: WV-0010 правка"}), files, "WV-0010");
+    assert.throws(() => planFor([0]));
+    assert.throws(() => planFor([1,1]));
+    const opt = { cwd, branch, before: git("rev-parse", "HEAD"), stamp: await fileStamp(cwd, files),
+        plan: planFor([files.findIndex(f => f.path === "a.txt") + 1]), allowed: () => true };
+    write("a.txt", "b");
+    await assert.rejects(writeSlotCommit(opt), /содержимое/);
+    write("a.txt", "a");
+    await writeSlotCommit(opt);
+    assert.equal(git("diff", "--cached", "--name-only"), "other");
+    assert.equal(git("diff", "HEAD~", "HEAD", "--name-only"), "a.txt");
+    assert.match(git("log", "-1", "--format=%B"), /Wave: WV-0010/);
+});
+
+test("сессии ревью изолированы по роли, модели, ветке, плану и вагону", async () => {
+    const { sessionKey, followup, fragments, reviewRound } = await import("./review-session.mjs");
+    const tree = { epic:"one", key:"a", path:DATA, wagon:"WV-0001" };
+    const key = (name="A", model="m", br="b", plan="p", t=tree) => sessionKey(t,br,plan,{name,rt:{name:"codex"}},model);
+    for (const other of [key("B"),key("A","m2"),key("A","m","c"),key("A","m","b","plan"),key("A","m","b","p",{...tree,wagon:"WV-0002"})])
+        assert.notEqual(key(),other);
+    const a = "diff --git a/a b/a\n+прежнее\n", b = "diff --git a/b b/b\n+новое\n";
+    const previous = {id:"session-1",files:fragments(a)};
+    const next = followup(previous,fragments(a+b),"отчёт","замечание",8000);
+    assert.doesNotMatch(next,/прежнее/);
+    for (const part of ["отчёт","замечание","новое"]) assert.ok(next.includes(part));
+    const calls = [];
+    const go = result => reviewRound({ previous, full:"полное", next, cancelled:()=>false, run:async (prompt,id)=>{
+        calls.push([prompt,id]); return id ? result : {ok:true};
+    }});
+    assert.ok((await go({ok:true,sessionId:previous.id})).continued);
+    assert.deepEqual(calls,[[next,previous.id]]);
+    assert.ok((await go({ok:false,err:"session not found"})).reset);
+    assert.deepEqual(calls.at(-1),["полное",undefined]);
+    await go({ok:false,err:"rate limit"});
+    assert.equal(calls.length,4);
+});
+
+test("разовый CLI восстанавливает только нужную сессию с режимом чтения", async () => {
+    const { runtime, onceSession } = await import("../runtimes/index.mjs");
+    const id = "12345678-0000-0000-0000-123456789012";
+    for (const name of ["codex","claude"]) {
+        const raw = JSON.stringify(name==="codex"?{type:"thread.started",thread_id:id}:{type:"result",session_id:id});
+        assert.equal(onceSession(name,raw),id);
+        assert.equal(onceSession(name,'{"type":"item.completed","session_id":"bad"}'),null);
+        const {args} = runtime(name).onceCommand({resume:id,readOnly:true,bin:{cmd:"demo",pre:[]}});
+        assert.ok(args.includes(id));
+        assert.ok(args.includes(name==="codex"?"resume":"--resume"));
+        assert.ok(args.includes(name==="codex"?"read-only":"--disallowedTools"));
+    }
+});

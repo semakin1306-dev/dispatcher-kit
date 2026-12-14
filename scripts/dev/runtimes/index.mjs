@@ -1,3 +1,4 @@
+import { onceUsage } from "./once-usage.mjs"
 // runtimes/index.mjs — интерфейс рантайма агента: выбор адаптера по `PROJECT.agent.runtime`, общие типы событий и разовый
 // запуск (ревью, ретро). Остальной код диспетчерской говорит с агентом только через этот интерфейс и agents.mjs и не знает
 // ни флагов CLI, ни формата протокола, ни имён инструментов конкретного рантайма.
@@ -131,6 +132,7 @@ export function onceEnv(rt, extra = {}, env = process.env) {
  * @returns {Promise<{ok:boolean, text:string, code:number|null, err:string}>}
  */
 export function runOnce({
+    onUsage = null, resume = null, captureSession = false,
     prompt,
     cwd,
     model = "",
@@ -146,6 +148,7 @@ export function runOnce({
     killFn = killTree,
 } = {}) {
     const c = rt.onceCommand({
+        ...(resume ? { resume } : {}),
         prompt,
         model,
         readOnly,
@@ -186,10 +189,26 @@ export function runOnce({
                 e =
                     Buffer.concat(err).toString("utf8") +
                     (timedOut ? "\nснят по времени: " + Math.round(timeoutMs / 60e3) + " мин" : "")
+            if (onUsage) {
+                try { onUsage({ runtime: rt.name, model, usage: onceUsage(rt.name, raw) }) }
+                catch { console.error("Не удалось записать расход разового вызова") }
+            }
             const text = rt.onceText ? rt.onceText(raw) : raw // ok — по ответу, а не по служебному выводу (у Codex stdout — JSONL)
-            resolve({ ok: code === 0 && !timedOut && !!text.trim(), text, code, err: e.trim() })
+            const sessionId = captureSession && onceSession(rt.name, raw)
+            resolve({ ok: code === 0 && !timedOut && !!text.trim(), text, code, err: e.trim(), ...(sessionId ? { sessionId } : {}) })
         })
         child.stdin.on("error", () => {})
         child.stdin.end(c.input || "")
     })
+}
+
+export function onceSession(name, raw) {
+    for (const line of raw.split("\n")) {
+        let v
+        try { v = JSON.parse(line) } catch { continue }
+        const id = name === "codex" && v?.type === "thread.started" ? v.thread_id :
+            name === "claude" && v?.type === "result" ? v.session_id : null
+        if (typeof id === "string" && /^[a-z0-9][a-z0-9_-]{7,127}$/i.test(id)) return id
+    }
+    return null
 }

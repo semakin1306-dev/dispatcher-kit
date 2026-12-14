@@ -128,6 +128,8 @@ function kindWhy(ctx, s) {
   const orch = ctx.role === "orch"
   if (runsTask(ctx, s)) return WHY.tests
   if (/\bgit\s+push\b/.test(s)) return WHY.push
+  if (!orch && /\bgit\s+commit\s+(?:-F|--file\b)/.test(s))
+    return "коммит через файл в оболочке не распознан. В папке слота передай тему и абзацы отдельными -m в одинарных кавычках"
   if (/\bgit\s+commit\b/.test(s)) return orch ? WHY.commitOrch : WHY.commitSlot
   if (/\bgit\s+(merge|rebase|reset|clean|switch|checkout|worktree|tag|remote|config|cherry-pick|revert|am|apply|pull|fetch|stash)\b|\bgit\s+branch\s+-[dDmM]/.test(s)) return WHY.history
   if (/\b(ssh|scp|sftp|rsync|pm2|gh|docker|systemctl|sudo|shutdown|reboot|netsh|reg|schtasks|choco|winget)(\.exe)?\b/i.test(s)) return WHY.machines

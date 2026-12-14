@@ -110,7 +110,7 @@ function shardChip() {
     else if (sm.prepOnly)
         chip = `<span class="chip ${sm.status === "prepared" ? "ok" : "bad"}">${sm.status === "prepared" ? "машины готовы" : "подготовка: " + sm.status}</span>`;
     else
-        chip = `<span class="chip ${!same ? "queued" : sm.fail || sm.notrun ? "bad" : "ok"}" title="${same ? "на нынешнем коммите staging" : "прогон был на другом коммите: staging с тех пор менялся"}">${!same ? "↻ " : ""}прогон: ✓ ${sm.ok}${sm.fail ? " ✗ " + sm.fail : ""}${sm.notrun ? " · не прошло " + sm.notrun : ""} из ${sm.total}${!same ? " · старый коммит" : ""}</span>`;
+        chip = `<span class="chip ${!same ? "queued" : sm.passed ? "ok" : "bad"}" title="${same ? "на нынешнем коммите staging" : "прогон был на другом коммите: staging с тех пор менялся"}">${!same ? "↻ " : ""}прогон: ${sm.outcome === "partial" ? "частичный повтор · " : sm.outcome === "incomplete" ? "неполный · " : ""}✓ ${sm.ok}${sm.fail ? " ✗ " + sm.fail : ""}${sm.notrun ? " · не прошло " + sm.notrun : ""} из ${sm.total}${!same ? " · старый коммит" : ""}</span>`;
     return chip + `<button class="sm primary" data-act="shardopen" title="Полный прогон staging по машинам прогонов: общая очередь частей. Откроется страница с кнопками «Подготовить машины» и «Начать прогон».">🖧 Полный прогон</button>`;
 }
 
@@ -136,7 +136,7 @@ function stagingTrack() {
     const st0 = [
         { id: "stg", label: "В staging · " + all.length, done: true, fixed: true, hint: "вагонов эпика в staging: " + all.length },
         { id: "guards", label: "Гарды staging", done: !!sec && sec.status === "ok", fixed: true, hint: sec ? "гарды на staging: " + sec.status + " (" + sec.id + ")" : "гарды на staging ещё не гоняли" },
-        { id: "shard", label: "Полный прогон", done: !!shardSame && !sm.fail && !sm.notrun && !["prep", "running"].includes(sm.status) && !sm.prepOnly, fixed: true, hint: !sm ? "полного прогона staging не было" : shardSame ? "на нынешнем коммите: ✓ " + sm.ok + (sm.fail ? " ✗ " + sm.fail : "") : "прогон был на другом коммите staging" },
+        { id: "shard", label: "Полный прогон", done: !!shardSame && sm.passed === true, fixed: true, hint: !sm ? "полного прогона staging не было" : shardSame ? "на нынешнем коммите: ✓ " + sm.ok + (sm.fail ? " ✗ " + sm.fail : "") : "прогон был на другом коммите staging" },
         { id: "stand", label: "Выкат на стенд", done: !wait.length && !deploying, fixed: true, hint: deploying ? "выкат идёт (" + sj.id + ")" : wait.length ? "ждут выката: " + wait.map((x) => x.w.wave).join(", ") : "все вагоны staging на стенде" },
         { id: "accept", label: "Приёмка", done: !wait.length && !inAcc.length, fixed: true, hint: inAcc.length ? "на приёмке: " + inAcc.map((x) => x.w.wave).join(", ") : "приёмка пройдена у всех вагонов на стенде" },
         { id: "prod", label: "В проде", done: false, fixed: true, hint: "выкат в прод — только по слову владельца" },

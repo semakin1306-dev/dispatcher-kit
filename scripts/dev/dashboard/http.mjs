@@ -213,7 +213,7 @@ export function projectPublic() {
         runtime: { id: PROJECT.agent.runtime, caps: caps(), models: [...new Set(Object.values(PROJECT.agent.models).filter(Boolean))].map((id) => ({ id, label: id })) },
         modules: modulesPublic(),
         skills: skillCatalogCached({ runtimes: ["claude", "codex"] }),
-        stations: { tests: PROJECT.stations.tests, guards: PROJECT.stations.guards },
+        stations: { tests: PROJECT.stations.tests, guards: PROJECT.stations.guards, beforeBuild: PROJECT.stations.beforeBuild },
     };
 }
 /**
@@ -938,7 +938,7 @@ document.addEventListener("click", async (e) => {
     if (req.method === "GET" && url.pathname === "/api/digest-stats")
         return send(res, 200, digestStats(settings));
     if (req.method === "GET" && url.pathname === "/api/accept-state")
-        return send(res, 200, acceptPublic(VIEW));
+        return send(res, 200, acceptPublic(url.searchParams.get("epic") || req.headers["x-dash-epic"] || ""));
     if (req.method === "GET" && url.pathname.startsWith("/api/job/")) {
         const j = jobList().find((x) => x.id === url.pathname.split("/").pop());
         return j ? send(res, 200, publicJob(j, true)) : send(res, 404, { error: "нет такого запуска" });
@@ -1947,6 +1947,8 @@ document.addEventListener("click", async (e) => {
             return send(res, 400, { error: "неизвестный слот или станция" });
         const br = (await withGitPriority(() => git(tree.path, ["rev-parse", "--abbrev-ref", "HEAD"]))).out;
         const k = `${tree.key}|${br}`;
+        if (PROJECT.stations.beforeBuild.includes(b.stage) && b.value !== undefined)
+            return send(res, 409, {error:"Эта станция закрывается результатом проверки текущего кода"});
         markStage(k, b.stage, b.value, b.note);
         logEvent("stage.mark", { tree: tree.key, stage: b.stage, value: b.value ?? null, note: !!b.note, by: BY_PAGE });
         if (b.stage === "review" && b.value === true && autoTrainActive(tree.key))

@@ -1,3 +1,4 @@
+import { tokenParts } from "./token-stats.mjs";
 // ТРИЗ в действующем эпике. В модель уходят только номера волн и прогонов, без текста из логов.
 import { normWave } from "./train-rules.mjs";
 
@@ -84,11 +85,11 @@ export function overBudget(trees, events, now) {
         if (e.type === "agent.start") runtime.set(e.key, e.runtime);
         if (e.type === "train.wagon") issued.set(e.tree, e.wave);
         const t = slots.get(e.key);
-        if (!t || e.type !== "agent.turn") continue;
+        if (!t || !["agent.turn", "agent.service"].includes(e.type)) continue;
         const w = normWave(e.wave || (t.train ? issued.get(e.key) : wave(t)));
         const rt = e.runtime || runtime.get(e.key);
         if (!w || !rt) continue;
-        const n = (e.in || 0) + (e.out || 0) + (rt === "codex" ? 0 : (e.cr || 0) + (e.cw || 0));
+        const n = tokenParts({ ...e, runtime: rt }).tokens;
         if (n > 0) totals.set(w, (totals.get(w) || 0) + n);
     }
     if (totals.size < 3) return [];

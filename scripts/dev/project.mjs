@@ -222,6 +222,14 @@ export function validateProject(raw) {
   // stations
   const stations = optObj("stations")
   if (stations) {
+    refTasks(stations.beforeBuild, "stations.beforeBuild")
+    if (isStrList(stations.beforeBuild)) {
+      const seen = new Set("plan red impl build guards tests review regress commit staging stand prod site secrets copy a11y perf migrations rollback".split(" "))
+      for (const id of stations.beforeBuild) {
+        if (seen.has(id) || tasks?.[id]?.input) E("stations.beforeBuild", "нужны уникальные задачи без параметров и совпадений с обычными станциями")
+        seen.add(id)
+      }
+    }
     refTasks(stations.tests, "stations.tests"); refTasks(stations.guards, "stations.guards")
     if (stations.copyTerms !== undefined && (!Array.isArray(stations.copyTerms) || stations.copyTerms.some((s) => typeof s !== "string" || !s.trim())))
       E("stations.copyTerms", "ожидается список непустых строк")
@@ -592,7 +600,8 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     slotPrepare: (raw.slotPrepare || []).map((s) => ({ run: s.run, when: s.when || "always" })),
     stations: {
       copyTerms: (st.copyTerms || []).map((s) => s.trim()),
-      tests: st.tests || Object.keys(tasks).filter((id) => !gateIds.includes(id)),
+      beforeBuild: st.beforeBuild || [],
+      tests: st.tests || Object.keys(tasks).filter((id) => !gateIds.includes(id) && !st.beforeBuild?.includes(id)),
       guards: st.guards || gateIds,
       specPattern: st.specPattern || DEFAULT_SPEC_PATTERN,
       afterMerge: (Array.isArray(st.afterMerge) ? st.afterMerge : []).map((x) => ({ task: x.task, input: x.input || "", paths: (x.paths || []).map(fwd) })),

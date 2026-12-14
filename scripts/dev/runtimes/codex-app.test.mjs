@@ -94,3 +94,25 @@ test("обёртка Codex раскрывается только для букв
   for (const x of [command + " && pwd", command.replace("один", "$(pwd)"), command.replace("один", "a\\b"), command.replace("commit", "commit --no-verify")])
     assert.equal(parse(x), x)
 })
+
+test("коммит из автопоезда: точная причина отказа для файла и разрешение на отдельные -m", async () => {
+  const { decide } = await import("../dashboard/agent-policy.mjs")
+  const ctx = { role: "slot", roots: ["/slot"], commitOpen: true, selfCommit: false, full: true }
+  const check = command => decide(ctx, { kind: "bash", command: policyCommand({ command, cwd: "/slot" }, "/slot") })
+  assert.match(check("/bin/bash -lc 'git commit -F /tmp/demo-commit.abc123'").deny, /отдельными -m/)
+  assert.equal(check("/bin/bash -lc \"git commit -m 'fix(ui): WV-0001 — поиск' -m 'Проверены фильтры' -m 'Wave: WV-0001'\""), "allow")
+})
+
+test("план коммита Codex отдельным ходом только для чтения, следующий ход возвращает настройки слота", async t => {
+  const { agent, messages, notify, reply } = fixture(t)
+  agent.send("план", { plan: true })
+  assert.throws(() => agent.send("ещё", { plan: true }), /свободный агент/)
+  await reply({})
+  await reply({ thread: { id: "abc" } })
+  assert.deepEqual(messages.at(-1).params.sandboxPolicy, { type: "readOnly", networkAccess: false })
+  await reply({ turn: { id: "t1" } })
+  notify("turn/completed", { turn: { id: "t1", status: "completed" } })
+  agent.send("продолжай")
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(messages.at(-1).params.sandboxPolicy.type, "workspaceWrite")
+})

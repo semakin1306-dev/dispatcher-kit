@@ -70,6 +70,7 @@ import {
 import { relayToSlot, rerunByChain, slotIdleNudge, slotIdleText, startHeldByStub } from "./slot-rules.mjs";
 import { slotLimitError } from "./agent-places.mjs";
 import { autoChain, autoTrainActive, autoTrainOffFor, nextHint, runTask } from "./autochain.mjs";
+import { commitPlan, fileStamp, writeSlotCommit } from "./native-commit.mjs";
 import { workChanges } from "./changes.mjs";
 import { ANSI, DATA, DRY, FINAL, logEvent, logPath, readLog, settings, short } from "./config.mjs";
 import { naAdvice } from "./na-rules.mjs";
@@ -366,17 +367,17 @@ export function gateFeedback({ tree, task, input = "", by, why, fp = "" }, now =
 // результат, а не ставит вторую задачу.
 const commitInflight = new Map();
 
-export function agentCommit(key) {
+export function agentCommit(key, proof = null) {
     const run = commitInflight.get(key);
     if (run)
         return run.then((r) => (r.code === 200 && r.body && r.body.job ? { code: 200, body: { ...r.body, already: true } } : r));
-    const p = agentCommitRun(key).finally(() => commitInflight.delete(key));
+    const p = agentCommitRun(key, proof).finally(() => commitInflight.delete(key));
     commitInflight.set(key, p);
     return p;
 }
 
 /** Поставить задачу «коммит силами агента»: только ветка волны (не staging/main), есть изменения, такой задачи ещё нет. */
-async function agentCommitRun(key) {
+async function agentCommitRun(key, proof) {
     const t = treeByKey(key);
     if (!t || /^orchestrator/.test(t.key) || !agentCwd(t.key))
         return { code: 404, body: { error: "нет такого слота" } };
@@ -390,7 +391,8 @@ async function agentCommitRun(key) {
     if (dup)
         return { code: 200, body: { ok: true, job: publicJob(dup), files: work.length, already: true } };
     const job = await enqueue({ treeKey: t.key, cwd: t.path, label: "Коммит силами агента", taskId: "commit", lane: "commit", profile: "eco",
-        steps: [{ show: "коммит силами агента " + t.tag + ": подпись пишет агент, " + work.length + " файл(ов)", cwd: t.path, js: (write) => commitStep(t, write) }], extra: { pipeline: true } });
+        steps: [{ show: "коммит силами агента " + t.tag + ": подпись пишет агент, " + work.length + " файл(ов)", cwd: t.path,
+            js: (write, job) => commitStep(t, write, job, proof) }], extra: { pipeline: true } });
     return { code: 200, body: { ok: true, job: publicJob(job), files: work.length } };
 }
 
@@ -398,10 +400,9 @@ async function agentCommitRun(key) {
 export const COMMIT_WAIT = { ms: 20 * 60000, step: 2000 };
 
 /**
- * Шаг задачи коммита: агенту — просьба с разрешением на коммит (commitUntil, COMMIT_GRANT_MS), дальше ждём, пока
- * сдвинется HEAD. Подпись пишет агент, диспетчерская только проверяет, что коммит появился.
+ * Codex готовит план в режиме чтения. Для остальных рантаймов действуют разовое разрешение и проверка HEAD.
  */
-export async function commitStep(t, write) {
+export async function commitStep(t, write, job = {}, proof = null) {
     const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out, before = (await git(t.path, ["rev-parse", "HEAD"])).out;
     const work = await workChanges(t.path);
     if (!work.length) {
@@ -420,10 +421,19 @@ export async function commitStep(t, write) {
     if (a.busy && !a.pinging)
         throw new Error("агент " + t.tag + " занят своим ходом дольше " + Math.round(COMMIT_WAIT.ms / 60000) + " мин — просьба о коммите не отправлена;"
             + " повторите коммит, когда агент допишет ответ");
-    a.commitUntil = Date.now() + COMMIT_GRANT_MS;
-    deliver(a, commitAsk(t, br, work));
+    const ready = () => !proof || (settings.autoCommit !== false && autoTrainActive(t.key) && (!t.train || proof.wagon === trainWaveOf(t.key)));
+    if (proof && (!ready() || !proof.fp || br !== t.plannedBranch || proof.fp !== await codeFp(t.path, true)))
+        throw new Error("автокоммит остановлен, изменились настройки, ветка, вагон или проверенный код");
+    const native = a.runtimeName === "codex";
+    const wave = t.train ? trainWaveOf(t.key) : (br.match(/wv-\d+/i)?.[0] || "").toUpperCase();
+    const prev = native ? lastAnswerItem(a)?.id : null;
+    const stamp = native ? await fileStamp(t.path, work) : "";
+    if (native && (!wave || br !== t.plannedBranch || job.cancelled || pauseRefusalFor(t.key, "коммит")))
+        throw new Error("проверьте состояние слота, ветку и номер волны");
+    a.commitUntil = native ? 0 : Date.now() + COMMIT_GRANT_MS;
+    deliver(a, native ? prompt("commit-plan", { wave }) + "\n" + work.map((f, i) => (i + 1) + ". " + JSON.stringify(f.path)).join("\n") : commitAsk(t, br, work), native ? "commit-plan" : "msg");
     recordRelay(t.key, "git", work.length, "commit");
-    write("задача отправлена агенту " + t.tag + " (" + work.length + " файл(ов)); жду, пока он закоммитит\n");
+    write("задача отправлена агенту " + t.tag + " (" + work.length + " файл(ов)); жду завершения шага\n");
     const t0 = Date.now(), nap = (ms) => new Promise((r) => setTimeout(r, ms));
     await nap(3000);
     // HEAD сдвинулся — ждём ещё 6 с тишины или конца хода: агент может сделать несколько коммитов или поправить подпись.
@@ -446,6 +456,13 @@ export async function commitStep(t, write) {
         throw new Error("агент остановился, не закончив коммит" + (a.lastErr ? ": " + a.lastErr : ""));
     if (a.busy && now === before)
         throw new Error("агент коммитит дольше 30 минут — смотрите его чат");
+    if (native) {
+        const answer = lastAnswerItem(a);
+        if (!answer || answer.id === prev || a.busy || a.dead || !a.lastTurn?.ok) throw new Error("нет завершённого плана коммита");
+        const plan = commitPlan(answer.text, work, wave);
+        await writeSlotCommit({ cwd: t.path, branch: br, before, stamp, plan,
+            allowed: () => ready() && !job.cancelled && !a.busy && !pauseRefusalFor(t.key, "коммит") && (!t.train || trainWaveOf(t.key) === wave) });
+    }
     const after = (await git(t.path, ["rev-parse", "HEAD"])).out;
     if (after === before)
         throw new Error("агент ответил, но коммита в ветке нет — смотрите его ответ в чате " + t.tag);
@@ -1113,6 +1130,7 @@ export async function orchAfterBoot({ readSession = readSessionTail, lastAnswer 
 export function inboxAfterTurn(a) {
     const key = a.key, ans = lastAnswerItem(a), text = ans ? ans.text : "", turn = ans ? ans.id : "";
     // В диагностическом ответе могут быть примеры команд. Не исполняем их и после перезапуска.
+    if (a.turnKind === "commit-plan") return;
     if (isOrch(key) && a.turnKind === "triz") {
         turnSeen(key);
         return;
@@ -2065,6 +2083,10 @@ export function failAdvice(j) {
 export const resultQ = new Map();
 
 export function queueResult(job) {
+    if (job.status === "ok" && PROJECT.stations.beforeBuild.includes(job.task) && job.auto) {
+        markReported([job.id], "автопоезд");
+        return;
+    }
     if (!["ok", "fail", "skipped"].includes(job.status) || job.task === "slot-up" || job.task === "commit" || job.task === "accept-ask")
         return;
     const t = treeByKey(job.tree);

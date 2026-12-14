@@ -242,8 +242,42 @@ export function adoptJournalLive(found) {
 
 const orchFirst = (x, y) => (isOrch(y) ? 1 : 0) - (isOrch(x) ? 1 : 0)
 /** Прерванные перезапуском агенты эпика: оркестратор первым, потом слоты. keys — ключи деревьев, которые можно будить. */
+// Пауза останавливает процесс и снимает mid. Храним только факт незавершённого хода, без текста и разрешений.
+export function rememberPausedTurn(a, epic) {
+  const s = sessions()[a.key]
+  if (!s || DRY || !a.busy || a.pinging || a.stopping || a.commitUntil || a.turnKind === "triz" || a.turnKind === "commit-plan") return
+  s.pausedTurn = { epic, at: Date.now(), id: s.id, wave: a.turnWave || "" }
+  saveSessions()
+}
+let restoring = false
+export async function restorePausedTurns() {
+  if (DRY || restoring || settings.autoResume === false) return
+  restoring = true
+  try {
+    for (const [k, s] of Object.entries(sessions())) {
+      const p = s.pausedTurn
+      if (!p || pauseRefusalFor(k, "возобновление агента")) continue
+      const t = treeByKey(k), a = agents.get(k)
+      if (a && !a.dead && a.stopping) continue
+      if (!t || t.archived || t.epic !== p.epic || s.id !== p.id || (p.wave && p.wave !== waveOfAgent(k)) || (a && !a.dead && a.busy)) {
+        delete s.pausedTurn
+        saveSessions()
+        logEvent("agent.resume.skip", { key: k, why: "состояние слота изменилось" })
+        continue
+      }
+      try {
+        const ag = await ensureAgent(k)
+        if (ag.busy || pauseRefusalFor(k, "возобновление агента")) continue
+        deliver(ag, "Эпик продолжен после паузы. Сверь git status и продолжай незавершённую задачу. Не повторяй команды коммита, вливания и выката.", "resume")
+        delete s.pausedTurn
+        saveSessions()
+        logEvent("agent.resume", { key: k, why: "пауза снята" })
+      } catch (e) { console.error("возобновление после паузы:", k, e.message) }
+    }
+  } finally { restoring = false }
+}
 export function interruptedKeys(keys, list = sessions()) {
-  return keys.filter((k) => list[k] && list[k].mid).sort(orchFirst)
+  return keys.filter((k) => list[k] && !list[k].pausedTurn && list[k].mid).sort(orchFirst)
 }
 /** Агенты, чей процесс жил до перезапуска между ходами (без отметки mid): их сессии поднимаются снова, оркестратор первым. */
 export function liveIdleKeys(keys, list = sessions()) {
@@ -329,6 +363,13 @@ export const HELD_CHARS = 300;
  * «решения не требовали», и самые новые всегда важнее старых. Чистая функция — отдельно, чтобы было чем проверить.
  */
 export function heldDigest(items = [], hhmm = (at) => new Date(at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })) {
+  const unique = new Map()
+  for (const x of items) {
+    const key = JSON.stringify([x.tree, x.key, x.text])
+    unique.delete(key)
+    unique.set(key, x)
+  }
+  items = [...unique.values()]
   const keep = items.slice(-HELD_KEEP), cut = items.length - keep.length;
   const line = (x) => {
     const text = String(x.text || "").replace(/\n+/g, " ").trim();
@@ -342,7 +383,11 @@ export function loadSessions() { S.agentSessions = readJson(AGENTS_FILE, {}) || 
 export const agents = new Map() // ключ → агент
 
 /** Последняя сессия рантайма для папки (продолжение, когда своей записи в agents.json нет). */
-export const latestSession = (cwd) => cwd ? runtime().latestSession(cwd) : null
+function slotHistory(session) {
+  if (session && jobList().some(j => j.reviewSessions && Object.values(j.reviewSessions).some(s => s.id === session.id))) return null
+  return session
+}
+export const latestSession = (cwd) => cwd ? slotHistory(runtime().latestSession(cwd)) : null
 /** Рабочая папка агента: у агента бэклога — своё дерево кода, у остальных — папка дерева, если она уже есть на диске. */
 export const agentCwd = (key) => { if (isDesk(key)) return ROOT; if (isBacklogKey(key)) return BACKLOG_WT; const t = treeByKey(key); return t && exists(t.path) ? t.path : null }
 
@@ -461,7 +506,9 @@ export function onAgentMsg(a, ev) {
       // Ответ — в ту сессию, что спросила: prev — прежние id той же беседы, если процесс её продолжил под новым id.
       const o = sessions()[a.key], prev = o && o.id !== ev.id && a.sessionId === o.id ? [o.id, ...(o.prev || [])].slice(0, 6) : o && o.id === ev.id ? o.prev || [] : []
       a.sessionId = ev.id; if (ev.model) a.model = ev.model
-      sessions()[a.key] = { id: ev.id, at: Date.now(), ...(prev.length ? { prev } : {}), ...(a.busy && a.turnAt ? { mid: a.turnAt } : {}), ...(DRY ? {} : { live: Date.now() }) }
+      sessions()[a.key] = { id: ev.id, at: Date.now(),
+        ...(o?.pausedTurn && o.id === ev.id ? { pausedTurn: o.pausedTurn } : {}), ...(prev.length ? { prev } : {}),
+        ...(a.busy && a.turnAt ? { mid: a.turnAt } : {}), ...(DRY ? {} : { live: Date.now() }) }
       saveSessions()
       push(a, { id: "init-" + a.rev, t: "status", text: `Сессия ${String(ev.id).slice(0, 8)}${a.model ? " · модель " + a.model : ""}` })
       return
@@ -822,7 +869,7 @@ export async function startAgent(key, { resume = false, model = "" } = {}) {
   if (slotAgentKey(key)) makeRoom(key)
   const prevS = sessions()[key]
   // Пульт не подхватывает чужую сессию из папки репозитория: только свою запись в agents.json.
-  const latest = isDesk(key) ? null : rt.latestSession(cwd)
+  const latest = isDesk(key) ? null : slotHistory(rt.latestSession(cwd))
   const sid = resume && !process.env.DASH_TEST_NO_RESUME ? (prevS && prevS.id) || (latest || {}).id || null : null // DASH_TEST_NO_RESUME — пробы не трогают настоящие сессии
   model = modelFor(key, model)
   // Бесплатная модель и лимит уже ловили в этом процессе — не тратим ход на заведомый отказ, стартуем на резерве.
@@ -939,7 +986,7 @@ export function agentSend(a, text) {
   a.sendQ = (a.sendQ || Promise.resolve()).then(() => {
     if (a.dead || !a.rt) return
     if (slotAgentKey(a.key)) syncSlotWave(a)
-    a.rt.send(t)
+    a.rt.send(t, { plan: a.turnKind === "commit-plan" })
   }).catch((e) => { push(a, { id: "snd-" + a.rev, t: "status", text: "Сообщение агенту не ушло: " + e.message, bad: true }) })
 }
 

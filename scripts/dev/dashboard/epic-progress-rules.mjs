@@ -1,3 +1,4 @@
+import { tokenParts } from "./token-stats.mjs";
 // epic-progress-rules.mjs — панель «Ход эпика»: чистые функции над журналом событий, прогонами и реестром эпика —
 // сколько волн готово и не влито и сколько ждут, простои без работы, ходы агентов без действия, причины задержек.
 import { PROJECT } from "../slots.mjs";
@@ -509,7 +510,12 @@ export function epicProgress({ epic, events, runs, now = Date.now(), windowMs = 
         }));
     const restarts = { starts, interrupted: myRuns.filter((r) => r.bootInterrupted && inWin(r.endedAt || r.queuedAt || 0)).length,
         cutCommands: cmds.filter((c) => /прервано перезапуском/i.test(c.detail || "")).length };
-    const turns = evs.filter((e) => e.type === "agent.turn" && inWin(e.at) && keys.has(e.key));
+    const turns = [], runtimes = new Map();
+    for (const e of evs) {
+        if (e.type === "agent.start") runtimes.set(e.key, e.runtime);
+        if (e.type === "agent.turn" && inWin(e.at) && keys.has(e.key))
+            turns.push(e.runtime ? e : { ...e, runtime: runtimes.get(e.key) });
+    }
     const orchTurns = turns.filter((t) => t.key === orch), empty = orchTurns.filter((t) => t.act === false);
     const owner = {
         messages: evs.filter((e) => e.type === "owner.message" && inWin(e.at) && keys.has(e.key)).length,
@@ -517,16 +523,22 @@ export function epicProgress({ epic, events, runs, now = Date.now(), windowMs = 
         questions: live.questions != null ? live.questions : null,
         nudges: evs.filter((e) => e.type === "idle.nudge" && inWin(e.at) && e.key === orch).length,
         orchTurns: orchTurns.length, emptyTurns: empty.length,
-        emptyTok: empty.reduce((s, t) => s + (t.in || 0) + (t.cr || 0) + (t.cw || 0) + (t.out || 0), 0),
+        emptyTok: empty.reduce((s, t) => s + tokenParts(t).tokens, 0),
     };
     const tok = new Map();
-    for (const t of turns) {
+    const services = evs.filter(e => e.type === "agent.service" && inWin(e.at) && keys.has(e.key));
+    for (const t of [...turns, ...services]) {
         const r = tok.get(t.key) || { key: t.key, tag: t.key === orch ? "ОРК" : ((epic.slots || []).find((x) => x.slot === t.key) || {}).tag || t.key, turns: 0, in: 0, out: 0, cr: 0, cw: 0, cost: 0 };
-        r.turns++;
-        r.in += t.in || 0;
-        r.out += t.out || 0;
-        r.cr += t.cr || 0;
-        r.cw += t.cw || 0;
+        if (t.type === "agent.turn") r.turns++;
+        else {
+            r.serviceCalls = (r.serviceCalls || 0) + 1;
+            if (!t.measured) r.unmeasured = (r.unmeasured || 0) + 1;
+        }
+        const parts = tokenParts(t);
+        r.in += parts.in;
+        r.out += parts.out;
+        r.cr += parts.cr;
+        r.cw += parts.cw;
         r.cost += t.cost || 0;
         tok.set(t.key, r);
     }

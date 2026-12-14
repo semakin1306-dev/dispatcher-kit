@@ -1,3 +1,6 @@
+import { fragments, followup, reviewRound, sessionKey } from "./review-session.mjs";
+import { earlyState } from "./early-checks.mjs";
+import { meter } from "./service-usage.mjs";
 // review.mjs — независимое ревью правки слота перед вливом: разовый агент-ревьюер читает план и дифф и выносит вердикт
 // ЗА, ВОПРОСЫ или ПРОТИВ. Число кругов с вопросами ограничено; вердикт уходит агенту слота, упор в потолок — человеку.
 // Модуль можно выключить в конфиге проекта — тогда станция ревью не требуется.
@@ -15,7 +18,7 @@ import { enabled } from "./modules.mjs";
 import { ANSI, DATA, FINAL, logEvent, readLog, settings, short } from "./config.mjs";
 import { reviewRouteError } from "./loops.mjs";
 import { reportBlockOf } from "./protocol.mjs";
-import { isOrch, treeByKey } from "./trees.mjs";
+import { isOrch, treeByKey, trainWaveOf } from "./trees.mjs";
 import { codeFp } from "./fingerprint.mjs";
 import { exists, git, waveOf } from "./git.mjs";
 import { addCard, ibId, inboxCards, saveInbox } from "./inbox.mjs";
@@ -82,7 +85,7 @@ export async function probeReviewer({ model, rt, cwd, run = runOnce, now = Date.
     const c = probeCache.get(model);
     if (c && now - c.at < ttlMs)
         return c;
-    const opts = { prompt: "Ответь ровно одним словом: OK", cwd, model, rt, readOnly: true, allowBash: [], maxTurns: 1, timeoutMs: 20e3 };
+    const opts = { onUsage: meter("service:probe", "probe"), prompt: "Ответь ровно одним словом: OK", cwd, model, rt, readOnly: true, allowBash: [], maxTurns: 1, timeoutMs: 20e3 };
     const r = await run(opts).catch((e) => ({ ok: false, text: "", err: e.message }));
     const why = probeOk(r) ? "" : short(String((r && (r.err || r.text)) || "нет ответа"), 140);
     const res = { ok: probeOk(r), model, why, at: now };
@@ -142,13 +145,29 @@ export async function reviewDiff(cwd, { max = REVIEW_DIFF_MAX, wave = "" } = {})
             what = "вагона " + wave + " (от его первого коммита до головы ветки)";
         }
     }
-    const stat = String((await git(cwd, ["diff", "--stat", range])).out || "").trim();
-    const un = String((await git(cwd, ["diff", "--stat", "HEAD"])).out || "").trim();
-    let patch = String((await git(cwd, ["diff", "-U2", range])).out || "");
-    if (!patch.trim() && un)
-        patch = String((await git(cwd, ["diff", "-U2", "HEAD"])).out || "");
+    // Один итоговый дифф включает и коммиты, и более свежие рабочие правки того же файла.
+    const base = range === "staging...HEAD" ? (await git(cwd, ["merge-base", "staging", "HEAD"])).out : range.split("..")[0];
+    if (!base) return null;
+    const [stats, patchResult, untracked] = await Promise.all([
+        git(cwd, ["diff", "--stat", base]),
+        git(cwd, ["diff", "-U2", base], 20000, true),
+        git(cwd, ["ls-files", "--others", "--exclude-standard"]),
+    ]);
+    if (!patchResult.ok || !stats.ok || !untracked.ok) return null;
+    const loose = untracked.out ? "Новые файлы, проверь точечно по месту\n" + untracked.out : "";
+    const patch = patchResult.out, parts = fragments(patch);
     const truncated = patch.length > max;
-    return { what, stat: [stat, un ? "незакоммиченное:\n" + un : ""].filter(Boolean).join("\n"), patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
+    return { what, parts, loose, stat: [stats.out, loose].filter(Boolean).join("\n"),
+        patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
+}
+
+function blocking(review) {
+    return (review?.findings || []).filter(f => f.id && f.severity === "blocking" && f.status === "open");
+}
+
+export function unchecked(ids, votes) {
+    return (ids || []).filter(id => !votes.every(v => v.verdict === "ЗА" &&
+        v.text.split("\n").some(s => s.trim().startsWith("ПРОВЕРЕНО " + id + " ") && s.trim().length > id.length + 15)));
 }
 
 export function reviewContext(t, branch = t.branch || t.plannedBranch) {
@@ -168,10 +187,14 @@ export function reviewContext(t, branch = t.branch || t.plannedBranch) {
                 j.task === "review" &&
                 j.review &&
                 j.review.verdict &&
-                j.review.verdict !== "ЗА" &&
+
                 (!t.train || ((j.wagons || {}).waves || []).includes(t.wagon)),
         );
-    if (last) {
+    const findings = blocking(last?.review);
+    if (findings.length) {
+        prev = "Проверь каждое замечание по текущему коду. Для устранённых после вердикта напиши отдельную строку ПРОВЕРЕНО <id> <доказательство по коду>. Иначе не голосуй ЗА.\n" +
+            findings.map(f => [f.id, f.file, f.line, short(f.body, 450)].join(" ")).join("\n");
+    } else if (last && last.review.verdict !== "ЗА") {
         const { said, reply } = authorReply(t);
         prev =
             "— Вердикт " +
@@ -181,12 +204,12 @@ export function reviewContext(t, branch = t.branch || t.plannedBranch) {
             "):\n" +
             short(last.review.text || "", 3000) +
             (reply
-                ? "\n— Ответ автора (его доклад):\n" + short(reply, 3000)
+                ? "\n— Ответ автора (его доклад):\n" + short(reply, 1200)
                 : said.length
                   ? "\n— Ответ автора без блока доклада — его ход сюда не передаётся, суди по коду."
                   : "\n— Ответа автора дашборд не видит (агент перезапускался) — суди по коду.");
     }
-    return { plan, prev };
+    return { plan, prev, ids: findings.map(f => f.id) };
 }
 
 export const reviewInflight = new Map();
@@ -216,7 +239,8 @@ export function reviewDelay(jobs, route, now = Date.now()) {
 }
 
 export async function startReviewNow(key, force) {
-    const t = treeByKey(key);
+    const slotTree = treeByKey(key);
+    const t = slotTree?.train ? { ...slotTree, wagon: trainWaveOf(key) } : slotTree;
     if (!reviewEnabled())
         throw new Error("модуль ревью выключен в конфиге проекта (modules.review)");
     if (!t || t.kind !== "slot" || !exists(t.path))
@@ -224,6 +248,11 @@ export async function startReviewNow(key, force) {
     const dup = jobList().find((j) => j.tree === key && j.task === "review" && ["queued", "waiting", "running"].includes(j.status));
     if (dup)
         return dup;
+    const reviewedFp = await codeFp(t.path, true);
+    for (const task of PROJECT.stations.beforeBuild) {
+        const state = earlyState(jobList(), key, task, reviewedFp);
+        if (!state.done) throw new Error("Сначала " + task + " — " + state.hint);
+    }
     // Предпроверка без запуска модели: если ревью только что умерло из-за маршрута (нет ключа/профиля), новое
     // повторит ту же ошибку. Ждём починки маршрута, а не плодим провалы каждые полчаса.
     const reviewers = REVIEW_MODELS(key);
@@ -256,6 +285,9 @@ export async function startReviewNow(key, force) {
     const ctx = reviewContext(t, br);
     const diff = await reviewDiff(t.path, { wave: t.wagon || "" }).catch(() => null);
     const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
+    const parts = diff?.parts || [];
+    const report = short(authorReply(t).reply || "", 1200);
+    const prior = jobList().findLast(j => j.tree === key && j.task === "review" && j.review?.verdict && !j.cancelled);
     const who = "ревьюер" + (reviewers.length > 1 ? "ы (" + reviewers.map((r) => r.name + " " + r.model).join(", ") + ")" : reviewers[0] && reviewers[0].model ? " " + reviewers[0].model : "");
     logEvent("review.start", { tree: key, force: !!force });
     // Ревьюер — разовый запуск рантайма: дерево только на чтение, из оболочки — только просмотр истории git.
@@ -263,6 +295,9 @@ export async function startReviewNow(key, force) {
     // объясняет провал: у DSH там поток рассуждений, и в удачном прогоне он забивает лог (тысячи строк) и подсовывает
     // разбору собственные «ВЕРДИКТ:» из черновика — вердикт и замечания тогда берутся не из ответа.
     const step = { cwd: t.path, show: "разовый агент (" + who + ", только чтение)", js: async (write, job) => {
+            if (reviewedFp && (job.fpStart !== reviewedFp || (t.train && t.wagon !== trainWaveOf(key)))) throw new Error("Код изменился в очереди ревью, повторите проверки");
+            if ((await git(t.path, ["branch", "--show-current"])).out !== br) throw new Error("Сменилась ветка ревью");
+            job.recheckIds = ctx.ids;
             const list = reviewers.length ? reviewers : [{ name: "A", model: "", rt: runtimeFor("review") }];
             const answers = [], stderrNotes = [];
             const budget = reviewBudget(diff && diff.patch ? diff.patch.length : 0);
@@ -328,7 +363,13 @@ export async function startReviewNow(key, force) {
                 epic: epicAgent,
                 run: async (m) => {
                     const slot = rv.name === "A" ? job.id : job.id + ":" + rv.name;
-                    const once = () => runOnce({
+                    const identity = sessionKey(t, br, ctx.plan, rv, m);
+                    const candidate = prior?.reviewSessions?.[rv.name];
+                    const previous = candidate?.key === identity && br && br !== "HEAD" && diff && reviewedFp ? candidate : null;
+                    const next = previous && followup(previous, parts, report, ctx.prev, REVIEW_DIFF_MAX, diff.loose);
+                    const run = (prompt, resume) => runOnce({
+                        resume, captureSession: true,
+                        onUsage: meter(key, "review-" + rv.name, t.wagon || t.wave),
                         prompt,
                         cwd: t.path,
                         model: m,
@@ -339,6 +380,16 @@ export async function startReviewNow(key, force) {
                         timeoutMs: budget.timeoutMs,
                         onProc: (c) => procs.set(slot, c),
                     }).finally(() => procs.delete(slot));
+                    const once = async () => {
+                        const r = await reviewRound({ previous, full: prompt, next, run, cancelled: () => job.cancelled || job.status !== "running" });
+                        if (r.ok && r.sessionId && reviewVerdict(r.text) && !job.cancelled) {
+                            job.reviewSessions ??= {};
+                            job.reviewSessions[rv.name] = { key: identity, id: r.sessionId, files: parts.map(({ file, hash }) => ({ file, hash })) };
+                        }
+                        if (previous) logEvent("review.resume", { tree:key, id:job.id, reviewer:rv.name, continued:!!r.continued, reset:!!r.reset,
+                            fullChars:prompt.length, sentChars:r.continued ? next.length : prompt.length });
+                        return r;
+                    };
                     const r = await once();
                     // Оборванная связь — не замечание к коду: один повтор без правок, потом честное красное.
                     if (!r.ok && retryableSsh(r.code, r.err)) {
@@ -380,7 +431,7 @@ export async function startReviewNow(key, force) {
                 write("── ревьюер " + rv.name + (rv.model ? " · " + rv.model : "") + " ──\n" + String(r.text || "") + "\n");
                 if (rv.name === "A")
                     firstVerdict = reviewVerdict(r.text);
-                if (rv.name === "A" && !secondOpinion({ firstVerdict, risky })) {
+                if (rv.name === "A" && !ctx.ids.length && !secondOpinion({ firstVerdict, risky })) {
                     write("второй голос не нужен: A=ЗА, риск не найден, дифф " + (diff && diff.patch ? diff.patch.length : 0) + " знаков\n");
 
                     for (const other of list) if (other.name !== "A") stopReviewer(other.name);
@@ -407,7 +458,8 @@ export async function startReviewNow(key, force) {
                         role: "visual",
                         primary: vModel,
                         epic: epicAgent,
-                        run: (m) => runVisual({ runtimeName, model: m, cwd: t.path, prompt: vPrompt, shots }).catch((e) => ({ ok: false, text: "", err: e.message })),
+                        run: (m) => runVisual({ onUsage: meter(key, "visual", t.wagon || t.wave), runtimeName, model: m, cwd: t.path, prompt: vPrompt, shots })
+                        .catch((e) => ({ ok: false, text: "", err: e.message })),
                     });
                     vr = picked.result;
                     if (picked.usedFallback) write("резерв визуального приёмщика: " + picked.model + "\n");
@@ -435,11 +487,15 @@ export function reviewFastRetryDue(tree, now = Date.now()) {
     return true;
 }
 
-export function reviewCapped(key, jobs = jobList()) {
+export function reviewCapped(key, jobs = jobList(), t = {}) {
+    if (t.train) jobs = jobs.filter(j => j.wagons?.waves?.includes(t.wagon));
     const day = Date.now() - 24 * 3600e3, lastZa = Math.max(0, ...jobs.filter((j) => j.tree === key && j.task === "review" && j.status === "ok").map((j) => j.endedAt || 0));
     // Любой сбой без вердикта, даже долгий таймаут, не является замечанием к коду.
-    return jobs.filter(j => j.tree === key && j.task === "review" && j.status === "fail"
-        && ["ВОПРОСЫ", "ПРОТИВ"].includes(j.review?.verdict) && (j.endedAt || 0) > Math.max(day, lastZa)).length >= 2;
+    const reds = jobs.filter(j => j.tree === key && j.task === "review" && j.status === "fail"
+        && ["ВОПРОСЫ", "ПРОТИВ"].includes(j.review?.verdict) && (j.endedAt || 0) > Math.max(day, lastZa));
+    const last = reds.at(-1);
+    if (reds.length === 2 && t.fp && last.fpEnd && t.fp !== last.fpEnd && blocking(last.review).length) return false;
+    return reds.length >= 2;
 }
 
 export function reviewEscalate(t) {
@@ -563,9 +619,10 @@ export function parseReview(job) {
     // Ревьюер, который не дал вердикта (упал, упёрся в лимит), воздерживается: кворум работает по живым голосам,
     // а воздержание видно в голосах и в summary. Расхождение живых голосов по-прежнему уходит автору вопросами.
     const missing = q.filter((v) => !v.verdict && !v.skipped);
-    const verdict = uniq.length > 1 ? "ВОПРОСЫ" : uniq[0];
+    const pending = unchecked(job.recheckIds, q.filter(v => !v.skipped));
+    const verdict = pending.length || uniq.length > 1 ? "ВОПРОСЫ" : uniq[0];
     const probe = (job.probeNotes || []).length ? "Модели кворума заменены после пробы: " + (job.probeNotes || []).join("; ") + "." : "";
-    const text = [probe, q
+    const text = [pending.length ? "Не подтверждено устранение " + pending.join(", ") : "", probe, q
         .map((v) => (blocks.length
             ? "── ревьюер " + v.name + (v.model ? " · " + v.model : "") + " — " + (v.verdict ? "ВЕРДИКТ: " + v.verdict : v.skipped ? "не понадобился" : "ВЕРДИКТ: нет ответа") + " ──\n" + v.text
             : v.text))

@@ -21,7 +21,10 @@ after(async () => {
     resultQ.clear()
     manualChain.clear()
     await settled()
-    fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    // Windows держит папку, пока в ней сидит git или антивирус: уборка временной папки не должна красить тест.
+    try {
+        fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    } catch { /* временную папку уберёт система */ }
 })
 
 await import("./wiring.mjs")

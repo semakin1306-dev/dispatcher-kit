@@ -1,5 +1,5 @@
-// restart-dashboard.mjs — безопасный перезапуск сервера диспетчерской: подготовка к перезапуску (новые прогоны не
-// начинаются), ожидание тишины, остановка и запуск заново с проверкой готовности.
+// restart-dashboard.mjs — безопасный перезапуск сервера диспетчерской: ожидание свободного окна без остановки работы,
+// короткая блокировка новых ходов, остановка и запуск заново с проверкой готовности.
 //
 //   node tools/restart-dashboard.mjs                — дождаться тишины (до 90 мин) и перезапустить
 //   node tools/restart-dashboard.mjs --wait-min=30  — свой предел ожидания; не дождались — подготовка снимается, код 2
@@ -52,7 +52,7 @@ const drain = async (on) => {
     await fetch(B + "/api/drain", {
       method: "POST",
       headers: { "content-type": "application/json", "x-dash-token": await token() },
-      body: JSON.stringify({ on, by: "restart-dashboard" }),
+      body: JSON.stringify({ on, by: "restart-dashboard", ifIdle: true }),
       signal: AbortSignal.timeout(8000),
     })
   ).json()
@@ -81,7 +81,11 @@ async function serviceRestart() {
 const drainPause = Number(process.env.DASH_DRAIN_PAUSE_MS) || DRAIN_PAUSE_MS
 const drainOrQuit = async () => {
   const r = await drainRetry(() => drain(true), { pauseMs: drainPause })
-  if (r.ok) return r.st
+  if (r.ok) {
+    // Старый сервер не знает ifIdle. Не держим его в режиме подготовки между проверками.
+    if (!r.st.idle && r.st.drain?.by === "restart-dashboard") await drain(false)
+    return r.st
+  }
   try { await drain(false) } catch { /* сервер не отвечает */ }
   console.log(
     "Сервер не ответил на /api/drain " +
@@ -212,7 +216,7 @@ async function main() {
       if (!process.argv.includes("--no-wait-run")) await waitFullRun()
       let st = await drainOrQuit()
       if (!st.idle) {
-        console.log("Подготовка к перезапуску: новые прогоны и автоходы ждут, жду конца идущего (до " + waitMin + " мин).")
+        console.log("Жду свободного окна без остановки очередей и автоходов (до " + waitMin + " мин).")
         const until = Date.now() + waitMin * 60000
         let last = ""
         while (!st.idle) {

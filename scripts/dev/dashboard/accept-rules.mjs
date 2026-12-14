@@ -89,7 +89,7 @@ export function carryManualMarks(prev = [], next = []) {
     const by = new Map((prev || []).filter((x) => x && x.id).map((x) => [x.id, x]));
     return (next || []).map((x) => {
         const p = by.get(x.id);
-        if (!p || p.how !== "manual" || !["ok", "bad", "skip", "flaky"].includes(p.state))
+        if (!p || p.visualJob || p.how !== "manual" || !["ok", "bad", "skip", "flaky"].includes(p.state))
             return x;
         if (itemNorm(p.todo) !== itemNorm(x.todo) || itemNorm(p.expect) !== itemNorm(x.expect))
             return x;
@@ -202,6 +202,14 @@ const marked = (e) => (e.items || []).filter((x) => x.state && x.state !== "todo
 export function accApplyMerge(e, sha, files, now = Date.now()) {
     if (!files.length)
         return false;
+    const failed = rerunItemIds(e.items);
+    const auto = (e.items || []).filter(it => it.how === "auto");
+    const deps = auto.map(it => ({ id: it.id, paths: /\[файлы ([^\]]+)\]/.exec(it.todo)?.[1].split(",").map(f => f.trim()) || [] }));
+    const covered = deps.length && deps.every(d => d.paths.length) && files.every(f => deps.some(d => d.paths.includes(f)));
+    const affected = covered ? deps.filter(d => d.paths.some(f => files.includes(f))).map(d => d.id) : [];
+    if (affected.length && !e.fullPending) e.fixIds = [...new Set([...(e.fixIds || []), ...affected, ...failed])];
+    else { e.fullPending = true; delete e.fixIds; }
+
     e.prod = true;
     // Новый код продукта — новый счёт красных подряд и новый срок спеки приёмки.
     e.redStreak = 0;
@@ -380,6 +388,22 @@ export function parseAcceptOutput(text, waves = []) {
             cur.st = "flaky";
         else if (RANK[st] > RANK[cur.st])
             Object.assign(cur, { st, title });
+    }
+    // Подробности Playwright идут отдельным блоком. Храним только признак ошибки, без содержимого ответа.
+    let failed = null;
+    for (const raw of String(text || "").split(/\r?\n/)) {
+        const line = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trim();
+        if (/^\d+\) /.test(line)) {
+            const id = ITEM_TAG_RE.exec(line)?.[1]?.toLowerCase();
+            failed = byKey.get((normWave(line) || (norm.length === 1 ? norm[0] : "")) + "|" + id);
+        } else if (failed?.st === "bad" && /^Received:\s*(400|429|500|502|503|504)$/.test(line)) {
+            failed.err = line;
+            failed = null;
+        } else if (failed?.st === "bad" && /^(?:Error:|Test timeout|TimeoutError:)/.test(line)) {
+            const reason = /\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ERR_CONNECTION_RESET|Test timeout|strict mode violation|Cannot find module|locator|AssertionError)\b/i.exec(line)
+                || /\b(?:Internal Server Error|Bad Gateway|Service Unavailable|ECONNREFUSED|TypeError|ReferenceError|seed|persona|TableNotFoundException|toBe|toEqual)\b/i.exec(line);
+            if (reason) { failed.err = reason[0]; failed = null; }
+        }
     }
     return [...byKey.values()];
 }
@@ -835,6 +859,6 @@ export function acceptStreak({ consecutiveRed = 0, limit = 3, lastReason = "" } 
  * и выкат закончился уже после старта прогона. Такие результаты относятся к старому коду — их нельзя писать в пункты.
  */
 export function standChangedDuring(job = {}, dep = null) {
-    const a = String((job && job.standSha) || ""), b = String((dep && dep.sha) || "");
+    const a = String((job && job.standSha) || ""), b = String(dep?.treeSha || dep?.sha || "");
     return !!(a && b && a !== b && (Number(dep.endedAt) || 0) > (Number(job.startedAt) || 0));
 }

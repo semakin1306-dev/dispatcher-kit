@@ -18,6 +18,7 @@ import { agentState } from "./agent-state.mjs"
 import os from "node:os"
 import path from "node:path"
 import { ownerSaid } from "./orchlog.mjs"
+import { scenarioSource } from "./accept-scenario.mjs"
 import { EPIC_CLI, EPIC_FILE, HOME, MAIN, PERSONA_PATH, PROJECT, REMOTE, WT, fwd, loadEpics } from "../slots.mjs"
 import { ORCH_ROTATE_TOKENS, heldLive, heldPut, orchWake, rotateDue } from "./loops.mjs"
 import { execFile, killTree, spawn } from "./spawner.mjs"
@@ -146,8 +147,15 @@ export function genSlotPrompt(key) {
   const plan = num && fs.existsSync(waves) ? fs.readdirSync(waves).find((f) => f.startsWith("WV-" + num) && f.endsWith(".md")) : null
   const persona = readPersona().split(/\r?\n---\r?\n/).slice(1).join("\n---\n").trim()
   const planPath = plan ? fwd(path.join(waves, plan)) : null
+  let scenario = ""
+  if (planPath && PROJECT.accept?.specGlob) {
+    try {
+      const code = scenarioSource(fs.readFileSync(planPath, "utf8"))
+      if (code) scenario = "Сверь с кодом и включи сценарии в спеку волны " + PROJECT.accept.specGlob + " до ревью.\n" + code
+    } catch { scenario = "Проверь блок accept-playwright в плане и подготовь исполняемые тесты до ревью." }
+  }
   const task = [
-    prompt("slot-task"),
+    prompt("slot-task"), scenario,
     selfCommitRule(selfCommitMode(settings)),
     "Общие правила сессий: `" + fwd(path.join(waves, "agent-briefs", "SESSIONS-common-rules.md")) + "` — прочитай.",
     "Ты — исполнитель слота `" +
@@ -1273,6 +1281,11 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
   if (kind !== "triz") msg = withPrimer(a, msg)
   a.turnWave = slotAgentKey(a.key) ? waveOfAgent(a.key) : ""
+  // В уже открытой сессии старый системный текст. Передаём правило при ближайшем рабочем ходе без отдельного вызова.
+  if (!opt.relay && a.turnWave && a.autonomyWave !== a.turnWave && !opt.owner && kind !== "commit-plan" && kind !== "triz") {
+    a.autonomyWave = a.turnWave
+    msg += "\n\n" + prompt("slot-autonomy")
+  }
   const by = opt.by !== undefined ? opt.by : opt.owner ? "auto-owner" : ""
   logEvent("agent.message", { key: a.key, kind, chars: msg.length, brief: brief(msg), ...(by ? { by } : {}) })
   push(a, { id: "u-" + a.rev, t: "user", text: msg, ...(opt.owner ? { owner: true } : {}), ...(by ? { by } : {}) })

@@ -455,3 +455,15 @@ test("приёмка и перевыкат: старый sha стенда отб
     assert.equal(R.standChangedDuring(job, { sha: "bbb", endedAt: 500 }), false, "выкат был до старта — не считается");
     assert.equal(R.standChangedDuring({}, { sha: "bbb", endedAt: 2000 }), false, "sha не записан — не блокируем");
 });
+
+test("подробности Playwright привязаны к своему пункту, содержимое ответа не сохраняется", () => {
+    const text = ["✘ 1 [i1] форма", "✘ 2 [i2] список", "1) [desktop] › [i1] форма", "Error: Test timeout of 60000ms exceeded.",
+        "2) [desktop] › [i2] список","Error: ECONNRESET персональные данные"].join("\n");
+    const rows = R.parseAcceptOutput(text,["WV-0001"]);
+    assert.deepEqual(rows.map(x=>x.err),["Test timeout","ECONNRESET"]);
+});
+
+test("из ответа сохраняется только HTTP-статус, посторонние числа отбрасываются", () => {
+    const text = ["✘ 1 [i1] запись", "✘ 2 [i2] ответ", "1) [i1] запись", "Received: 1234567", "2) [i2] ответ", "Expected: 200", "Received: 400"];
+    assert.deepEqual(R.parseAcceptOutput(text.join("\n"), ["WV-0001"]).map(r => r.err), [undefined, "Received: 400"]);
+});

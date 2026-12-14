@@ -380,9 +380,9 @@ function inboxCards(part = "all") {
         }
         if (ib.kind === "slotstart") {
             const busy = PENDING.has("ib|" + ib.id), waiting = !!ib.waitingStart;
-            const chip = waiting ? `<span class="chip queued" title="${esc(ib.waitWhy || "")}">⏳ ждёт места</span>` : '<span class="chip ok">слот готов</span>';
+            const chip = waiting ? `<span class="chip queued" title="${esc(ib.waitWhy || "")}">⏳ ждёт запуска</span>` : '<span class="chip ok">слот готов</span>';
             const text = waiting
-                ? "Слот ждёт места агента: поднимется сам, когда кто-то из них закончит ход"
+                ? esc(ib.waitWhy || "Ждёт места агента") + ". Слот запустится автоматически."
                 : "Папка поднята, план волны есть, агент ещё не запускался";
             return `<div class="tk ${waiting ? "wait" : "go"}"><div class="tkh">${cr}<b>${who}</b>${chip}<span class="sp"></span>${x}</div><div class="tkt">${text} <span class="mute">· ${when(ib.at)}</span></div><div class="chips"><button class="sm primary ${busy ? "busy" : ""}" data-act="inbox-send" data-id="${ib.id}">${busy ? SPIN : "▶"} ${waiting ? "Попробовать сейчас" : "Запустить слот"}</button><button class="sm" data-act="chat" data-tree="${esc(ib.tree)}" data-open="1">чат</button></div></div>`;
         }
@@ -477,7 +477,7 @@ export function renderTasks() {
     // Одна кнопка вместо N нажатий: запускает по очереди все карточки «слот готов» (main.js, start-all-slots).
     const readySlots = readySlotCards(S.inbox || [], PENDING), slotsBusy = PENDING.has("slots|all");
     const startAll = readySlots.length
-        ? `<div class="chips" style="margin-bottom:2px"><button class="sm primary ${slotsBusy ? "busy" : ""}" data-act="start-all-slots" title="Запустить агентов во всех слотах, где папка и план готовы, а агент ещё не запускался">${slotsBusy ? SPIN : "▶"} ${esc(startAllText(readySlots.length))}</button></div>`
+        ? `<div class="chips" style="margin-bottom:2px"><button class="sm primary ${slotsBusy ? "busy" : ""}" data-act="start-all-slots" title="Запустить готовые слоты. Зависимые дождутся влива предыдущих волн автоматически">${slotsBusy ? SPIN : "▶"} ${esc(startAllText(readySlots.length))}</button></div>`
         : "";
     el.innerHTML = `
     <div class="mc"><h3 style="flex-wrap:wrap;gap:6px"><span style="white-space:nowrap">Задачи</span><span class="chips"><span class="chip ${run.length + pendN ? "running" : ""}">идёт ${run.length + pendN}</span><span class="chip ${agentCards().some((x) => x.k === "run" || x.k === "wait") ? "running" : ""}">агенты ${agentCards().filter((x) => x.k === "run" || x.k === "wait").length}</span><span class="chip ${wait.length ? "queued" : ""}">ждёт ${wait.length}</span><span class="chip ${bad.length ? "fail" : "ok"}">упало ${bad.length}</span><span class="chip ${(S.inbox || []).length + ownerReqs().length ? "queued" : ""}">ждут вас ${(S.inbox || []).length + ownerReqs().length}</span></span></h3>

@@ -8,6 +8,7 @@
 
 | Рецепт | Ключи и функции |
 |---|---|
+| [Приёмка волны](acceptance.md) | `accept.run`, `accept.specGlob`, `accept.autoRun`, `accept.autoRecord`, `accept.prices` |
 | [Свой разбор вывода тестов](parse-output.md) | `tasks.*.parser`, `parseOutput` |
 | [Подготовка слота и сборка ветки](slot-prepare.md) | `slotPrepare`, `areas.*.build`, задача `build`, `slotPrepare()`, `buildSteps()` |
 | [Службы для тестов: БД, Redis](test-services.md) | `machines.*.services` |

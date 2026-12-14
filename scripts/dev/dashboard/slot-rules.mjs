@@ -150,3 +150,13 @@ export function startHeldByStub({ kind = "slot", live = false, session = false, 
 export function rerunByChain({ autoTrain = false, off = false, todo = 0 } = {}) {
     return !!autoTrain && !off && todo > 0;
 }
+
+/** Зависимости первой волны проверяются так же, как при последующей выдаче вагона. */
+export function firstSlotWait(t) {
+    if (!t?.train) return "";
+    const head = t.wagons?.find(w => w.wave === t.head);
+    if (!head) return "Жду актуальную очередь поезда";
+    if (head.waitFor?.length) return "Жду в staging " + head.waitFor.join(", ");
+    if (head.state === "wait" || t.current !== head.wave) return "Жду готовность " + head.wave;
+    return "";
+}

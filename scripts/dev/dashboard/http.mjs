@@ -1682,7 +1682,7 @@ document.addEventListener("click", async (e) => {
         return send(res, r.code, r.body);
     }
     if (url.pathname === "/api/accept") {
-        const r = await acceptOp(b);
+        const r = await acceptOp(b, String(req.headers["x-dash-epic"] || ""));
         return send(res, r.code, r.body);
     }
     if (url.pathname === "/api/stand-checklist") {
@@ -1705,6 +1705,24 @@ document.addEventListener("click", async (e) => {
     // Подготовка к перезапуску (restart-dashboard.mjs): новые прогоны и передачи не начинаются, ответ — занят ли сервер.
     // Агент, который больше 5 минут ждёт разрешения, перезапуск не держит: человек может не ответить вовсе.
     if (url.pathname === "/api/drain") {
+        const busyJobs = jobList().filter((j) => ["running", "waiting"].includes(j.status)).map((j) => ({ id: j.id, task: j.task, tree: j.tree, status: j.status }));
+        const permStuck = (a) => a.pending.size > 0 && Date.now() - (a.permAt || 0) > 5 * 60e3;
+        const busyAgents = [...agents.values()].filter((a) => !a.dead && (a.busy || a.pending.size) && !permStuck(a)).map((a) => ({ key: a.key, pending: a.pending.size }));
+        const fr = (() => {
+            try {
+                const p = shardApi().pub(), r = p && (p.run || p);
+                return r && ["prep", "running"].includes(r.status) ? { id: r.id || "", status: r.status } : null;
+            }
+            catch {
+                return null;
+            }
+        })();
+        if (fr)
+            busyJobs.push({ id: "полный прогон " + fr.id, task: "shard", tree: "staging", status: fr.status });
+        const idle = !busyJobs.length && !busyAgents.length;
+        // Проверка и захват окна — в одном обороте цикла, без паузы работающего эпика.
+        if (b.on && b.ifIdle && !idle)
+            return send(res, 200, { drain: drainState(), idle, busyJobs, busyAgents, queued: jobList().filter(j => j.status === "queued").length });
         const was = !!drainState();
         if (b.on) {
             if (!drainState()) {
@@ -1721,20 +1739,6 @@ document.addEventListener("click", async (e) => {
         }
         if (was !== !!drainState())
             logEvent("drain", { on: !!b.on, by: String(b.by || "restart").slice(0, 60) });
-        const busyJobs = jobList().filter((j) => ["running", "waiting"].includes(j.status)).map((j) => ({ id: j.id, task: j.task, tree: j.tree, status: j.status }));
-        const permStuck = (a) => a.pending.size > 0 && Date.now() - (a.permAt || 0) > 5 * 60e3;
-        const busyAgents = [...agents.values()].filter((a) => !a.dead && (a.busy || a.pending.size) && !permStuck(a)).map((a) => ({ key: a.key, pending: a.pending.size }));
-        const fr = (() => {
-            try {
-                const p = shardApi().pub(), r = p && (p.run || p);
-                return r && ["prep", "running"].includes(r.status) ? { id: r.id || "", status: r.status } : null;
-            }
-            catch {
-                return null;
-            }
-        })();
-        if (fr)
-            busyJobs.push({ id: "полный прогон " + fr.id, task: "shard", tree: "staging", status: fr.status });
         return send(res, 200, { drain: drainState(), idle: !busyJobs.length && !busyAgents.length, busyJobs, busyAgents, queued: jobList().filter((j) => j.status === "queued").length });
     }
     // Безопасный перезапуск с кнопки: tools/restart-dashboard.mjs отдельным процессом — дождаться конца полного прогона,

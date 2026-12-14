@@ -216,6 +216,9 @@ test("эскалация SIGTERM → SIGKILL и остановка агента 
         assert.equal(r.code, 0, "ожидался выход 0, stderr: " + r.err)
         assert.ok(r.ready && r.ready.pid > 0)
         try {
+            // Выход родителя и удаление дочернего PID ядром наблюдаются в разном порядке под нагрузкой.
+            const deadline = Date.now() + 1000
+            while (alive(r.ready.pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20))
             assert.equal(alive(r.ready.pid), false, "упрямый агент должен быть снят SIGKILL")
         }
         finally {

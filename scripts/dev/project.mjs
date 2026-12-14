@@ -634,6 +634,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     } : null,
     accept: {
       run: (raw.accept && raw.accept.run) || "", specGlob: (raw.accept && raw.accept.specGlob) || "", standUrl: (raw.accept && raw.accept.standUrl) || "",
+      prices: raw.accept?.prices || {},
       autoRun: !!(raw.accept && raw.accept.autoRun), autoRecord: !!(raw.accept && raw.accept.autoRecord),
       ready: (() => { const r = (raw.accept && raw.accept.ready) || {}; return { url: r.url || "", cmd: r.cmd || "", tries: r.tries ?? 10, pauseSec: r.pauseSec ?? 15 } })(),
       retry: (() => { const r = (raw.accept && raw.accept.retry) || {}; return { re: r.re || "\\b429\\b|RATE_LIMIT|Too Many Requests", pauseSec: r.pauseSec ?? 60, tries: r.tries ?? 2 } })(),

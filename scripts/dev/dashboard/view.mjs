@@ -87,7 +87,7 @@ export function readyStg(t, st) {
 /** Подсказка при «кода нет»: не всегда «агент пишет» — вагон мог быть не выдан, агент остановлен, ход оборваться. */
 export function noCodeText(t, ag) {
     if (t && t.train && !t.hasCode) {
-        const w = (t.wagonsView || []).find((x) => x.wave === t.wagon);
+        const w = (t.wagonsView || []).find((x) => x.wave === t.wagon) || t.wagons?.find(x => x.wave === t.wagon);
         if (w && w.state === "wait" && (w.waitFor || []).length)
             return "Вагон " + t.wagon + " ещё не выдан: ждёт " + w.waitFor.join(", ") + " в staging";
         if (!t.issued)

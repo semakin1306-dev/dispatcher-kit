@@ -66,7 +66,7 @@ export function blockTargetTag(lang, trees) {
 
 export const reconStop = (body) => (/^[\s>#*_-]*(?:\*\*)?Разведка(?:\*\*)?\s*(?::|[—–-])\s*\**\s*(СТОП|ВОПРОС)(?![А-ЯЁа-яё])/im.exec(String(body || "")) || [])[1] || "";
 
-export function relayDecision({ body, prev, cur, sync = false }) {
+export function relayDecision({ body, prev, cur, sync = false, auto = false, retry = false }) {
     const st = slotStatus(body);
     if (st === "СТОП" || st === "ВОПРОС")
         return { relay: true, why: "статус " + st };
@@ -83,6 +83,10 @@ export function relayDecision({ body, prev, cur, sync = false }) {
         return { relay: false, why: "ход по «Подтянуть staging»: влив staging в ветку диспетчерская видит сама и перегоняет проверки" };
     if (st === "ЖДУ")
         return { relay: false, why: "«ЖДУ» без просьб к оркестратору" };
+    // Явное обращение, решение владельца или блокировка важнее экономии хода.
+    const local = st === "ГОТОВО" || (st === "ЧАСТИЧНО" && retry);
+    if (auto && local && !/\?|ДАЛЬШЕ\s*:\s*(?:ОРКЕСТРАТОРУ|ЖДУ)|нуж(?:но|ен|на) (?:ответ|решение|согласование)|блокер/i.test(body))
+        return { relay: false, hold: true, why: st + " без вопросов, проверки ведёт автопоезд" };
     if (st === "ГОТОВО" || st === "ЧАСТИЧНО")
         return changed ? { relay: true, why: "код изменился с прошлой передачи" } : { relay: false, why: "«" + st + "» без просьб, а код тот же, что при прошлой передаче" };
     return { relay: true, why: "статус доклада не распознан" };
@@ -194,7 +198,7 @@ export function factsDelta({ prev, cur }) {
     };
 }
 
-export const ORCH_GATHER_MS = Number(process.env.DASH_ORCH_GATHER_SEC || 0) * 1000;
+export const ORCH_GATHER_MS = Number(process.env.DASH_ORCH_GATHER_SEC || 15) * 1000;
 export const ORCH_ROTATE_TOKENS = Number(process.env.DASH_ORCH_ROTATE_K || 300) * 1000;
 
 export function rotateDue(ctxTokens) {

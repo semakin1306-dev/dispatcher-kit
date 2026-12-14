@@ -34,7 +34,7 @@ import { shardApi } from "./shard.mjs";
 import { localServices, usesServices } from "./services.mjs";
 import { inboxCards } from "./inbox.mjs";
 import { addJob, jobList, keepLastJobs, nextSeq } from "./jobs.mjs";
-import { acceptAsk, acceptAutoRun, remCheck, remJobDone } from "./accept.mjs";
+import { afterAcceptance, acceptAsk, acceptAutoRun, remCheck, remJobDone } from "./accept.mjs";
 import { agents, push, recordRelay, slotOf } from "./agents.mjs";
 import { kickStalled, autoChain, autoTrain, autoTrainActive, manualChain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
@@ -273,7 +273,13 @@ export function spawnStep(job, step, write) {
 // ───────────────────────────── прогресс ─────────────────────────────
 // Этапы подготовки слота (slot-up), шаги «[i/N]» служебных скриптов, сьюты задач с именами спек.
 
-export const SLOT_STAGES = [["worktree", "Папка и ветка"], ["prepare", "Подготовка"], ["дерево", "Проверка чистоты"]];
+import { slotProgress, slotLine, finishSlot } from "./slot-progress.mjs";
+function preparation(job) {
+    const rec = slotOf(job.tree) || {};
+    return slotProgress(PROJECT.slotPrepare, {
+        build: PROJECT.areas[rec.area]?.build, readOnly: rec.readOnly, hook: !!PROJECT_HOOKS.slotPrepare, workspace: job.steps?.length > 1,
+    });
+}
 export const progKind = (task) => (task === "slot-up" ? "slotup" : task === "deploy-staging" || task === "release" ? "marks" : specAware(task) ? "suites" : null);
 export const progBuf = new Map();
 export const SPEC_SKIP = new Set(["node_modules", "dist", ".git", ".nuxt", ".output", ".next", "build", "coverage", "playwright-report", "test-results", ".turbo", "__pycache__", ".venv"]);
@@ -329,16 +335,7 @@ export function progFeed(job, chunk) {
     for (const raw of lines) {
         const l = raw.replace(ANSI, "").trim();
         if (job.prog.kind === "slotup") {
-            const mm = /^(✔|✓|✖|✗|–)\s+(.+?)(?:\s+—.*)?$/.exec(l);
-            if (mm) {
-                const i = SLOT_STAGES.findIndex((x) => mm[2].startsWith(x[0]));
-                if (i >= 0) {
-                    job.prog.stages[SLOT_STAGES[i][0]] = mm[1] === "✔" || mm[1] === "✓" ? "ok" : mm[1] === "✖" || mm[1] === "✗" ? "fail" : "skip";
-                    job.prog.done = Object.keys(job.prog.stages).length;
-                    const nx = SLOT_STAGES.find((x) => !job.prog.stages[x[0]]);
-                    job.prog.phase = nx ? nx[1] : "готово";
-                }
-            }
+            slotLine(job.prog, l);
             continue;
         }
         if (job.prog.kind === "marks") {
@@ -742,14 +739,8 @@ export async function runJob(job) {
         }
         catch { }
         const su = pk === "slotup", mk = pk === "marks";
-        job.prog = {
-            kind: pk,
-            done: 0,
-            total: su ? SLOT_STAGES.length : mk ? 5 : total,
-            approx: !mk && !su,
-            unit: su ? "этап" : mk ? "шаг" : "сьютов",
-            phase: su ? SLOT_STAGES[0][1] : "",
-            stages: su ? {} : undefined,
+        job.prog = su ? preparation(job) : {
+            kind: pk, done: 0, total: mk ? 5 : total, approx: !mk, unit: mk ? "шаг" : "сьютов", phase: "",
         };
         // экран выката стенда: этапы из stagesDef запуска (пуш диспетчерской + этапы release.stand.stages)
         if (mk && Array.isArray(job.stagesDef)) {
@@ -932,6 +923,7 @@ export async function runJob(job) {
     if (trPath && (suites || job.task === "build" || job.task === "review" || TASK_AREA[job.task]))
         job.snap = await fileSnap(trPath).catch(() => null);
     job.status = job.timedOut || job.hung ? "fail" : job.cancelled ? "cancelled" : code === 0 ? "ok" : "fail";
+    if (job.prog?.kind === "slotup") finishSlot(job.prog, job.status);
     // подключение к удалённой машине не состоялось — не красный код: прогон вернётся в очередь, когда она снова на связи
     if (job.status === "fail" && !job.cancelled && !job.timedOut) {
         const f = infraFailure(tail, { runOn: remoteRun ? job.runOn : "", code });
@@ -944,7 +936,8 @@ export async function runJob(job) {
         }
     }
     // фильтр не совпал ни с одной спекой: тестов по волне ещё нет — не поломка кода (skipped не просит починки)
-    if (job.status === "fail" && /0 matches|No tests found|No test files found|no tests ran|не совпал[аои]?\s+ни с одним/i.test(tail))
+    if (job.status === "fail" && !["accept-shard", "accept-run"].includes(job.task) &&
+        /0 matches|No tests found|No test files found|no tests ran|не совпал[аои]?\s+ни с одним/i.test(tail))
         job.status = "skipped";
     // задаче дали несуществующее имя (часть, пакет, набор) — «неприменимо»: тестов не было, код ни при чём (na-rules.mjs)
     if (job.status === "fail" && !job.timedOut && !job.hung && TASKS[job.task] && TASKS[job.task].naLog) {
@@ -1048,6 +1041,7 @@ export async function runJob(job) {
             remCheck(null, { why: "после выката стенда " + job.id }).catch((e) => console.error("пробы напоминаний:", e.message));
         }, 5000);
     // Чек-лист новой волны пришёл после выката: автоприёмка (если включена) прогонит её сама, не дожидаясь человека.
+    if (["accept-run","accept-shard"].includes(job.task)) afterAcceptance();
     if (job.task === "accept-ask" && job.status === "ok")
         setTimeout(() => acceptAutoRun().catch((e) => console.error("автоприёмка после чек-листа:", e.message)), 3000);
     try {
@@ -1508,6 +1502,7 @@ export const liveTail = new Map();
 // Списки сьютов и текст ревью уходят только для идущих прогонов и по отдельному запросу (full): ответ /api/state лёгкий.
 export const publicJob = (j, full = false) => {
     const { steps, snap, suiteDone, suiteExp, review, reviewSessions, ...rest } = j;
+    if (j.task === "slot-up" && !j.prog && ["queued", "waiting"].includes(j.status)) rest.prog = preparation(j);
     const qq = queues[j.lane] || [], i = qq.indexOf(j);
     const t = j.status === "running" ? liveTail.get(j.id) : null;
     const tailLines = t ? t.replace(ANSI, "").split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-7).map((l) => l.slice(0, 220)) : undefined;

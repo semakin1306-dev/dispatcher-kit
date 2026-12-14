@@ -303,3 +303,29 @@ test("статистика эпика скрывает чужие прогоны
     assert.deepEqual(scopedRuns([run, { ...run, accWaves: ["y"] }], [{key:"x"}], "a"),
         [{ ...run, accWaves:["x"], summary:"", status:"mixed", prog:null }]);
 });
+
+test("приёмка показывает живой шард своего эпика и использует провайдера визуальной роли", () => {
+    const run = { task:"accept-shard", accWaves:["x"], status:"running" };
+    assert.deepEqual(A.scopedRuns([run],[{key:"x"}],"a"),[run]);
+    assert.deepEqual(A.scopedRuns([run],[{key:"y"}],"b"),[]);
+    const cfg = {runtime:"opencode",runtimes:{visual:"codex"},models:{visual:"vision"}};
+    assert.deepEqual(A.auditRoute(cfg),{runtimeName:"codex",primary:"vision"});
+    assert.equal(A.auditRoute(cfg,{models:{visual:"other"}}).primary,"other");
+});
+
+test("нет результатов тестов — неполная приёмка, не зелёная", () => {
+    const key = "wv0099-a|s1";
+    S.acc[key] = { items:[{id:"i1",how:"auto"}] };
+    A.applyAcceptRun({id:"j99",accShard:true},[],{"0099":key});
+    assert.match(S.acc[key].incomplete.why,/i1/);
+    delete S.acc[key];
+});
+
+test("массовый запуск и повтор ограничены волнами выбранного эпика", () => {
+    const w = { epic:"a", key:"one", onStand:true, items:[{how:"auto"}] };
+    const waves = [w,{...w,key:"two",verdict:"accepted"},{...w,key:"three",epic:"b"},{...w,key:"four",items:[{how:"manual"}]}];
+    assert.deepEqual(A.runKeys(waves,"a",null),["one"]);
+    assert.deepEqual(A.runKeys(waves,"a",["two","three"]),["two"]);
+    assert.deepEqual(A.runKeys(waves,"b",null,true),["three"]);
+    assert.deepEqual(A.runKeys(waves,"absent",null,true),[]);
+});

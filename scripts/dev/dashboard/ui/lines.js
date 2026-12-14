@@ -604,7 +604,7 @@ function slotStagesOf(j) {
 
 function provLine(t) {
     const j = [...S.jobs].reverse().find((x) => x.task === "slot-up" && x.tree === t.key), active = j && ["queued", "waiting", "running"].includes(j.status), failed = j && j.status === "fail";
-    const plan = slotStagesOf(j), st = (j && j.prog && j.prog.stages) || {}, cur = plan.find((x) => !st[x[0]]);
+    const plan = slotStagesOf(j), st = (j && j.prog && j.prog.stages) || {}, cur = Object.values(st).includes("fail") ? null : plan.find((x) => !st[x[0]]);
     const stages = plan.map((x) => {
         const v = st[x[0]], now = active && j.status === "running" && cur && cur[0] === x[0];
         const ic = v === "ok" ? "✓" : v === "fail" ? "✗" : v === "skip" ? "–" : now ? SPIN : "○";

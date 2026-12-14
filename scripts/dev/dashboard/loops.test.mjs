@@ -465,7 +465,7 @@ describe("rotateDue — порог контекста оркестратора",
         assert.equal(rotateDue(0), false);
         assert.equal(rotateDue("нет"), false);
     });
-    test("по умолчанию 300 тыс. токенов и без окна сбора ; DASH_ORCH_ROTATE_K и DASH_ORCH_GATHER_SEC меняют; 0 — ротация выключена", () => {
+    test("по умолчанию 300 тыс. токенов и 15 секунд на сбор докладов, DASH_ORCH_ROTATE_K и DASH_ORCH_GATHER_SEC меняют; 0 — ротация выключена", () => {
         const env = { ...process.env };
         delete env.DASH_ORCH_ROTATE_K;
         delete env.DASH_ORCH_GATHER_SEC;
@@ -475,9 +475,9 @@ describe("rotateDue — порог контекста оркестратора",
             `console.log(JSON.stringify([ORCH_GATHER_MS, ORCH_ROTATE_TOKENS, rotateDue(299999), ` +
             `rotateDue(300000), rotateDue(1e9)]))`;
         const probe = (extra) => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", src], { encoding: "utf8", env: { ...env, ...extra }, windowsHide: true }));
-        assert.deepEqual(probe({}), [0, 300000, false, true, true]);
+        assert.deepEqual(probe({}), [15000, 300000, false, true, true]);
         assert.deepEqual(probe({ DASH_ORCH_ROTATE_K: "150", DASH_ORCH_GATHER_SEC: "10" }), [10000, 150000, true, true, true]);
-        assert.deepEqual(probe({ DASH_ORCH_ROTATE_K: "0" }), [0, 0, false, false, false]);
+        assert.deepEqual(probe({ DASH_ORCH_ROTATE_K: "0", DASH_ORCH_GATHER_SEC: "0" }), [0, 0, false, false, false]);
     });
 });
 
@@ -542,4 +542,21 @@ test("позднее падение отменяет старый успех д�
     assert.deepEqual(gate([job(), red], { freshOk }), { run: true });
     assert.equal(gate([old, red, job()], { freshOk }).run, false);
     assert.equal(gate([old, job({ status: "fail", tree: "other" })], { freshOk }).run, false);
+});
+
+test("автопоезд сохраняет обычное ГОТОВО без отдельного хода, вопросы и блокировки остаются", () => {
+    const report = "Статус: ГОТОВО.\nСборка прошла.";
+    assert.equal(relayDecision({ body:report, auto:true }).hold,true);
+    assert.equal(relayDecision({ body:report, auto:false }).relay,true);
+    for (const extra of ["Нужно от оркестратора: решение","ДАЛЬШЕ: ОРКЕСТРАТОРУ","ДАЛЬШЕ: ЖДУ","Кто меняет контракт?","Разведка: СТОП"])
+        assert.equal(relayDecision({ body:report+"\n"+extra, auto:true }).relay,true);
+});
+
+test("частичный результат остаётся у автопоезда только при местном перепрогоне", () => {
+    const body = "Статус: ЧАСТИЧНО. Исправил тест";
+    const decide = extra => relayDecision({ body, auto: true, retry: true, ...extra });
+    assert.equal(decide({}).hold, true);
+    for (const extra of [{ retry: false }, { auto: false }, { body: body + "\nНужно от оркестратора: контракт" },
+        { body: "Статус: ВОПРОС\nКоординация: Т2" }, { body: "Статус: СТОП" }])
+        assert.equal(decide(extra).relay, true);
 });

@@ -112,3 +112,16 @@ test("слоты, которым не хватило места, ждут в к�
     assert.match(relay, /code: 202, body: \{ ok: true, waiting: true/);
     assert.match(boot, /startQueuedSlots\(\)/);
 });
+
+test("массовый старт ждёт все зависимости первого вагона", async () => {
+    const { firstSlotWait } = await import("./slot-rules.mjs");
+    const wagon = { wave:"WV-0003", state:"wait", waitFor:["WV-0001","WV-0002"] };
+    const t = { train:true, head:wagon.wave, current:"", wagons:[wagon] };
+    assert.match(firstSlotWait(t), /WV-0001, WV-0002/);
+    wagon.waitFor = [];
+    assert.ok(firstSlotWait(t));
+    wagon.state = "work";
+    t.current = wagon.wave;
+    assert.equal(firstSlotWait(t), "");
+    assert.equal(firstSlotWait({}), "");
+});

@@ -96,6 +96,7 @@ describe("пустая ветка (нет ни коммитов, ни право
         assert.match(view(t, auto, {}, { running: true, busy: false, last: { ok: false, why: "ECONNRESET" } }).next.text, /оборвался ход \(ECONNRESET\)/);
         const tr = tree({ ahead: 0, hasCode: false, review: null, train: true, wagon: "WV-1222", issued: "", wagonsView: [{ wave: "WV-1222", state: "wait", waitFor: ["WV-1212@Т2"] }] });
         assert.match(view(tr, auto, {}, { running: true, busy: false }).next.text, /ждёт WV-1212@Т2 в staging/);
+        assert.match(view({ ...tr, wagons: tr.wagonsView, wagonsView: undefined }, auto, {}, {}).next.text, /ждёт WV-1212@Т2 в staging/);
     });
     test("папки слота ещё нет — «нужен ты», а пока идёт подготовка — «работает»", () => {
         const t = tree({ exists: false });

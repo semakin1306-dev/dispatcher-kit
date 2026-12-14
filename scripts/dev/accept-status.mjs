@@ -21,9 +21,9 @@ const cut = (s, n = 150) => {
 };
 const isAuto = (x) => x && x.how === "auto";
 const isBad = (x) => x && (x.state === "bad" || (x.auto && (x.auto.st === "bad" || x.auto.st === "fail")));
-const isTodo = (x) => x && x.state === "todo";
+const isTodo = (x) => x && x.state === "todo" && !["ok","bad","fail","flaky"].includes(x.auto?.st);
 const LABEL = { env: "окружение", data: "данные", spec: "спека", product: "продукт", unknown: "не разобрано" };
-const ACTION = { retry: "повторить", stand: "чинить стенд", spec: "править спеку", code: "править продукт", human: "человеку" };
+const ACTION = { env: "проверить окружение", data: "проверить стенд", spec: "проверить спеку", product: "проверить продукт", unknown: "разобрать" };
 
 let o;
 try { o = await get("/api/accept-state"); }
@@ -32,6 +32,7 @@ const waves = (o.waves || []).filter(w => !EPIC || w.epic === EPIC).map((w) => {
     const items = w.items || [], auto = items.filter(isAuto), man = items.filter((x) => !isAuto(x));
     return {
         key: w.key, tag: w.tag, title: cut(w.title, 80), verdict: w.verdict || "", onStand: !!w.onStand,
+        metrics: w.metrics, passed: auto.filter(x => x.auto?.st === "ok").length, visual: w.ui?.verdict || "", incomplete: w.incomplete?.why || "",
         items: items.length, auto: auto.length, man: man.length,
         bad: items.filter(isBad).length, todo: items.filter(isTodo).length,
         specs: (w.specs || []).length, triage: w.triage || null, redStreak: w.redStreak || 0,
@@ -44,6 +45,7 @@ const totals = {
     rejected: waves.filter((w) => w.verdict === "rejected").length,
     waiting: waves.filter((w) => !w.verdict).length,
     items: waves.reduce((n, w) => n + w.items, 0),
+    passed: waves.reduce((n, w) => n + w.passed, 0),
     auto: waves.reduce((n, w) => n + w.auto, 0),
     man: waves.reduce((n, w) => n + w.man, 0),
     bad: waves.reduce((n, w) => n + w.bad, 0),
@@ -64,7 +66,15 @@ P("Пунктов " + totals.items + " · авто " + totals.auto + " · руч
 if (Object.keys(tri).length)
     P("Красное: " + Object.entries(tri).map(([k, n]) => (LABEL[k] || k) + " " + n).join(" · ") + " → " +
         (ACTION[Object.entries(tri).sort((a, b) => b[1] - a[1])[0]?.[0]] || "человеку"));
-if (o.run && /running|queued|waiting/.test(o.run.status))
+P("Автоматически пройдено " + totals.passed + "/" + totals.auto);
+for (const w of waves.filter(w => w.visual || w.incomplete))
+    P(w.key + (w.visual ? " · визуальная проверка " + w.visual : "") + (w.incomplete ? " · " + w.incomplete : ""));
+for (const { key, metrics: m } of waves) if (m) {
+    const price = m.unknown || !m.calls ? "нет оценки" : "~$" + (m.usd || 0).toFixed(4);
+    P(key + (m.shared ? " · общий прогон " : " · ") + Math.round(((m.ms || 0) + (m.visualMs || 0)) / 1000) + " с · UI " + (m.calls ? (m.tokens || 0) + " ток." : "нет замера") + " · " + price);
+}
+for (const run of o.runs || []) P("Идёт " + run.id + " · " + run.waves.join(", "));
+if (!o.runs?.length && o.run && /running|queued|waiting/.test(o.run.status))
     P("⏳ Идёт прогон " + o.run.id + " · " + (o.run.waves || []).length + " волн" + (o.run.live ? " · " + o.run.live.n + "/" + o.run.live.of : ""));
 
 const bad = waves.filter((w) => w.bad);

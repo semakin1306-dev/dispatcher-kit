@@ -897,7 +897,7 @@ document.addEventListener("click", async (e) => {
                         ". Не удалось — " + r.bad.map((x) => ((treeOf(x.card.tree) || {}).tag || x.card.tree || x.card.id) + ": " + x.error.message).join("; "));
                 return r;
             }, (r) => r.queued
-                ? "Запущено: " + r.ok + ", ждут места: " + r.queued + " — поднимутся сами, когда кто-то закончит ход"
+                ? "Запущено: " + r.ok + ", ждут запуска: " + r.queued + " — поднимутся после выполнения условий"
                 : "Запущено слотов: " + r.ok);
         }
         else if (a === "inbox-dismiss") {

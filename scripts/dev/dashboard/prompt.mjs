@@ -29,7 +29,7 @@ export function toolsSection({ slot = false, logsDir = fwd(DATA) + "/logs", cli 
 
 export const RESULTS_HEAD = "Автоотчёт дашборда: прогоны, которые запустил владелец, закончились. Итоги — в конце сообщения."
 /** Тот же отчёт, когда прогоны ставил автопоезд: агент не должен думать, что это слово владельца (869 прогонов из 940 за 02.12). */
-export const RESULTS_HEAD_AUTO = "Автоотчёт дашборда: прогоны, которые поставил автопоезд, закончились. Итоги — в конце сообщения."
+export const RESULTS_HEAD_AUTO = "Автоотчёт дашборда: прогоны, которые поставила диспетчерская (автопоезд, после влива, по просьбе оркестратора), закончились. Итоги — в конце сообщения."
 export const RESULTS_RULES = prompt("results-rules")
 
 export const DECISION_HELP = prompt("decision-help")
@@ -41,8 +41,10 @@ export const RESULTS_MARK = "──────── ИТОГИ ─────
 export const RESULTS_MAX = 8000;
 export const RESULTS_BAD_MAX = 2000;
 
-export function resultsMessage({ lines = [], bad = [], hint = "", auto = false }) {
-  const msg = [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), RESULTS_RULES, DECISION_HELP, RESULTS_MARK, lines.join("\n"), ...bad, hint].filter(Boolean).join("\n\n")
+export function resultsMessage({ lines = [], bad = [], hint = "", auto = false, source = "" }) {
+  // Radio-шапка: кто поставил прогоны, если это не владелец. Без неё автоотчёт оркестратора читался как слово владельца.
+  const src = auto && source ? "Источник: " + source + "." : ""
+  const msg = [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), src, RESULTS_RULES, DECISION_HELP, RESULTS_MARK, lines.join("\n"), ...bad, hint].filter(Boolean).join("\n\n")
   if (msg.length <= RESULTS_MAX)
     return msg
   return msg.slice(0, RESULTS_MAX) + "\n\n… (отчёт сокращён: полный лог — `node ~/scripts/dev/dash-log.mjs jNNNN`)"

@@ -167,6 +167,12 @@ describe("сбои окружения — выбросы", () => {
             setDigestDirs([]);
         }
     });
+    test("при assertion-падении сеть в логе — предупреждение, а не диагноз", () => {
+        const d = digestLog(JEST_RED + "\nError: connect ECONNREFUSED 127.0.0.1:3000");
+        assert.ok(d.env.some((e) => e.key === "network"));
+        assert.match(d.text, /Предупреждение в логе \(не причина падения\)/);
+        assert.doesNotMatch(d.text, /^Окружение:/m);
+    });
     test("справка раннера — это ошибка аргументов, а не результат прогона", () => {
         const d = digestLog("Всего частей: 46\nиспользование: runner --list | runner <id>\n── fail (код 2)");
         assert.ok(d.env.some((e) => e.key === "usage"), "usage");

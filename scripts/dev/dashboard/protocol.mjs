@@ -5,7 +5,7 @@
 
 /** Решение слота после итога прогонов. Ищется в последних строках ответа (DECISION_TAIL). */
 export const DECISION_RE = /ДАЛЬШЕ:\s*\**\s*(ПЕРЕПРОГОН|ОРКЕСТРАТОРУ|СЛОТУ\s+([^\s*.»]+)|ПРИНЯЛ|ЖДУ)/i;
-export const DECISION_TAIL = 6;
+export const DECISION_TAIL = 12;
 /** Сводка для карточки ветки: последняя строка «СВОДКА: …» ответа. */
 export const SUMMARY_RE = /СВОДКА:\s*\**\s*([^\n]{5,400})/g;
 /** Заголовок раздела просьб о прогонах в докладе («Тесты для запуска владельцем:» или «Тесты для запуска:»). */
@@ -13,17 +13,18 @@ export const TESTS_HEAD_RE = /Тесты для запуска(?: владель
 /** Статус «ЖДУ» в заголовке доклада («<волна> (слот <слот>): ЖДУ.»), но не слово, которое с него начинается. */
 export const WAIT_HEAD_RE = /:\s*ЖДУ(?![А-ЯЁа-яё])/;
 
-const tail = (text, n = DECISION_TAIL) => String(text || "").split(/\r?\n/).slice(-n).join("\n");
+// Решение ищем в последних непустых строках: подпись, пустая строка или СВОДКА после решения не должны его терять.
+const tail = (text, n = DECISION_TAIL) => String(text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-n).join("\n");
 
 /** Решение в конце ответа: { word, to } или null. word — ПЕРЕПРОГОН | ОРКЕСТРАТОРУ | СЛОТУ | ПРИНЯЛ | ЖДУ. */
 export function decisionOf(text) {
-    const m = DECISION_RE.exec(tail(text));
+    const ms = [...tail(text).matchAll(new RegExp(DECISION_RE.source, "gi"))], m = ms[ms.length - 1];
     if (!m)
         return null;
     const word = m[1].toUpperCase();
     return { word: word.startsWith("СЛОТУ") ? "СЛОТУ" : word, to: m[2] || "" };
 }
-export const hasDecision = (text) => DECISION_RE.test(tail(text));
+export const hasDecision = (text) => decisionOf(text) !== null;
 
 /** Текст последней строки «СВОДКА: …» без выделения; нет — пусто. */
 export function summaryOf(text) {

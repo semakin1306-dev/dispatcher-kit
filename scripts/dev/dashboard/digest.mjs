@@ -385,8 +385,11 @@ export function digestLog(text, { budget = DIGEST_BUDGET, handle = "" } = {}) {
             parts.push(note);
     }
     const envNew = env.filter((e) => !failText.includes(e.line.slice(0, 50)));
+    // При конкретных assertion-падениях это не диагноз, а предупреждение в логе: иначе агент уходит в «окружение»
+    // вместо своего кода. Настоящая причина окружения остаётся видна, когда падений нет.
     if (env.length)
-        add("Окружение: " + env.map((e) => e.label + (envNew.includes(e) ? " («" + clip(e.line, 140) + "»)" : "")).join("; "));
+        add((fails.length ? "Предупреждение в логе (не причина падения)" : "Окружение") + ": " +
+            env.map((e) => e.label + (envNew.includes(e) ? " («" + clip(e.line, 140) + "»)" : "")).join("; "));
     if (!fails.length && head.length && (env.length || !totals.length))
         add("Начало: " + head.map((l) => clip(l, 200)).join(" | "));
     if (!(fails.length && RUNNER_KINDS.has(kind)) && (fails.length || env.length || !totals.length) && tail.length)

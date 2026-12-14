@@ -1834,6 +1834,7 @@ export function resultsText(ids, { to = "", record = true } = {}) {
             "- " +
             j.label +
             (j.input ? " — " + j.input : "") +
+            (((j.wagons && j.wagons.waves) || []).filter(Boolean).length ? " · " + j.wagons.waves.filter(Boolean).join(", ") : "") +
             ": " +
             (j.na ? "НЕПРИМЕНИМО — тесты не запускались" : word[j.status] || j.status) +
             ", " +
@@ -1867,7 +1868,9 @@ export function resultsText(ids, { to = "", record = true } = {}) {
                           .filter((x) => x.fam === fam)
                           .map((x) => x.spec)
                     : [],
-                violations: sp.length ? [] : guardViolations(readLog(j.id)),
+                // «Нарушения гардов» — только у задач-гардов. У parts/be-jest это упавшие тесты, а не гарды:
+                // называть их гардами значит уводить агента не в тот лог.
+                violations: !sp.length && GUARD_TASKS.has(j.task) ? guardViolations(readLog(j.id)) : [],
             });
         }
         catch { }
@@ -1883,8 +1886,10 @@ export function resultsText(ids, { to = "", record = true } = {}) {
     const msg = resultsMessage({
       lines,
       bad,
-      // Рамку отчёта выбираем по тому, кто поставил прогоны: «владелец» на прогонах автопоезда — неправда.
-      auto: js.length > 0 && js.every((j) => /автопоезд|автоповтор/.test(j.by || "")) && !js.some((j) => /страница/.test(j.by || "")),
+      // Рамку отчёта выбираем по тому, кто поставил прогоны: «владелец» на автопрогонах — неправда. Флаг auto
+      // надёжнее текста by: он есть у автопоезда, после влива и у просьбы оркестратора.
+      auto: js.length > 0 && js.every((j) => j.auto === true),
+      source: [...new Set(js.map((j) => j.by).filter(Boolean))].join("; "),
       hint: js.some((j) => j.status === "fail") ? "" : nextHint(snapNow() && js[0] && snapNow().trees.find((x) => x.key === js[0].tree)),
     });
     ses.close(msg);
@@ -2032,6 +2037,19 @@ export function resultCard(key, ids) {
 }
 
 /**
+ * Красное, которое стоит отдавать агенту: не чужое/staging, не на устаревшем коде и не «делать нечего» по failAdvice
+ * (obsolete/inherited). Иначе отчёт будит слот ради кода, которого уже нет в ветке.
+ */
+export function actionableFail(j, fp = "") {
+    if (!j || j.status !== "fail")
+        return false;
+    if (onlyStagingRed(j.id) || staleRed(j, fp))
+        return false;
+    const a = failAdvice(j);
+    return !(a && ["obsolete", "inherited"].includes(a.act));
+}
+
+/**
  * Отдать накопленные итоги: пока у слота идут прогоны — ждём (до 20 минут), чтобы агент получил итог станции целиком.
  * Зелёное при автопоезде агенту не шлём (автопоезд едет сам); красное при мёртвом агенте — поднимаем агента; агент занят —
  * ждём до 10 минут, потом карточка; автоотчёты выключены — карточка.
@@ -2050,12 +2068,25 @@ export function flushResults(key, tries) {
     }
     const a = agents.get(key);
     const curFp = ((snapNow() && snapNow().trees.find((x) => x.key === key)) || {}).fp || "";
-    const redNow = q.ids.some((id) => {
-        const j = jobList().find((x) => x.id === id);
-        return j && j.status === "fail" && !onlyStagingRed(j.id) && !staleRed(j, curFp);
-    });
-    // Красное только в staging или на устаревшем коде не считается: агенту чинить нечего.
-    if (settings.autoTrain && !redNow) {
+    const fails = q.ids.map((id) => jobList().find((x) => x.id === id)).filter((j) => j && j.status === "fail");
+    const redNow = fails.some((j) => actionableFail(j, curFp));
+    // Красное только в staging, на устаревшем коде или уже неактуальное (код поезда целиком в staging) не считается:
+    // агенту чинить нечего. Раньше такой отчёт всё равно уходил и просил «поправь каждое» — это была ложная работа.
+    if (settings.autoTrain && fails.length && !redNow) {
+        resultQ.delete(key);
+        markReported(q.ids, "stale-auto");
+        logEvent("results.stale", { tree: key, n: q.ids.length });
+        const old = inboxCards().find((x) => x.kind === "result" && x.tree === key);
+        if (old) {
+            keepCards((x) => x !== old);
+            saveInbox();
+        }
+        if (a)
+            push(a, { id: "stl-" + a.rev, t: "status", text: "Итог прогонов устарел (" + q.ids.length + "): агент не нужен, старый код уже в staging." });
+        return;
+    }
+    // Зелёное при автопоезде агенту не шлём — автопоезд едет сам.
+    if (settings.autoTrain && !fails.length) {
         resultQ.delete(key);
         markReported(q.ids, "green-auto");
         logEvent("results.green", { tree: key, n: q.ids.length });

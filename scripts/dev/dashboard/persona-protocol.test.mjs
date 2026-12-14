@@ -73,6 +73,8 @@ test("после итога прогонов: «СВОДКА:» и «ДАЛЬШ�
     assert.deepEqual(decisionOf(body), { word: "ПРИНЯЛ", to: "" });
     assert.deepEqual(decisionOf("...\nДАЛЬШЕ: **СЛОТУ П3**"), { word: "СЛОТУ", to: "П3" });
     assert.deepEqual(decisionOf("ДАЛЬШЕ: перепрогон"), { word: "ПЕРЕПРОГОН", to: "" });
-    assert.equal(decisionOf("ДАЛЬШЕ: ПРИНЯЛ\n1\n2\n3\n4\n5\n6"), null, "решение ищется только в последних строках");
+    assert.equal(decisionOf("ДАЛЬШЕ: ПРИНЯЛ\n" + Array.from({ length: 13 }, (_, i) => String(i + 1)).join("\n")), null, "решение ищется только в последних непустых строках");
+    assert.deepEqual(decisionOf("ДАЛЬШЕ: ПРИНЯЛ\n\nСВОДКА: всё готово\n(подпись)"), { word: "ПРИНЯЛ", to: "" }, "пустая строка и подпись после решения не мешают");
+    assert.deepEqual(decisionOf("ДАЛЬШЕ: ПЕРЕПРОГОН\nещё текст\nДАЛЬШЕ: ПРИНЯЛ"), { word: "ПРИНЯЛ", to: "" }, "берётся последнее решение");
     assert.equal(decisionOf(sample()), null, "строка «Дальше: …» доклада — не решение");
 });

@@ -17,6 +17,8 @@ fs.writeFileSync(process.env.DASH_EPIC_FILE, JSON.stringify({ active: "", epics:
 await import("./wiring.mjs");
 const R = await import("./relay.mjs");
 const { agents } = await import("./agents.mjs");
+const { loadJobs } = await import("./jobs.mjs");
+loadJobs([]);
 after(() => fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
 /** Ветка волны с незакоммиченной правкой: коммитить есть что. */
@@ -67,4 +69,10 @@ test("журнал автопередач: запись убирает пары,
     R.noteAutoRelay("a>b", now + 1);
     assert.deepEqual(R.autoRelayLog.get("a>b"), [now, now + 1]);
     R.autoRelayLog.clear();
+});
+
+test("устаревшее красное не будит слот: код поезда уже в staging или отпечаток другой", () => {
+    assert.equal(R.actionableFail({ id: "jx", tree: "t", status: "fail", train: true }), false, "поезд в staging");
+    assert.equal(R.actionableFail({ id: "jx", tree: "t", status: "fail", fpStart: "old" }, "new"), false, "старый отпечаток");
+    assert.equal(R.actionableFail({ id: "jy", tree: "t", status: "ok" }), false, "не красное");
 });

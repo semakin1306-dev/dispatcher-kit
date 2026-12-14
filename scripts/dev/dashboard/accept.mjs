@@ -463,6 +463,12 @@ export async function acceptAutoRun() {
     standBlockedSig = "";
     if (jobList().some((j) => (j.task === "accept-run" || j.task === "accept-shard") && ["queued", "waiting", "running"].includes(j.status)))
         return [];
+    // После выката успели влить ещё волну — стенд уже не тот: автоприёмка на нём проверила бы старый код.
+    const fresh = standFreshness();
+    if (fresh.stale) {
+        logEvent("accept.blocked.stale", { epic: STAGING_TREE, merges: fresh.merges, at: fresh.at });
+        return [];
+    }
     const keys = autoAcceptKeys(acceptPublic().waves, { standAt: (lastStand() || {}).endedAt || 0 });
     if (!keys.length)
         return [];
@@ -901,7 +907,12 @@ export function settleShards() {
     return done;
 }
 
-export async function acceptRunJob(keys, headed, item, only, { shard = true, batch = "", record = false, onlyRed = false } = {}) {
+export async function acceptRunJob(keys, headed, item, only, { shard = true, batch = "", record = false, onlyRed = false, force = false } = {}) {
+    // Гейт версии: приёмка ставится только на стенд, в котором уже есть все вливы. Иначе после выката
+    // новая волна вливается, автоприёмка берёт её чек-лист и проверяет старый стенд — красное «не от кода».
+    const fresh = standFreshness();
+    if (fresh.stale && !force)
+        throw new Error("стенд отстал от staging: после выката влито " + fresh.merges + " — сначала выкатите стенд, потом приёмка");
     // По умолчанию приёмка идёт шардами: по прогону на волну. Волны разбираются параллельно (машины/дорожки),
     // а не одной длинной командой. Один пункт или повтор красных — всегда одна волна, шардинг не нужен.
     // Шардим и «только красные»: каждая волна со своими красными пунктами — отдельный шард.
@@ -1388,7 +1399,7 @@ export async function acceptOp(b) {
         try {
             // b.all — полная переприёмка: не только ждущие, но и уже принятые волны (вердикты снимаются прогоном).
             const chooser = b.all ? accWaves().map((t) => t.key) : keysOf();
-            const j = await acceptRunJob(chooser, false, b.item ? String(b.item) : null, only, { record: !!b.record, onlyRed: !!b.onlyRed });
+            const j = await acceptRunJob(chooser, false, b.item ? String(b.item) : null, only, { record: !!b.record, onlyRed: !!b.onlyRed, force: !!b.force });
             if (Array.isArray(j))
                 return {
                     code: 200,

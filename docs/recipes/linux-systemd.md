@@ -49,8 +49,8 @@ DASH_PORT=4777 DASH_SERVICE_RESTART="systemctl --user restart dispatcher-dashboa
 Кнопка «⟳ перезапуск» на странице (и `POST /api/restart`) запускает тот же скрипт отдельным процессом. Под службой ему нужен запуск вне группы процессов службы — иначе служба снимет его вместе со старым сервером. Задайте в `Environment=` службы:
 
 ```
-Environment=DASH_SERVICE_RESTART=systemctl --user restart dispatcher-dashboard
-Environment=DASH_RESTART_SPAWN=systemd-run --user --collect --quiet
+Environment="DASH_SERVICE_RESTART=systemctl --user restart dispatcher-dashboard"
+Environment="DASH_RESTART_SPAWN=systemd-run --user --collect --quiet"
 ```
 
 ## Подводные камни

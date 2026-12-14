@@ -65,7 +65,7 @@ import {
 import { afterBuild, queueResult } from "./relay.mjs";
 import { autoSendReview, parseReview, reviewFastDeath, reviewFastRetryDue, reviewToChat, startReview } from "./review.mjs";
 import { importReviewFindings } from "./annot.mjs";
-import { kick, markMergedNow, rebuildFresh, rebuildMerged, rebuildOne, snapNow } from "./snapshot.mjs";
+import { kick, markMergedNow, rebuildFresh, rebuildMerged, rebuildOne, snapNow, touchSnap } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
 import { PROJECT_HOOKS, TASKS, findBash as findBashW, launchOf, stepOfTask, timeLimitMin } from "./tasks.mjs";
 import { naOfLog, naSummary } from "./na-rules.mjs";
@@ -1025,6 +1025,10 @@ export async function runJob(job) {
     }
     if (job.task === "deploy-staging" && job.status === "ok")
         setTimeout(() => {
+            // Выкат меняет станцию «На стенде» у всех слотов, хотя их код не менялся. Без touchSnap снимок
+            // переиспользует старые деревья, и T7 продолжает показывать «надо выкатывать» после выката.
+            for (const t of TREES)
+                touchSnap(t.key);
             rebuildFresh().then(() => acceptAsk(null)).then(() => acceptAutoRun()).catch((e) => console.error("приёмка: опрос и автозапуск после выката:", e.message));
             // проба «уже сделано?» у напоминаний — один раз на выкат, не по таймеру
             remCheck(null, { why: "после выката стенда " + job.id }).catch((e) => console.error("пробы напоминаний:", e.message));

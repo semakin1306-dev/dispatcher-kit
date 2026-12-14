@@ -75,14 +75,16 @@ test("блок «Попутно» не разрастается: последн�
     assert.ok(lines[0].length < 320, "строка обрезана: " + lines[0].length);
 });
 
-test("ротация сессии слота: только по флагу, по порогу и не чаще получаса", () => {
-    const base = { ctxTok: 250000, on: true, now: 10 * 3600e3 };
+test("ротация сессии слота: по порогу и не чаще получаса, включена по умолчанию", () => {
+    const base = { ctxTok: 150000, on: true, now: 10 * 3600e3 };
     assert.equal(A.rotateSlotDue(base), true, "контекст перерос порог — меняем сессию");
-    assert.equal(A.rotateSlotDue({ ...base, on: false }), false, "без флага не трогаем");
+    assert.equal(A.rotateSlotDue({ ...base, on: false }), false, "выключенную ротацию не трогаем");
     assert.equal(A.rotateSlotDue({ ...base, ctxTok: 1000 }), false, "маленький контекст не трогаем");
     assert.equal(A.rotateSlotDue({ ...base, busy: true }), false, "во время хода не трогаем");
     assert.equal(A.rotateSlotDue({ ...base, isOrchKey: true }), false, "у оркестратора своя ротация");
     assert.equal(A.rotateSlotDue({ ...base, rotatedAt: base.now - 5 * 60e3 }), false, "пять минут назад уже меняли");
     assert.equal(A.rotateSlotDue({ ...base, rotatedAt: base.now - 31 * 60e3 }), true, "через полчаса — снова можно");
-    assert.equal(A.SLOT_ROTATE_TOKENS, 200000, "порог по умолчанию — 200 тыс. токенов");
+    assert.equal(A.SLOT_ROTATE_TOKENS, 120000, "порог по умолчанию — 120 тыс. токенов");
+    assert.equal(process.env.DASH_SLOT_ROTATE, undefined, "тест идёт с настройкой по умолчанию");
+    assert.equal(A.slotRotateOn(), true, "ротация слотов включена по умолчанию: без неё ход перечитывает весь транскрипт");
 });

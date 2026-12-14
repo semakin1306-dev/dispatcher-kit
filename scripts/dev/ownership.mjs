@@ -56,7 +56,10 @@ export function ownerOf(p, { wtRoot, main, known = new Set() }) {
   const name = childOf(c, canonPath(wtRoot))
   if (!name) return OWN.OUTSIDE
   if (SERVICE_RE.test(name)) return OWN.SERVICE
-  return known.has(c) || NAME_RE.test(name) ? OWN.SLOT : OWN.FOREIGN
+  // Имя проверяем в исходном регистре: canonPath на macOS и Windows приводит к нижнему, и чужая папка человека
+  // `Epic-Notes` или `WV0001-Mine` иначе считалась бы слотом — уборка удалила бы её вместе с веткой.
+  const raw = path.basename(path.resolve(String(p)))
+  return known.has(c) || (NAME_RE.test(raw) && raw.toLowerCase() === name) ? OWN.SLOT : OWN.FOREIGN
 }
 
 /**

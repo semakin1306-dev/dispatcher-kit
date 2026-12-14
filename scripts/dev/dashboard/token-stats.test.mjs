@@ -1,0 +1,32 @@
+// token-stats.test.mjs — сводка токенов по слоту за окно: сумма, контекст на ход, отбор по времени.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { TOKEN_WINDOW_DAYS, shortTokens, tokenStatsOf } from "./token-stats.mjs";
+
+const now = 1_800_000_000_000;
+const ev = (key, at, x) => ({ type: "agent.turn", key, at, ...x });
+
+test("сумма и контекст по слоту, чужие события и старое окно — мимо", () => {
+    const s = tokenStatsOf([
+        ev("s1", now - 1000, { in: 10, out: 2, cr: 100, cw: 0, ctx: 120 }),
+        ev("s1", now - 2000, { in: 5, out: 1, cr: 50, cw: 0, ctx: 90 }),
+        ev("s2", now - 3000, { in: 7, out: 0, cr: 0, cw: 0, ctx: 10 }),
+        ev("s1", now - (TOKEN_WINDOW_DAYS + 1) * 86400e3, { in: 999, out: 999, cr: 999, cw: 999, ctx: 9999 }),
+        { type: "agent.stale", key: "s1", at: now, in: 999 },
+    ], now);
+    assert.equal(s.byKey.s1.turns, 2);
+    assert.equal(s.byKey.s1.tokens, 10 + 2 + 100 + 5 + 1 + 50);
+    assert.equal(s.byKey.s1.ctxMax, 120);
+    assert.equal(s.byKey.s1.ctxAvg, 105);
+    assert.equal(s.byKey.s2.tokens, 7);
+    assert.equal(s.total.turns, 3);
+    assert.equal(s.days, TOKEN_WINDOW_DAYS);
+});
+
+test("число токенов коротко, без ложной точности", () => {
+    assert.equal(shortTokens(0), "0");
+    assert.equal(shortTokens(999), "999");
+    assert.equal(shortTokens(12_300), "12,3 тыс.");
+    assert.equal(shortTokens(4_560_000), "4,6 млн");
+    assert.equal(shortTokens(2_100_000_000), "2,1 млрд");
+});

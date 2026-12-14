@@ -30,6 +30,7 @@ import { ORCH_TRAINS_RULE, isTrain, normWave, trainCommitWaves } from "./train-r
 import { TREES, epicById, epicOfKey, isOrch, openEpics, orchOfKey, treeByKey, trainWaveOf } from "./trees.mjs"
 import { exists } from "./git.mjs"
 import { late } from "./late.mjs"
+import { dashMcpServers } from "./dash-mcp.mjs"
 import { addCard, ibId, inboxCards, keepCards, saveInbox } from "./inbox.mjs"
 import { failKind, retryJitter, turnFailPlan } from "./turn-rules.mjs"
 import { kick, touchSnap } from "./snapshot.mjs"
@@ -43,7 +44,7 @@ import { selfCommitMode, selfCommitOn, selfCommitRule } from "./commit-rules.mjs
 import { slotEnvNote } from "./slot-rules.mjs"
 import { turnAct } from "./epic-progress-rules.mjs"
 import { BACKLOG_WT, backlogAgentOpts, backlogPerm, backlogPrompt, isBacklogKey, orchBacklog, prepareBacklogTree } from "./backlog-agent.mjs"
-import { bashAllowed as policyBashAllowed, bashDenyWhy as policyBashDenyWhy, decide, gitNightRe, guardedBash } from "./agent-policy.mjs"
+import { bashAllowed as policyBashAllowed, bashDenyWhy as policyBashDenyWhy, decide, gitNightRe, guardedBash, hookDecision } from "./agent-policy.mjs"
 import { enabled } from "./modules.mjs"
 import { proxyEnv, runtime } from "../runtimes/index.mjs"
 import { installSlotHooks, writeSlotWave } from "../hooks/commit-msg.mjs"
@@ -488,6 +489,20 @@ export function onAgentMsg(a, ev) {
     case "turn.end": return turnEnded(a, ev)
     // рантайм начал ход сам (очередь сообщений у рантайма без постоянного процесса): агент снова занят
     case "turn.start": a.busy = true; a.turnAt = Date.now(); markMid(a.key, a.turnAt); return
+    case "hook": {
+      // PreToolUse-хук: политика смотрит каждый вызов, в том числе пропущенный разрешающими правилами Claude Code.
+      // Отказ — с причиной агенту; «спросить» — обычная карточка разрешения человеку; молчание — обычный порядок.
+      const d = hookDecision(policyCtx(a), ev)
+      if (d && d.deny) {
+        try {
+          const cmd = ev.input && ev.input.command ? { cmd: String(ev.input.command).slice(0, 160) } : {}
+          logEvent("perm.deny", { key: a.key, tool: ev.kind, why: String(d.deny).slice(0, 200), ...cmd })
+        } catch { /* журнал */ }
+        push(a, { id: "hook-deny-" + ev.id, t: "status", text: d.deny })
+      }
+      try { a.rt.answerHook(ev.id, d) } catch { /* агент уже закрыт */ }
+      return
+    }
     case "permission": {
       // Политика решает сама (разрешить или отказать с причиной агенту); чего не решила — карточка человеку, и агент ждёт.
       const dec = autoDecide(a, ev)
@@ -695,6 +710,8 @@ function turnEnded(a, ev) {
       out: u.out || 0,
       cr: u.cacheRead || 0,
       cw: u.cacheWrite || 0,
+      // ctx — размер контекста на последнем вызове модели в ходе: именно он перечитывается каждый раунд.
+      ctx: ev.ctxTokens || a.ctxTok || 0,
       cost: Math.round((ev.cost || 0) * 1e4) / 1e4,
       ...(isOrch(a.key) ? { act: turnAct(text) } : {}),
       chars: String(text || "").length,
@@ -740,7 +757,7 @@ export const slotPreparing = (key) => jobList().some((j) => j.tree === key && j.
 // ───────────────────────────── запуск и остановка ─────────────────────────────
 
 /** Параметры процесса по роли: агент бэклога — без автоприёма правок и без пользовательских настроек рантайма. */
-const roleOpts = (key) => isBacklogKey(key) ? backlogAgentOpts() : { acceptEdits: true, userSettings: true }
+const roleOpts = (key) => isBacklogKey(key) ? backlogAgentOpts() : { acceptEdits: true, userSettings: true, mcpServers: dashMcpServers() }
 
 // ── предел агентов слотов (agent-places.mjs): свой `limits.slots` и общий для проектов дома `limits.shared` ──
 const SHARED = PROJECT.limits.shared
@@ -1080,12 +1097,13 @@ export const agentPublic = (key) => {
 // Контекст оркестратора растёт, и каждый ход перечитывает его целиком. Перешёл порог ORCH_ROTATE_TOKENS — перед следующим
 // сообщением старая сессия закрывается (она сохранена), новая получает вводную: память — файлы плана эпика, плюс факты диспетчерской о слотах и слове владельца.
 /** Порог контекста слота, после которого сессию меняем (флаг `DASH_SLOT_ROTATE=1` или `settings.slotRotate`). */
-export const SLOT_ROTATE_TOKENS = Number(process.env.DASH_SLOT_ROTATE_K || 200) * 1000;
+export const SLOT_ROTATE_TOKENS = Number(process.env.DASH_SLOT_ROTATE_K || 120) * 1000;
 
 /**
  * Пора ли слоту начать новую сессию: контекст перерос порог, агент свободен, и с прошлой ротации прошло не меньше
- * получаса. Правило чистое — отдельно от агента, чтобы было чем проверить. По умолчанию выключено: включение — слово
- * владельца (`DASH_SLOT_ROTATE=1`), потому что ротация стоит слоту памяти о ходе.
+ * получаса. Правило чистое — отдельно от агента, чтобы было чем проверить. Включено по умолчанию: каждый ход
+ * перечитывает весь контекст, и на волне в 40 ходов это дороже, чем один раз прочитать план заново.
+ * Выключить — `DASH_SLOT_ROTATE=0` или `settings.slotRotate: false`.
  */
 export function rotateSlotDue({ isOrchKey = false, ctxTok = 0, busy = false, on = false, rotatedAt = 0, now = Date.now(), tokens = SLOT_ROTATE_TOKENS, minGapMs = 30 * 60e3 } = {}) {
   if (!on || isOrchKey || busy)
@@ -1095,8 +1113,9 @@ export function rotateSlotDue({ isOrchKey = false, ctxTok = 0, busy = false, on 
   return now - rotatedAt > minGapMs;
 }
 
-/** Включена ли ротация сессий слотов: переменная окружения или переключатель настроек. */
-export const slotRotateOn = () => process.env.DASH_SLOT_ROTATE === "1" || settings.slotRotate === true;
+/** Включена ли ротация сессий слотов: переменная окружения или переключатель настроек. По умолчанию — да. */
+export const slotRotateOn = () =>
+  process.env.DASH_SLOT_ROTATE === "1" ? true : process.env.DASH_SLOT_ROTATE === "0" ? false : settings.slotRotate !== false;
 
 /**
  * Перед сообщением слоту: контекст перерос порог — закрываем сессию и начинаем новую. Память новой — файлы (план волны,
@@ -1123,6 +1142,34 @@ export async function rotateSlotIfDue(a) {
   try { brief = genSlotPrompt(key) || ""; } catch { brief = ""; }
   if (brief)
     deliver(b, brief, "slot-rotate");
+  return b;
+}
+
+/**
+ * Поднять агенту новую сессию с вводной: старую остановить, новую — без истории. Память новой — файлы (план, ветка,
+ * итоги прогонов), а не пересказ. Нужна там, где начинается новая единица работы: следующий вагон поезда, новая волна
+ * на том же слоте. Вводная уходит первым сообщением, чтобы агент не начинал с пустого хода.
+ */
+export async function freshAgent(key, brief = "", { why = "новая сессия", model = "" } = {}) {
+  const prev = agents.get(key);
+  if (prev && !prev.dead) {
+    stopAgent(prev, why);
+    for (let i = 0; i < 50 && !prev.dead; i++)
+      await sleep(100);
+    if (!prev.dead) {
+      // не остановился — второй процесс не плодим: вводная уйдёт в старую сессию после её хода
+      logEvent("agent.fresh.skip", { key, why });
+      if (brief)
+        sendWhenFree(key, brief);
+      return prev;
+    }
+  }
+  const b = await startAgent(key, { resume: false, model });
+  b.ctxTok = 0;
+  b.rotatedAt = Date.now();
+  logEvent("agent.fresh", { key, why, prevId: (prev && prev.sessionId) || null });
+  if (brief)
+    deliver(b, brief, "fresh");
   return b;
 }
 

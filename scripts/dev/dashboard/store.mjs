@@ -18,7 +18,7 @@ const sleepSync = (ms) => {
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const asText = (value, space) => JSON.stringify(value, null, space || undefined);
+const asText = (value, space, nl) => JSON.stringify(value, null, space || undefined) + (nl ? "\n" : "");
 const noBom = (s) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
 const optsOf = (o) => (typeof o === "number" ? { space: o } : o || {});
 
@@ -104,11 +104,12 @@ const latest = new Map();
 const running = new Map();
 const held = new Set();
 
+/** Асинхронная атомарная запись JSON с объединением частых вызовов; opts — отступ (число) или { space, nl, mode } (nl: true добавляет хвостовой "\n"). */
 export function saveJson(file, value, opts) {
     if (held.has(file))
         return Promise.resolve();
     const o = optsOf(opts);
-    latest.set(file, { data: asText(value, o.space), opts: o, done: false });
+    latest.set(file, { data: asText(value, o.space, o.nl), opts: o, done: false });
     if (!running.has(file))
         running.set(file, drain(file));
     return running.get(file);
@@ -132,10 +133,11 @@ async function drain(file) {
     }
 }
 
+/** Синхронная атомарная запись JSON; opts — отступ (число) или { space, nl, mode } (nl: true добавляет хвостовой "\n"). */
 export function writeJsonSync(file, value, opts) {
     if (held.has(file))
         return;
-    const o = optsOf(opts), data = asText(value, o.space);
+    const o = optsOf(opts), data = asText(value, o.space, o.nl);
     writeAtomicSync(file, data, o);
     latest.set(file, running.has(file) ? { data, opts: o, done: false } : { data: null, opts: o, done: true });
 }

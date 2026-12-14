@@ -100,6 +100,20 @@ function formatDetect(r) {
  * file — куда писать конфиг; skip — незаданные вопросы (общее дома); shape — правка собранного конфига перед проверкой
  * (у проекта дома — снять общее); skills: false — навыки раскладывает вызывающий (add — после записи дома).
  */
+/**
+ * Резервная копия файла рядом: `.prev` — самый первый прежний вариант (в нём может лежать конфиг, написанный руками),
+ * и он не перезаписывается. Каждая следующая правка кладёт копию с меткой времени `.prev-ГГГГММДД-ЧЧММСС`, поэтому
+ * второе `apply --force` больше не стирает исходник.
+ */
+function backupCopy(file) {
+  if (!fs.existsSync(file)) return ""
+  const first = file + ".prev"
+  if (!fs.existsSync(first)) { fs.copyFileSync(file, first); return first }
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "-")
+  const copy = file + ".prev-" + stamp
+  fs.copyFileSync(file, copy); return copy
+}
+
 export function apply({
   repo, given, force = false, branches = false, dryRun = false, acceptSuggested = false, env = process.env,
   file = projectFile(env), answersFile = answersFileFor(env, file), skip = [], shape = (p) => p, skills = true,
@@ -133,8 +147,8 @@ export function apply({
   const written = []
   if (dryRun) return { project, settings, warnings, written, file: fwd(file), dryRun: true, branches: [], skills: [] }
   if (fs.existsSync(file)) {
-    if (!force) throw new Error(`конфиг уже есть: ${fwd(file)}\nПерезаписать — флаг --force (прежний сохранится как ${path.basename(file)}.prev).`)
-    fs.copyFileSync(file, file + ".prev"); written.push(fwd(file + ".prev"))
+    if (!force) throw new Error(`конфиг уже есть: ${fwd(file)}\nПерезаписать — флаг --force (прежний сохранится рядом: ${path.basename(file)}.prev, следующий — .prev-<время>).`)
+    const b = backupCopy(file); if (b) written.push(fwd(b))
   }
   writeJson(file, project); written.push(fwd(file))
   writeJson(answersFile, human); written.push(fwd(answersFile))
@@ -223,7 +237,7 @@ export function addProject({
   })
   if (!same) home.projects.push({ id: pid, file: homeRel(dir, file), port })
   if (dryRun) return { ...plan, ...r, home }
-  if (existing) fs.copyFileSync(hf, hf + ".prev")
+  if (existing) { const b = backupCopy(hf); if (b) r.written.push(fwd(b)) }
   writeJson(hf, home)
   r.written.push(fwd(hf))
   // рантайм проекта — с общим из дома: навыки ложатся туда, где их ищет агент именно этого проекта
@@ -239,7 +253,7 @@ export function removeProject({ id, env = process.env }) {
   if (!e) throw new Error(`в доме нет проекта \`${id}\`; есть: ${home.projects.map((x) => x.id).join(", ")}`)
   if (home.projects.length === 1) throw new Error(`\`${id}\` — последний проект дома. Без дома диспетчерская ведёт один проект: удалите ${fwd(hf)} сами.`)
   home.projects = home.projects.filter((x) => x.id !== id)
-  fs.copyFileSync(hf, hf + ".prev")
+  backupCopy(hf)
   writeJson(hf, home)
   return { removed: e, homeFile: fwd(hf) }
 }

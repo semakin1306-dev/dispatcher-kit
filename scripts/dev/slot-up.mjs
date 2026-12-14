@@ -182,20 +182,30 @@ async function main() {
     }
     if (exists && !(registered && o.flags.has("reuse")))
         die(`${fwd(slotDir)} уже занят (для уже созданного слота — --reuse)`);
+    // База новой ветки. Без --fetch — локальная. С --fetch — то, что реально принёс fetch: `<remote>/<from>`. Иначе
+    // флаг обновлял только удалённую ссылку, а worktree создавался от старого локального кода.
+    let base = from;
     if (o.flags.has("fetch") && !dry) {
         const f = git(["fetch", PROJECT.repo.remote, from], mainRepo);
         if (f.status !== 0)
             console.warn(`⚠ fetch не удался: ${f.err.split("\n")[0]}; работаем от локального ${from}`);
+        else {
+            const r = git(["rev-parse", "--verify", "--quiet", `${PROJECT.repo.remote}/${from}^{commit}`], mainRepo);
+            if (r.status === 0 && r.out.trim()) {
+                base = r.out.trim();
+                console.log(`слот начнётся от ${PROJECT.repo.remote}/${from} (${base.slice(0, 8)}): локальный ${from} не двигаю`);
+            }
+        }
     }
-    if (git(["rev-parse", "--verify", "--quiet", `${from}^{commit}`], mainRepo).status !== 0)
-        die(`нет ссылки ${from}`);
+    if (git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`], mainRepo).status !== 0)
+        die(`нет ссылки ${base}`);
     const branchExists = git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], mainRepo).status === 0;
     const fresh = !(exists && o.flags.has("reuse"));
-    const sp = fresh ? sparsePlan(o, rec, mainRepo, branchExists ? branch : from) : { cone: null, why: "папка уже есть — выкладку не трогаю" };
-    const addArgs = [...(sp.cone ? ["worktree", "add", "--no-checkout"] : ["worktree", "add"]), ...(branchExists ? [slotDir, branch] : ["-b", branch, slotDir, from])];
+    const sp = fresh ? sparsePlan(o, rec, mainRepo, branchExists ? branch : base) : { cone: null, why: "папка уже есть — выкладку не трогаю" };
+    const addArgs = [...(sp.cone ? ["worktree", "add", "--no-checkout"] : ["worktree", "add"]), ...(branchExists ? [slotDir, branch] : ["-b", branch, slotDir, base])];
     if (dry) {
         console.log(
-            `\nПЛАН (dry-run, ничего не создано):\n  слот     ${fwd(slotDir)}\n  ветка    ${branch} (${branchExists ? "есть — откроем" : `новая от ${from}`})\n  git      ${addArgs.join(" ")}`,
+            `\nПЛАН (dry-run, ничего не создано):\n  слот     ${fwd(slotDir)}\n  ветка    ${branch} (${branchExists ? "есть — откроем" : `новая от ${base}`})\n  git      ${addArgs.join(" ")}`,
         );
         console.log(`  выкладка ${sp.why}${sp.cone ? `\n           ${sp.cone.join(" ")}` : ""}`);
         console.log(`  область  ${area ? area.id + (build ? " (со сборкой)" : "") : "не задана"}`);

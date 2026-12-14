@@ -31,11 +31,11 @@ fs.writeFileSync(
                 ],
             },
             {
-                id: "cpa-scaleo-parity",
+                id: "demo-epic-parity",
                 title: "CPA паритет",
                 status: "open",
-                orch: { branch: "dev/epic-cpa-scaleo-parity", path: path.join(dir, "wt", "epic-cpa-scaleo-parity") },
-                slots: [{ slot: "tr-backend-cpa-scaleo-parity", tag: "Т1", title: "CPA", branch: "dev/tr-backend-cpa-scaleo-parity", area: "backend" }],
+                orch: { branch: "dev/epic-demo-epic-parity", path: path.join(dir, "wt", "epic-demo-epic-parity") },
+                slots: [{ slot: "tr-backend-demo-epic-parity", tag: "Т1", title: "CPA", branch: "dev/tr-backend-demo-epic-parity", area: "backend" }],
             },
         ],
     }),
@@ -53,18 +53,18 @@ const { freezeEpic, pauseWatch } = await import("./epic-freeze.mjs");
 const fakeAgent = (key) => ({ key, dead: false, busy: true, stopping: false, items: [], rev: 0, pending: new Map(), proc: null });
 
 test("пауза останавливает живых агентов эпика, снимает его прогоны и карточки — чужое не трогает", async () => {
-    const mine = fakeAgent("tr-backend-cabinet-honesty"), orch = fakeAgent("orchestrator@cabinet-honesty"), other = fakeAgent("tr-backend-cpa-scaleo-parity")
+    const mine = fakeAgent("tr-backend-cabinet-honesty"), orch = fakeAgent("orchestrator@cabinet-honesty"), other = fakeAgent("tr-backend-demo-epic-parity")
     agents.set(mine.key, mine);
     agents.set(orch.key, orch);
     agents.set(other.key, other);
     addJob({ id: "j1", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", task: "be-jest", status: "running", lane: "test" });
     addJob({ id: "j2", epic: "cabinet-honesty", tree: "tr-storefront-cabinet-honesty", task: "sf-vitest", status: "queued", lane: "test" });
-    addJob({ id: "j3", epic: "cpa-scaleo-parity", tree: "tr-backend-cpa-scaleo-parity", task: "be-jest", status: "running", lane: "test" });
+    addJob({ id: "j3", epic: "demo-epic-parity", tree: "tr-backend-demo-epic-parity", task: "be-jest", status: "running", lane: "test" });
     addJob({ id: "j4", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", task: "be-jest", status: "ok", lane: "test" });
     addCard({ id: "ib1", kind: "relay", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", to: "tr-backend-cabinet-honesty", at: Date.now() });
     addCard({ id: "ib2", kind: "slotstart", epic: "cabinet-honesty", tree: "tr-storefront-cabinet-honesty", at: Date.now() });
     addCard({ id: "ib3", kind: "ownerq", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", at: Date.now() }); // вопрос владельцу — не работа, остаётся
-    addCard({ id: "ib4", kind: "relay", epic: "cpa-scaleo-parity", tree: "tr-backend-cpa-scaleo-parity", to: "tr-backend-cpa-scaleo-parity", at: Date.now() });
+    addCard({ id: "ib4", kind: "relay", epic: "demo-epic-parity", tree: "tr-backend-demo-epic-parity", to: "tr-backend-demo-epic-parity", at: Date.now() });
 
     const r = await freezeEpic("cabinet-honesty", { why: "эпик на паузе" });
     assert.deepEqual(r, { agents: 2, jobs: 2, cards: 2 });
@@ -104,7 +104,7 @@ test("сторож добивает пережившее нажатие (пау�
     addJob({ id: "j6", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", task: "be-jest", status: "queued", lane: "test" });
     assert.deepEqual(await pauseWatch(), []);
     assert.equal(jobList().find((j) => j.id === "j6").status, "queued");
-    assert.equal(agents.get("tr-backend-cpa-scaleo-parity").stopping, false);
+    assert.equal(agents.get("tr-backend-demo-epic-parity").stopping, false);
 });
 
 test("прогон эпика на паузе не берётся из очереди, прогон соседнего эпика — берётся", async () => {
@@ -113,9 +113,9 @@ test("прогон эпика на паузе не берётся из очер�
     reg.epics.find((e) => e.id === "cabinet-honesty").pausedAt = "2026-12-04T06:29:00.000Z";
     fs.writeFileSync(process.env.DASH_EPIC_FILE, JSON.stringify(reg));
     const { holdOk } = await import("./runner.mjs");
-    agents.get("tr-backend-cpa-scaleo-parity").dead = true; // чужой слот свободен: держать его нечему, кроме паузы
+    agents.get("tr-backend-demo-epic-parity").dead = true; // чужой слот свободен: держать его нечему, кроме паузы
     const mine = { id: "j8", epic: "cabinet-honesty", tree: "tr-backend-cabinet-honesty", task: "be-jest", status: "queued" };
-    const other = { id: "j9", epic: "cpa-scaleo-parity", tree: "tr-backend-cpa-scaleo-parity", task: "be-jest", status: "queued" };
+    const other = { id: "j9", epic: "demo-epic-parity", tree: "tr-backend-demo-epic-parity", task: "be-jest", status: "queued" };
     assert.equal(holdOk(mine), false);
     assert.equal(mine.waitReason, "эпик на паузе");
     assert.equal(holdOk(other), true);

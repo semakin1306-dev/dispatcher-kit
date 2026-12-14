@@ -5,7 +5,7 @@
 // только Claude Code. Проверен лишь контрактным тестом на поддельном бинарнике (codex.test.mjs); флаги и события сверять
 // с `codex exec --help` установленной версии. Как подключить и известные ограничения (запреты в основном текстом
 // AGENTS.override.md; песочница закрывает только запись вне слота и сеть; коммит агента может не пройти — git-папка вне
-// песочницы; ctxTokens = 0, ротация оркестратора по токенам не срабатывает) — docs/recipes/codex.md.
+// песочницы; ctxTokens — верхняя оценка входа хода) — docs/recipes/codex.md.
 // Заработало, нашли ошибку или доделали — присылайте pull request.
 //
 // Как устроено:
@@ -150,7 +150,8 @@ export function parseEvent(m, st = newParseState()) {
     case "turn.completed": {
       st.turnSeen = true; st.ended = true
       const u = m.usage || {}
-      // usage Codex — сумма за ход (несколько вызовов модели), а не размер контекста; поэтому ctxTokens не заполняется.
+      // usage Codex — сумма за ход (несколько вызовов модели). Точного размера контекста Codex не отдаёт, поэтому
+      // ctxTokens — вход хода с кешем: это верхняя оценка, и ротация срабатывает раньше, а не позже.
       return [
         {
           type: "turn.end",
@@ -164,7 +165,7 @@ export function parseEvent(m, st = newParseState()) {
             cacheRead: u.cached_input_tokens || 0,
             cacheWrite: u.cache_write_input_tokens || 0,
           },
-          ctxTokens: 0,
+          ctxTokens: (u.input_tokens || 0) + (u.cached_input_tokens || 0),
         },
       ]
     }

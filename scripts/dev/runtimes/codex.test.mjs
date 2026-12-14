@@ -104,7 +104,7 @@ describe("разбор событий codex exec --json", () => {
     assert.equal(got[4].kind, "write"); assert.equal(got[4].input.path, "a.ts")
     assert.equal(got[6].kind, "other"); assert.equal(got[6].input.text, "node test")
     assert.deepEqual(got[8], { type: "text", msgId: "p:item_4", text: "ответ" })
-    assert.deepEqual(got[9], { type: "turn.end", ok: true, why: "", ms: 0, cost: 0, usage: { in: 10, out: 4, cacheRead: 4, cacheWrite: 2 }, ctxTokens: 0 })
+    assert.deepEqual(got[9], { type: "turn.end", ok: true, why: "", ms: 0, cost: 0, usage: { in: 10, out: 4, cacheRead: 4, cacheWrite: 2 }, ctxTokens: 14 })
     for (const e of got) if (e.kind) assert.ok(KINDS.includes(e.kind), e.kind)
     assert.equal(st.ended, true)
   })

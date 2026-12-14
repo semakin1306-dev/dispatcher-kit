@@ -23,6 +23,9 @@ export function parseWorktrees(text) {
         .map((b) => ({
             p: (/^worktree (.*)$/m.exec(b) || [])[1],
             br: (/^branch refs\/heads\/(.*)$/m.exec(b) || [])[1] || null,
+            head: (/^HEAD (.*)$/m.exec(b) || [])[1] || null,
+            // Отсоединённый HEAD: ветки в porcelain нет, но коммиты живут только в рефлоге этой папки.
+            detached: /^detached$/m.test(b),
         }))
         .filter((w) => w.p);
 }
@@ -42,7 +45,19 @@ export async function hygienePlan(epics, { wtRoot = WT, main = MAIN, keep } = {}
         throw new Error("git worktree list: " + r.err);
     const all = parseWorktrees(r.out), { extra, foreign } = splitWorktrees(all, epics, { wtRoot, main, keep: keepOf(keep) });
     for (const w of extra) {
-        w.ahead = w.br ? Number((await git(["rev-list", "--count", "staging.." + w.br], main)).out || 0) : 0;
+        if (w.br) {
+            // null — посчитать не вышло (таймаут, сломанный ref): ветку не трогаем, «0» здесь врал бы.
+            const r = await git(["rev-list", "--count", "staging.." + w.br], main);
+            w.ahead = r.ok ? Number(r.out || 0) : null;
+        } else if (w.detached) {
+            // У detached-копии ветки нет: её коммиты держит только рефлог этой папки. Считаем те, что не лежат ни в
+            // одной ветке, и при любом сомнении папку не трогаем.
+            const r = await git(["rev-list", "--count", "HEAD", "--not", "--branches"], w.p);
+            w.detachedCommits = r.ok ? Number(r.out || 0) : null;
+            w.ahead = w.detachedCommits === 0 ? 0 : null;
+        } else {
+            w.ahead = 0;
+        }
     }
     return { total: all.length, extra, foreign, main, at: Date.now() };
 }
@@ -68,6 +83,12 @@ export async function hygieneRun(plan) {
             out.log.push("✗ " + name + ": не папка слота диспетчерской — не трогаю");
             continue;
         }
+        // Отсоединённый HEAD с коммитами вне веток: удаление папки уносит рефлог — единственную ссылку на них.
+        if (w.detached && w.detachedCommits !== 0) {
+            out.failed++;
+            out.log.push("✗ " + name + ": detached HEAD" + (w.detachedCommits ? " с " + w.detachedCommits + " коммитами вне веток" : " — коммиты не посчитать") + ", папка оставлена");
+            continue;
+        }
         const st = await git(["status", "--porcelain"], w.p, 120000);
         if (st.ok && st.out) {
             const s = await git(["stash", "push", "-u", "-q", "-m", "уборка папок " + new Date().toISOString().slice(0, 10) + ": " + name + (w.br ? " (" + w.br + ")" : "")], w.p, 300000);
@@ -86,11 +107,13 @@ export async function hygieneRun(plan) {
             continue;
         }
         out.removed++;
-        if (w.br && !w.ahead) {
+        if (w.br && w.ahead === 0) {
             const b = await git(["branch", "-D", w.br], main);
             if (b.ok)
                 out.branches++;
         }
+        else if (w.br && w.ahead === null)
+            out.log.push("ветка оставлена (не удалось посчитать невлитые коммиты): " + w.br);
         else if (w.br)
             out.log.push("ветка оставлена (невлитых коммитов " + w.ahead + "): " + w.br);
     }

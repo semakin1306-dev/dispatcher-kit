@@ -8,9 +8,12 @@
 // запрос хаб пускает только со своим токеном и подставляет токен ядра. Так браузер знает один токен, вкладка переживает
 // перезапуск ядра (новый токен ядра хаб берёт сам), а чужая вкладка без токена хаба не дойдёт до ядра.
 import http from "node:http"
+import { ATTACH_MAX } from "../dashboard/attach-limits.mjs"
 
-/** Тело изменяющего запроса больше этого — отказ (ядро само рвёт тела больше 20 000 знаков). */
+/** Тело изменяющего запроса больше этого — отказ (для /api/attach действует предел ATTACH_MAX). */
 export const MAX_BODY = 1 << 20
+/** Предел тела запроса для пути ядра: для /api/attach — ATTACH_MAX, для остальных — MAX_BODY. */
+export const bodyLimitOf = (path) => (/^\/api\/attach(\?|$)/.test(path) ? Math.max(MAX_BODY, ATTACH_MAX) : MAX_BODY)
 const ID_IN_PATH = /^\/p\/([a-z][a-z0-9-]{0,39})(\/.*)?$/
 
 /** Проект в адресе: ?project= или путь /p/<id>/…; → { id, path } (path — адрес для ядра) или null. */
@@ -43,12 +46,26 @@ export function pickProject(req, url, ids) {
   return { id, path }
 }
 
-/** Прочитать тело запроса целиком (изменяющие запросы малы; буфер нужен для повтора с новым токеном ядра). */
-export const readRaw = (req) => new Promise((resolve, reject) => {
-  const parts = []; let n = 0
-  req.on("data", (d) => { n += d.length; if (n > MAX_BODY) { reject(Object.assign(new Error("слишком большое тело запроса"), { code: 413 })); req.destroy(); return } parts.push(d) })
-  req.on("end", () => resolve(Buffer.concat(parts)))
-  req.on("error", reject)
+/** Прочитать тело запроса целиком (буфер нужен для повтора с новым токеном ядра); сверх limit — отказ 413. */
+export const readRaw = (req, limit = MAX_BODY) => new Promise((resolve, reject) => {
+  const parts = []; let n = 0, done = false
+  const onData = (d) => {
+    if (done) return
+    n += d.length
+    if (n > limit) {
+      done = true; parts.length = 0
+      req.removeListener("data", onData)
+      // остаток тела сливается без req.destroy(): закрытие сокета с непрочитанными данными даёт RST
+      req.resume()
+      reject(Object.assign(new Error("слишком большое тело запроса"), { code: 413 }))
+      return
+    }
+    parts.push(d)
+  }
+  req.on("data", onData)
+  req.on("end", () => { if (!done) { done = true; resolve(Buffer.concat(parts)) } })
+  req.on("error", (e) => { if (!done) { done = true; reject(e) } })
+  req.on("aborted", () => { if (!done) { done = true; reject(new Error("запрос оборван")) } })
 })
 
 /** Заголовки для ядра: Host — ядра, проект и токен хаба не уходят, токен ядра — только если хаб его подставил. */
@@ -60,8 +77,22 @@ export function coreHeaders(headers, { port, token = "" }) {
   return out
 }
 
-/** Подставить в страницу ядра токен хаба вместо токена ядра. */
-export const pageWithToken = (html, coreToken, hubToken) => coreToken ? String(html).split('content="' + coreToken + '"').join('content="' + hubToken + '"') : String(html)
+/** Подставить в страницу ядра токен хаба вместо токена ядра: мета-тег и вшитые в скрипт ссылки (`const TOKEN`, `?t=`). */
+export const pageWithToken = (html, coreToken, hubToken) => coreToken ? String(html).split(coreToken).join(hubToken) : String(html)
+
+/**
+ * Токен в query (`?t=`) страницы приёмки — токен хаба: ядро сверяет его со своим и ответило бы 403. Меняем на токен
+ * ядра, когда хаб пересылает запрос: браузер знает один токен, а ядро свой.
+ */
+export function tokenInQuery(path, { coreToken = "", hubToken = "" } = {}) {
+  if (!coreToken || !hubToken || !/(^|[?&])t=/.test(String(path))) return path
+  try {
+    const u = new URL(String(path), "http://127.0.0.1")
+    if (u.searchParams.get("t") !== hubToken) return path
+    u.searchParams.set("t", coreToken)
+    return u.pathname + u.search
+  } catch { return path }
+}
 
 /** Один запрос к ядру. → Promise<http.IncomingMessage>. */
 export function coreRequest({ port, method, path, headers, body = null, signal }) {
@@ -74,7 +105,6 @@ export function coreRequest({ port, method, path, headers, body = null, signal }
 }
 
 const readAll = (res) => new Promise((resolve, reject) => { const p = []; res.on("data", (d) => p.push(d)); res.on("end", () => resolve(Buffer.concat(p))); res.on("error", reject) })
-const isPage = (path) => /^\/(index\.html)?(\?|$)/.test(path)
 
 /**
  * Переслать запрос в ядро core (Core из cores.mjs). Страница — буфером с подменой токена; остальное, включая поток
@@ -83,17 +113,24 @@ const isPage = (path) => /^\/(index\.html)?(\?|$)/.test(path)
  */
 export async function forward(req, res, core, path, { hubToken }) {
   const write = req.method !== "GET" && req.method !== "HEAD"
-  const body = write ? await readRaw(req) : null
+  const body = write ? await readRaw(req, bodyLimitOf(path)) : null
   const ac = new AbortController()
   res.on("close", () => { if (!res.writableEnded) ac.abort() })
-  const once = () => coreRequest({ port: core.port, method: req.method, path, headers: coreHeaders(req.headers, { port: core.port, token: write ? core.token : "" }), body, signal: ac.signal })
+  const once = () => coreRequest({
+    port: core.port, method: req.method,
+    path: tokenInQuery(path, { coreToken: core.token, hubToken }),
+    headers: coreHeaders(req.headers, { port: core.port, token: write ? core.token : "" }),
+    body, signal: ac.signal,
+  })
   let up = await once()
   if (write && up.statusCode === 403) {
     const text = (await readAll(up)).toString("utf8")
     if (!/нет токена запуска/.test(text) || !(await core.refreshToken())) return send(res, 403, text, up.headers)
     up = await once()
   }
-  if (isPage(path) && req.method === "GET" && /text\/html/.test(String(up.headers["content-type"] || ""))) {
+  // Страницы ядра (в том числе плеер приёмки /api/accept-video) несут токен ядра в мете и в ссылках — браузеру отдаём
+  // токен хаба. Раньше подменялся только мета-тег, и записи приёмки через хаб открывались с 403 (issue #6, п. 7).
+  if (req.method === "GET" && /text\/html/.test(String(up.headers["content-type"] || ""))) {
     const html = pageWithToken((await readAll(up)).toString("utf8"), core.token, hubToken)
     return send(res, up.statusCode, html, up.headers)
   }

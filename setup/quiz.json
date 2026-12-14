@@ -74,7 +74,7 @@
     },
     {
       "id": "ci.kind", "block": "ci", "type": "choice", "ask": "auto",
-      "options": ["github-actions", "gitlab-ci", "gitea-actions", "gitflic-ci", "jenkins", "circleci", "azure-pipelines", "bitbucket-pipelines", "drone", "other", "none"],
+      "options": ["github-actions", "gitlab-ci", "gitea-actions", "jenkins", "circleci", "azure-pipelines", "bitbucket-pipelines", "drone", "other", "none"],
       "text": "Какая у проекта система CI?",
       "why": "Файлы CI закрываются от правки агентами слотов, а в панели выката показывается, что произойдёт после пуша."
     },

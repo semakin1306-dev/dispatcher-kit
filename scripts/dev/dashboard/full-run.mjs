@@ -11,7 +11,7 @@ import { DATA, RUNS_JSONL, logEvent, logPath } from "./config.mjs";
 import { git } from "./git.mjs";
 import { jobList } from "./jobs.mjs";
 import { envFailInLog } from "./regress.mjs";
-import { enqueue, killTree, procs, queues, save } from "./runner.mjs";
+import { enqueue, killJobProcs, killTree, procs, queues, save } from "./runner.mjs";
 import { kick } from "./snapshot.mjs";
 import { readJson, saveJson, writeJsonSync } from "./store.mjs";
 import { PROJECT_HOOKS, TASKS, stepOfTask } from "./tasks.mjs";
@@ -179,7 +179,7 @@ async function cancelJob(j, slotCancel) {
         j.cancelled = true;
         if (j.runOn && slotCancel)
             await slotCancel(j.id, j.runOn).catch(() => { });
-        killTree(procs.get(j.id));
+        killJobProcs(j.id);
     }
 }
 

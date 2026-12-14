@@ -78,3 +78,12 @@ test("обе модели в лимите — возвращается посл�
     assert.equal(r.tried.length, 2);
     assert.equal(r.usedFallback, true);
 });
+
+test("разрешённое умолчание запускает ревью с пустым именем перед резервной моделью", async () => {
+    const run = async (model) => model ? { ok: true } : { ok: false, err: "429 rate limit" };
+    const opts = { role: "review", primary: "", epic: { fallbacks: { review: "reserve" } }, run };
+    const selected = await B.runWithFallback({ ...opts, useDefault: true });
+    assert.deepEqual(selected.tried, ["", "reserve"]);
+    assert.equal(selected.usedFallback, true);
+    assert.deepEqual((await B.runWithFallback(opts)).tried, ["reserve"]);
+});

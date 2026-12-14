@@ -8,7 +8,7 @@ import { S } from "./state.mjs";
 import { snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
 import { agents, itemById, push } from "./agents.mjs";
-import { runOnce, runtimeFor } from "../runtimes/index.mjs";
+import { runOnce, runtime, runtimeFor } from "../runtimes/index.mjs";
 import { PROJECT } from "../slots.mjs";
 import { moduleStates } from "../modules-catalog.mjs";
 import { enabled } from "./modules.mjs";
@@ -17,13 +17,13 @@ import { reviewRouteError } from "./loops.mjs";
 import { reportBlockOf } from "./protocol.mjs";
 import { isOrch, treeByKey } from "./trees.mjs";
 import { codeFp } from "./fingerprint.mjs";
-import { exists, git } from "./git.mjs";
+import { exists, git, waveOf } from "./git.mjs";
 import { addCard, ibId, inboxCards, saveInbox } from "./inbox.mjs";
 import { late, lateObject } from "./late.mjs";
 import { autoRelay, sendBatch } from "./relay.mjs";
 import { planFileOf } from "./stations.mjs";
 
-const { enqueue } = late("runner.mjs", ["enqueue"]);
+const { enqueue, killTree } = late("runner.mjs", ["enqueue", "killTree"]);
 const { epicAgentOf } = late("agents.mjs", ["epicAgentOf"]);
 const procs = lateObject("runner.mjs", "procs");
 
@@ -53,19 +53,25 @@ export const REVIEW_MODELS = (key = "") => {
             return {};
         }
     })();
-    const em = epic.models || {}, er = epic.runtimes || {};
-    const base = PROJECT.agent.models || {}, projectRt = PROJECT.agent.runtimes || {};
-    const pick = (role, fallbackRole) => {
-        const m = typeof em[role] === "string" && em[role].trim() ? em[role].trim() : "";
-        return m || base[role] || base[fallbackRole] || "";
-    };
-    const rtName = (role, fallbackRole) => er[role] || projectRt[role] || er[fallbackRole] || projectRt[fallbackRole] || PROJECT.agent.runtime;
-    const a = pick("review", "review"), b = pick("reviewB", "review");
-    const out = [];
-    if (a) out.push({ name: "A", model: a, rt: runtimeFor(rtName("review", "review")) });
-    if (b) out.push({ name: "B", model: b, rt: runtimeFor(rtName("reviewB", "review")) });
-    return out;
+    return configuredReviewers(epic, PROJECT.agent);
 };
+
+/**
+ * Голоса кворума по настройкам эпика и проекта. Своя модель B (или модель эпика) не наследуется от A: иначе кворум
+ * повторял бы один голос дважды. Проектную модель роль получает только на том же харнесе — чужому харнесу она не
+ * годится. Codex A без модели не пропускается: пустая модель — штатное умолчание CLI (PR #2).
+ */
+export function configuredReviewers(epic, agent) {
+    const reviewers = [];
+    for (const [role, name] of [["review", "A"], ["reviewB", "B"]]) {
+        const baseRuntime = agent.runtimes?.[role] || agent.runtime;
+        const selectedRuntime = epic.runtimes?.[role] || baseRuntime;
+        const explicit = typeof epic.models?.[role] === "string" ? epic.models[role].trim() : "";
+        const model = explicit || (selectedRuntime === baseRuntime ? agent.models?.[role] : "") || "";
+        if (model || (name === "A" && selectedRuntime === "codex")) reviewers.push({ name, model, rt: runtime(selectedRuntime) });
+    }
+    return reviewers;
+}
 // Пробный вызов модели кворума перед ревью (BL-0211): упавшую не пишем «воздержался», а заменяем резервом.
 // Кеш на 30 минут: один и тот же сломанный маршрут не пробуем каждым ревью.
 const probeCache = new Map();
@@ -145,9 +151,9 @@ export async function reviewDiff(cwd, { max = REVIEW_DIFF_MAX, wave = "" } = {})
     return { what, stat: [stat, un ? "незакоммиченное:\n" + un : ""].filter(Boolean).join("\n"), patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
 }
 
-export function reviewContext(t) {
+export function reviewContext(t, branch = t.branch || t.plannedBranch) {
     let plan = "";
-    const pf = planFileOf(t);
+    const pf = planFileOf({ ...t, wave: t.wave || waveOf(branch) });
     if (pf) {
         plan = planBody(pf);
         if (plan.length > 4000)
@@ -230,7 +236,7 @@ export async function startReviewNow(key, force) {
             );
     }
     const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out;
-    const ctx = reviewContext(t);
+    const ctx = reviewContext(t, br);
     const diff = await reviewDiff(t.path, { wave: t.wagon || "" }).catch(() => null);
     const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
     const reviewers = REVIEW_MODELS(key),
@@ -280,51 +286,59 @@ export async function startReviewNow(key, force) {
                 }
             }
             // Пробный вызов каждой модели кворума: упавшую заменяем резервом роли и говорим об этом в вердикте (BL-0211).
-            for (const rv of list) {
-                const pr = await probeReviewer({ model: rv.model, rt: rv.rt, cwd: t.path });
-                if (pr.ok)
-                    continue;
-                const fb = fallbackModel(rv.name === "B" ? "reviewB" : "review", epicAgent);
-                if (fb && fb !== rv.model) {
-                    write("проба ревьюера " + rv.name + " (" + rv.model + ") не прошла: " + pr.why + " — заменяю резервом " + fb + "\n");
-                    logEvent("review.probe.replaced", { tree: key, reviewer: rv.name, from: rv.model, to: fb, why: pr.why });
-                    rv.replaced = rv.model;
-                    rv.model = fb;
-                    (job.probeNotes = job.probeNotes || []).push(rv.name + " " + rv.replaced + "→" + fb + " (проба: " + pr.why + ")");
+            // Кворум: A и B идут параллельно — второй голос не должен ждать первого. Если A сразу «ЗА» и риска нет,
+            // B гасим: его ответ уже не нужен, а время и токены сэкономлены (раньше B запускался только после A).
+            const reviewerJob = (rv) => runWithFallback({
+                role: rv.name === "B" ? "reviewB" : "review",
+                primary: rv.model,
+                useDefault: rv.name === "A" && rv.rt.name === "codex",
+                epic: epicAgent,
+                run: async (m) => {
+                    const slot = rv.name === "A" ? job.id : job.id + ":" + rv.name;
+                    const once = () => runOnce({
+                        prompt,
+                        cwd: t.path,
+                        model: m,
+                        rt: rv.rt,
+                        readOnly: true,
+                        allowBash: REVIEW_BASH,
+                        maxTurns: budget.maxTurns,
+                        timeoutMs: budget.timeoutMs,
+                        onProc: (c) => procs.set(slot, c),
+                    }).finally(() => procs.delete(slot));
+                    const r = await once();
+                    // Оборванная связь — не замечание к коду: один повтор без правок, потом честное красное.
+                    if (!r.ok && retryableSsh(r.code, r.err)) {
+                        logEvent("review.retry", { tree: key, id: job.id, reviewer: rv.name, code: r.code ?? null });
+                        write("ревьюер " + rv.name + " оборвался по связи (" + (r.code ?? "?") + ") — повтор один раз\n");
+                        return once();
+                    }
+                    return r;
+                },
+            });
+            const started = new Map();
+            const startReviewer = (rv) => {
+                if (!started.has(rv.name)) {
+                    const p = reviewerJob(rv);
+                    p.catch(() => { /* ответ ненужного голоса: ошибку покажем, только если его ждём */ });
+                    started.set(rv.name, p);
                 }
-                else {
-                    write("проба ревьюера " + rv.name + " (" + rv.model + ") не прошла: " + pr.why + " — резерва нет\n");
-                    logEvent("review.probe.fail", { tree: key, reviewer: rv.name, model: rv.model, why: pr.why });
-                }
-            }
+                return started.get(rv.name);
+            };
+            const stopReviewer = (name) => {
+                const slot = job.id + ":" + name, c = procs.get(slot);
+                if (!c)
+                    return;
+                try { killTree(c); } catch { /* процесс уже завершился */ }
+                try { procs.delete(slot); } catch { /* нет карты — не беда */ }
+                // Отдельный блок в журнале: парсер отличит «голос не понадобился» от «голос не дал вердикта».
+                write("── ревьюер " + name + " — не понадобился: A дал «ЗА», риска нет ──\n");
+                logEvent("review.second.stop", { tree: key, id: job.id, reviewer: name });
+            };
             for (const rv of list) {
-                // Основная модель обычно бесплатная: упёрлась в лимит — тот же запуск повторяется на резерве роли.
-                const picked = await runWithFallback({
-                    role: rv.name === "B" ? "reviewB" : "review",
-                    primary: rv.model,
-                    epic: epicAgent,
-                    run: async (m) => {
-                        const once = () => runOnce({
-                            prompt,
-                            cwd: t.path,
-                            model: m,
-                            rt: rv.rt,
-                            readOnly: true,
-                            allowBash: REVIEW_BASH,
-                            maxTurns: budget.maxTurns,
-                            timeoutMs: budget.timeoutMs,
-                            onProc: (c) => procs.set(job.id, c),
-                        }).finally(() => procs.delete(job.id));
-                        const r = await once();
-                        // Оборванная связь — не замечание к коду: один повтор без правок, потом честное красное.
-                        if (!r.ok && retryableSsh(r.code, r.err)) {
-                            logEvent("review.retry", { tree: key, id: job.id, reviewer: rv.name, code: r.code ?? null });
-                            write("ревьюер " + rv.name + " оборвался по связи (" + (r.code ?? "?") + ") — повтор один раз\n");
-                            return once();
-                        }
-                        return r;
-                    },
-                });
+                // A запускает остальные голоса сразу, не дожидаясь своего вердикта.
+                if (rv.name === "A") for (const other of list) if (other !== rv) startReviewer(other);
+                const picked = await startReviewer(rv);
                 const r = picked.result;
                 if (picked.usedFallback) write("резерв ревьюера " + rv.name + ": " + picked.model + "\n");
                 answers.push({ ...rv, r });
@@ -333,6 +347,7 @@ export async function startReviewNow(key, force) {
                     firstVerdict = reviewVerdict(r.text);
                 if (rv.name === "A" && !secondOpinion({ firstVerdict, risky })) {
                     write("второй голос не нужен: A=ЗА, риск не найден, дифф " + (diff && diff.patch ? diff.patch.length : 0) + " знаков\n");
+                    for (const other of list) if (other.name !== "A") stopReviewer(other.name);
                     break;
                 }
                 if (r.err && (!r.ok || !String(r.text || "").trim()))
@@ -493,10 +508,12 @@ export function parseReview(job) {
     const blocks = log.split(/^── ревьюер /m).slice(1), votes = [];
     for (const b of blocks) {
         const head = b.slice(0, b.indexOf("\n")), ms = [...b.matchAll(/ВЕРДИКТ:\s*\**\s*(ЗА|ВОПРОСЫ|ПРОТИВ)/g)], m = ms.pop();
+        const skipped = !m && /не понадобил/.test(head);
         votes.push({
             name: head.slice(0, 1),
             model: (head.match(/·\s*(.+?)\s*$/)?.[1] || "").trim(),
             verdict: m ? m[1] : "",
+            ...(skipped ? { skipped: true, why: "A=ЗА, риска нет" } : {}),
             text: m ? b.slice(m.index).split(/\n── (ok|fail)/)[0].trim().slice(0, 4000) : "",
         });
     }
@@ -513,29 +530,32 @@ export function parseReview(job) {
     }
     // Ревьюер, который не дал вердикта (упал, упёрся в лимит), воздерживается: кворум работает по живым голосам,
     // а воздержание видно в голосах и в summary. Расхождение живых голосов по-прежнему уходит автору вопросами.
-    const missing = q.filter((v) => !v.verdict);
+    const missing = q.filter((v) => !v.verdict && !v.skipped);
     const verdict = uniq.length > 1 ? "ВОПРОСЫ" : uniq[0];
     const probe = (job.probeNotes || []).length ? "Модели кворума заменены после пробы: " + (job.probeNotes || []).join("; ") + "." : "";
     const text = [probe, q
         .map((v) => (blocks.length
-            ? "── ревьюер " + v.name + (v.model ? " · " + v.model : "") + " — ВЕРДИКТ: " + (v.verdict || "нет ответа (воздержался)") + " ──\n" + v.text
+            ? "── ревьюер " + v.name + (v.model ? " · " + v.model : "") + " — " + (v.verdict ? "ВЕРДИКТ: " + v.verdict : v.skipped ? "не понадобился" : "ВЕРДИКТ: нет ответа") + " ──\n" + v.text
             : v.text))
         .join("\n\n")].filter(Boolean).join("\n\n")
         .slice(0, 6000);
     const abstain = missing.length ? " · воздержались: " + missing.map((v) => v.name).join(", ") : "";
+    const skipped = q.filter((v) => v.skipped);
     job.review = {
-        verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict })),
+        verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict, ...(v.skipped ? { skipped: true } : {}) })),
         findings: parseReviewFindings(text, { jobId: job.id, verdict }),
         // R1: замер по каждому ревью — модель, размер, время, воздержавшиеся. По нему считается ETA и доля без вердикта.
         durationMs: job.startedAt ? Math.max(0, Date.now() - job.startedAt) : 0,
         abstain: missing.map((v) => v.name),
+        skipped: skipped.map((v) => v.name),
         size: job.reviewPlan ? job.reviewPlan.size : 0,
         tier: job.reviewPlan ? job.reviewPlan.tier : "",
         risky: !!(job.reviewPlan && job.reviewPlan.risky),
     };
     job.status = verdict === "ЗА" ? "ok" : "fail";
     logEvent("review.verdict", { tree: job.tree, id: job.id, verdict, votes: job.review.votes });
-    const votesLine = q.length > 1 ? " (кворум: " + q.map((v) => v.name + "=" + (v.verdict || "—")).join(", ") + abstain + ")" : "";
+    const skipLine = skipped.length ? " · не понадобились: " + skipped.map((v) => v.name).join(", ") : "";
+    const votesLine = q.length > 1 ? " (кворум: " + q.map((v) => v.name + "=" + (v.verdict || "—")).join(", ") + abstain + skipLine + ")" : "";
     const firstItem = (text.split("\n").find((l) => /^\s*-/.test(l)) || "").replace(/^\s*-\s*/, " · ").slice(0, 200);
     const probeLine = (job.probeNotes || []).length ? " · модели заменены: " + (job.probeNotes || []).join("; ") : "";
     job.summary = "ВЕРДИКТ: " + verdict + votesLine + probeLine + firstItem;

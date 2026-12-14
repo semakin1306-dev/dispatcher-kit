@@ -171,7 +171,8 @@ describe("процесс агента", () => {
     ])
         assert.ok(call.args.includes(f), f)
     assert.equal(call.args[call.args.indexOf("--model") + 1], "model-b"); assert.equal(call.args[call.args.indexOf("--append-system-prompt") + 1], "роль")
-    assert.deepEqual(proc.lines[0].request, { subtype: "initialize", hooks: null }, "рукопожатие — первой строкой")
+    assert.equal(proc.lines[0].request.subtype, "initialize", "рукопожатие — первой строкой")
+    assert.deepEqual(proc.lines[0].request.hooks, C.POLICY_HOOKS, "хук политики ставится при рукопожатии, а не остаётся null")
     h.send("сделай"); h.interrupt(); h.setModel("model-c")
     assert.deepEqual(proc.lines[1], { type: "user", message: { role: "user", content: "сделай" }, parent_tool_use_id: null, session_id: "" })
     assert.equal(proc.lines[2].request.subtype, "interrupt"); assert.deepEqual(proc.lines[3].request, { subtype: "set_model", model: "model-c" })
@@ -190,10 +191,35 @@ describe("процесс агента", () => {
     h.answerPermission("r1", { allow: true }); h.answerPermission("r2", { allow: false, message: "нельзя" })
     assert.deepEqual(proc.lines[4].response, { subtype: "success", request_id: "r1", response: { behavior: "allow", updatedInput: { file_path: "/w/a.ts", old_string: "a", new_string: "b" } } })
     assert.deepEqual(proc.lines[5].response.response, { behavior: "deny", message: "нельзя" })
+    // PreToolUse-хук: событие с нейтральным вводом и ответ с решением политики
+    proc.stdout.write(JSON.stringify({
+        type: "control_request",
+        request_id: "h1",
+        request: { subtype: "hook_callback", callback_id: "dispatch-policy", input: { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "git push" } } },
+    }) + "\n")
+    await new Promise((r) => setImmediate(r))
+    assert.deepEqual(events.filter((e) => e.type === "hook").map((e) => [e.id, e.name, e.kind, e.input.command]), [["h1", "Bash", "bash", "git push"]])
+    h.answerHook("h1", { deny: "git push — только диспетчерская" })
+    assert.deepEqual(proc.lines[6].response.response, { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "git push — только диспетчерская" } })
+    proc.stdout.write(JSON.stringify({
+        type: "control_request",
+        request_id: "h2",
+        request: { subtype: "hook_callback", callback_id: "dispatch-policy", input: { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } } },
+    }) + "\n")
+    await new Promise((r) => setImmediate(r))
+    h.answerHook("h2", null)
+    assert.deepEqual(proc.lines[7].response.response, {}, "мнения нет — обычный порядок разрешений")
     proc.stderr.write("предупреждение\n"); await new Promise((r) => setImmediate(r))
     proc.emit("close", 0); h.kill()
     assert.deepEqual(events.slice(-2), [{ type: "stderr", text: "предупреждение" }, { type: "exit", code: 0 }]); assert.equal(proc.killed, true)
   })
+  test("свои MCP-серверы диспетчерской идут строгим набором, а не пустым", () => {
+    const a = C.argv({ mcpServers: { dash: { command: "node", args: ["/x/mcp-dash.mjs"], env: { DASH_PORT: "1" } } } })
+    const i = a.indexOf("--mcp-config")
+    assert.ok(i >= 0 && a.includes("--strict-mcp-config"))
+    assert.deepEqual(JSON.parse(a[i + 1]), { mcpServers: { dash: { command: "node", args: ["/x/mcp-dash.mjs"], env: { DASH_PORT: "1" } } } })
+  })
+
   test("агент с узкими правами: без автоприёма правок и без пользовательских настроек", () => {
     const a = C.argv({ acceptEdits: false, userSettings: false, keepMcp: true })
     assert.ok(a.includes("--permission-mode=default") && a.includes("--setting-sources=project,local"))

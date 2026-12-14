@@ -4,8 +4,8 @@
 import path from "node:path";
 import { readJson, saveJson } from "./store.mjs";
 import { S } from "./state.mjs";
-import { DATA, DRY, logEvent } from "./config.mjs";
-import { agents, agentSession, deliver, genSlotPrompt, push, sendWhenFree, startAgent } from "./agents.mjs";
+import { DATA, DRY, logEvent, settings } from "./config.mjs";
+import { agents, agentSession, freshAgent, genSlotPrompt, push, sendWhenFree } from "./agents.mjs";
 import { syncSlot } from "./epics.mjs";
 import { git, stagingTreeSha } from "./git.mjs";
 import { snapNow } from "./snapshot.mjs";
@@ -18,6 +18,14 @@ import { MERGE_LOG_FORMAT, WAVE_LOG_FORMAT, parseWaveLog, queueState, stagedMark
 
 const { wagonPlanFile } = late("stations.mjs", ["wagonPlanFile"]);
 export const TRAINS_FILE = path.join(DATA, "trains.json");
+
+/**
+ * Новый вагон — новая сессия агента поезда. Иначе к четвёртому вагону контекст несёт все прошлые вагоны, и каждый
+ * ход перечитывает их целиком (замер по журналу: 3–6 млн токенов на ход у поездов, 70 % всего расхода).
+ * Выключить — `DASH_TRAIN_FRESH=0` или `settings.trainFreshSession: false`.
+ */
+export const trainFreshSessionOn = () =>
+    process.env.DASH_TRAIN_FRESH === "1" ? true : process.env.DASH_TRAIN_FRESH === "0" ? false : settings.trainFreshSession !== false;
 
 export function normTrainRec(v) {
     const r = v && typeof v === "object" ? v : {}, out = {};
@@ -229,17 +237,22 @@ export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
         logEvent("train.issue", { tree: t.key, wave, by });
         if (DRY)
             return { ok: true, why: "сухой режим: вагон отмечен выданным, агент не запускается" };
-        if (agentSession(t.key)) {
+        if (agentSession(t.key) && !trainFreshSessionOn()) {
             sendWhenFree(t.key, nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets: reg.presets || [] }));
             return { ok: true, why: "вагон " + wave + " отдан агенту поезда в его сессию" };
         }
         const prompt = genSlotPrompt(t.key);
         if (!prompt)
             return { ok: false, why: "стартовый промпт не собран (нет папки оркестратора эпика)" };
-        const b = await startAgent(t.key, { resume: false });
-        push(b, { id: "wagon-" + b.rev, t: "status", text: "Поезд " + t.tag + ": вагон " + wave + " (" + by + ")." });
-        deliver(b, prompt, "wagon");
-        return { ok: true, why: "вагон " + wave + " выдан агенту поезда стартовым промптом" };
+        // Вагон — новая единица работы: свежая сессия с вводной (прошлый вагон, план, тесты вагона). Память — файлы
+        // и staging, а не транскрипт прошлых вагонов: именно он раздувал контекст поезда до миллионов токенов.
+        const intro = nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets: reg.presets || [] });
+        const b = await freshAgent(t.key, intro + "\n\n" + prompt, { why: "поезд " + t.tag + ": новый вагон " + wave });
+        if (!b)
+            return { ok: false, why: "агент поезда не поднялся" };
+        push(b, { id: "wagon-" + b.rev, t: "status", text: "Поезд " + t.tag + ": вагон " + wave + " (" + by + ") — новой сессией, память в плане и staging." });
+        logEvent("train.issue.fresh", { tree: t.key, wave, by });
+        return { ok: true, why: "вагон " + wave + " выдан агенту поезда новой сессией" };
     }
     finally {
         issuing.delete(t.key);

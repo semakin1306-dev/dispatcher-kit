@@ -205,6 +205,36 @@ export function readDecision(ctx, p) {
 }
 
 /**
+ * Решение PreToolUse-хука: Claude Code спрашивает хук о каждом вызове инструмента, в том числе о том, который его
+ * собственные `permissions.allow` пропустили бы без вопроса. Опора — та же политика, что у карточки разрешения.
+ * Возврат: { deny } — запрет с причиной, { ask } — спросить человека (хук не решает за него), null — мнения нет,
+ * обычный порядок разрешений. «allow» хук не отдаёт никогда: иначе он сам стал бы обходом.
+ */
+export function hookDecision(ctx, req) {
+  const kind = req && req.kind
+  if (kind === "bash") {
+    if (ctx.role === "slot" && ctx.selfCommit) {
+      const c = commitCmdShape(req.command); if (!c.ok) return { deny: "Коммит не пропущен диспетчерской: " + c.why + ". Исправь и повтори (навык slot-commit)." }
+    }
+    if (ctx.role === "slot") { const pw = protectedBashWhy(ctx, req.command) || deployWriteWhy(req.command, (ctx.project && ctx.project.protected) || []); if (pw) return { deny: pw } }
+    if (bashAllowed(ctx, req.command)) return null
+    const why = bashDenyWhy(ctx, req.command)
+    if (ctx.full) return why ? { deny: why } : null // при полных разрешениях политика решает сама, как в карточке
+    return { ask: why || "" }
+  }
+  if (kind === "write" || kind === "edit") {
+    const d = editDecision(ctx, req.path)
+    if (d === "allow") return null
+    return ctx.full ? { deny: d.deny } : { ask: d.deny || "" }
+  }
+  if (kind === "read" || kind === "search") {
+    const d = readDecision(ctx, req.path)
+    return d === "allow" ? null : { deny: d.deny }
+  }
+  return null
+}
+
+/**
  * Решение по запросу разрешения. req — нейтральный: { kind, command?, path? }.
  * Коммит агента слота с -a, -A или --no-verify — отказ с причиной всегда (строку Wave ставит хук commit-msg, без хука её нет).
  * Без полных разрешений остальное — человеку (null).

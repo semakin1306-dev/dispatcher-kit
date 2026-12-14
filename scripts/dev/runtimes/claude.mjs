@@ -37,13 +37,16 @@ export function probe(o = {}) {
 // ───────────────────────────── флаги и протокол ─────────────────────────────
 
 /** Флаги постоянного процесса агента. */
-export function argv({ model = "", resume = null, systemPrompt = "", acceptEdits = true, userSettings = true, addDirs = [], keepMcp = false } = {}) {
+export function argv({ model = "", resume = null, systemPrompt = "", acceptEdits = true, userSettings = true, addDirs = [], keepMcp = false, mcpServers = null } = {}) {
   const args = ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--permission-prompt-tool=stdio",
     "--setting-sources=" + (userSettings ? "user,project,local" : "project,local"),
     "--permission-mode=" + (acceptEdits ? "acceptEdits" : "default"), "--include-partial-messages"]
   if (resume) args.push("--resume=" + resume)
   // Описания чужих MCP-серверов — тысячи токенов на каждый ход; набор задаётся при старте, смена посреди сессии сбрасывает кеш.
-  if (!keepMcp) args.push("--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}')
+  // Свои серверы диспетчерской (dash) подключаются строго этим набором: пользовательские MCP остаются за бортом.
+  const own = mcpServers && typeof mcpServers === "object" ? Object.keys(mcpServers) : []
+  if (own.length) args.push("--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers }))
+  else if (!keepMcp) args.push("--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}')
   if (model) args.push("--model", model)
   for (const d of addDirs) args.push("--add-dir", fwd(d))
   if (systemPrompt) args.push("--append-system-prompt", systemPrompt)
@@ -54,9 +57,18 @@ const fwd = (p) => String(p).replace(/\\/g, "/")
 let seq = 0
 const rid = (p) => p + Date.now().toString(36) + (++seq)
 
+/**
+ * Хук PreToolUse, который диспетчерская ставит при рукопожатии. Claude Code спрашивает его о каждом вызове инструмента,
+ * включая те, что его собственные `permissions.allow` пропустили бы молча, — иначе опасная команда обходила проверку
+ * (README, «С какими настройками запускаются агенты»). Решает та же политика, что у карточки разрешения.
+ */
+export const POLICY_HOOKS = {
+  PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|NotebookRead|Grep|Glob", hookCallbackIds: ["dispatch-policy"] }],
+}
+
 /** Строки протокола (то, что пишется в stdin процесса). */
 export const proto = {
-  init: () => ({ type: "control_request", request_id: rid("init_"), request: { subtype: "initialize", hooks: null } }),
+  init: (hooks = POLICY_HOOKS) => ({ type: "control_request", request_id: rid("init_"), request: { subtype: "initialize", hooks } }),
   user: (text) => ({
     type: "user",
     message: { role: "user", content: text },
@@ -75,6 +87,15 @@ export const proto = {
         : { behavior: "deny", message: message || "Отклонено в диспетчерской" },
     },
   }),
+  /** Ответ на PreToolUse-хук: { deny } / { ask } / {} — мнения нет. */
+  hook: (requestId, d = {}) => {
+    const out = d && d.deny
+      ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: d.deny } }
+      : d && d.ask
+        ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: d.ask || undefined } }
+        : {}
+    return { type: "control_response", response: { subtype: "success", request_id: requestId, response: out } }
+  },
 }
 
 // ───────────────────────────── инструменты ─────────────────────────────
@@ -150,6 +171,12 @@ export function parseLine(m, st = newParseState()) {
     st.raw.set(m.request_id, m.request.input)
     return [{ type: "permission", id: m.request_id, name: tool, kind: toolKind(tool), input: neutralInput(tool, m.request.input) }]
   }
+  // Хука зовут и на тот вызов, который разрешающие правила Claude Code иначе пропустили бы без вопроса.
+  if (m.type === "control_request" && m.request && m.request.subtype === "hook_callback") {
+    const input = m.request.input || {}, tool = input.tool_name || ""
+    st.raw.set(m.request_id, input.tool_input)
+    return [{ type: "hook", id: m.request_id, callback: m.request.callback_id, name: tool, kind: toolKind(tool), input: neutralInput(tool, input.tool_input) }]
+  }
   return []
 }
 
@@ -192,6 +219,7 @@ export function start(opts, { spawn, kill = (p) => p && p.kill(), onEvent }) {
     interrupt: () => write(proto.interrupt()),
     setModel: (model) => write(proto.setModel(model)),
     answerPermission: (id, d) => { write(proto.permission(id, d, st.raw.get(id))); st.raw.delete(id) },
+    answerHook: (id, d) => { write(proto.hook(id, d)); st.raw.delete(id) },
     kill: () => kill(proc),
   }
 }

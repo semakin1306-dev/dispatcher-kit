@@ -40,8 +40,9 @@ export function chainFor(role, primary, epic = {}) {
  * «по существу» (не лимит) останавливает цепочку: резерв — страховка от квоты, а не от плохого ответа.
  * @returns {Promise<{ result: object, model: string, usedFallback: boolean, tried: string[] }>}
  */
-export async function runWithFallback({ role, primary, epic = {}, run }) {
+export async function runWithFallback({ role, primary, epic = {}, run, useDefault = false }) {
     const chain = chainFor(role, primary, epic);
+    if (useDefault && !primary) chain.unshift("");
     const tried = [];
     let last = { ok: false, text: "", err: "нет модели" };
     for (const model of chain) {

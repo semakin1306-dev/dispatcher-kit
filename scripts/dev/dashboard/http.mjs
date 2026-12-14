@@ -49,17 +49,18 @@ import {
     startAgent,
     stopAgent,
 } from "./agents.mjs";
-import { autoChain, autoRan, frozenAfterCommit, jobsForState, narrowBySuites } from "./autochain.mjs";
+import { autoChain, autoRan, autoTrainActive, frozenAfterCommit, jobsForState, manualChain, narrowBySuites, startManualChain } from "./autochain.mjs";
 import { issueWagon, markLanded } from "./trains.mjs";
 import { isTrain, normWave } from "./train-rules.mjs";
 import { SENSITIVE, branchChanges, fileDiff, graphCaches, graphData, safeRel, withTrailer, workChanges } from "./changes.mjs";
-import { ANSI, DATA, DRY, FINAL, HERE, PORT, ROOT, SETTINGS_FILE, TOKEN, logEvent, logPath, settings } from "./config.mjs";
+import { ANSI, DATA, DRY, EVENTS_JSONL, FINAL, HERE, PORT, ROOT, SETTINGS_FILE, TOKEN, logEvent, logPath, settings } from "./config.mjs";
 import { S } from "./state.mjs";
 import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { restartSpawnArgs } from "./restart-rules.mjs";
 import { brief } from "./epic-journal.mjs";
 import { autoOwnerToggle, autoOwnerUntil } from "./auto-owner.mjs";
-import { epicJournalOp, epicProgressOp } from "./epic-progress.mjs";
+import { epicJournalOp, epicProgressOp, readEventsSince } from "./epic-progress.mjs";
+import { TOKEN_WINDOW_DAYS, tokenStatsOf } from "./token-stats.mjs";
 import { retroGet, retroStart } from "./retro.mjs";
 import { dispatcherState, dispatcherSend, dispatcherRunNow } from "./dispatcher-agent.mjs";
 import { isDesk } from "./desk-rules.mjs";
@@ -110,7 +111,7 @@ import { recentNotes, startReview } from "./review.mjs";
 import { catalog as agentSettingsCatalog, save as saveAgentSettings, setEpicAgent as setAgentEpicAgent, setSlotModel as setAgentSlotModel } from "./agent-settings.mjs";
 import { annotGet, annotPost, ownerAnswer } from "./annot.mjs";
 import { backlogHttp, retroTriageBrief } from "./backlog.mjs";
-import { enqueue, enqueueChecked, killTree, procs, publicJob, pumpAll, queues, save } from "./runner.mjs";
+import { enqueue, enqueueChecked, killJobProcs, killTree, procs, publicJob, pumpAll, queues, save } from "./runner.mjs";
 import { dropSnap, kick, markMergedNow, rebuild, rebuildOne, rebuildingNow, snapNow, touchSnap, rebuildState } from "./snapshot.mjs";
 import { bumpVer, sseClients, sseOpen, stateVerNow } from "./events.mjs";
 import { digestBrief, digestStats } from "./digest-ledger.mjs";
@@ -146,20 +147,33 @@ export const send = (res, code, body, type = "application/json; charset=utf-8") 
  */
 export const readBody = (req) => new Promise((r) => {
     req.setEncoding("utf8");
-    let b = "";
+    let b = "", done = false;
+    const finish = (v) => {
+        if (done)
+            return;
+        done = true;
+        r(v);
+    };
     req.on("data", (d) => {
+        if (done)
+            return;
         b += d;
-        if (b.length > 20000)
+        if (b.length > 20000) {
+            finish({});
             req.destroy();
+        }
     });
     req.on("end", () => {
         try {
-            r(JSON.parse(b || "{}"));
+            finish(JSON.parse(b || "{}"));
         }
         catch {
-            r({});
+            finish({});
         }
     });
+    req.on("error", () => finish({}));
+    req.on("aborted", () => finish({}));
+    req.on("close", () => finish({}));
 });
 
 /**
@@ -167,6 +181,17 @@ export const readBody = (req) => new Promise((r) => {
  * разрешается в 127.0.0.1, пришлёт свой Host, и сервер её не обслужит.
  */
 export const okHost = (req) => [`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(req.headers.host || "");
+
+/** Токены по слотам за окно: журнал читается не чаще раза в минуту — страница опрашивает состояние часто. */
+let tokenCache = { at: 0, data: null };
+async function tokenStatsCached(now = Date.now()) {
+    if (tokenCache.data && now - tokenCache.at < 60e3)
+        return tokenCache.data;
+    const since = now - TOKEN_WINDOW_DAYS * 86400e3;
+    const events = await readEventsSince(EVENTS_JSONL, since).catch(() => []);
+    tokenCache = { at: now, data: tokenStatsOf(events, now) };
+    return tokenCache.data;
+}
 
 // Идущий безопасный перезапуск (кнопка «Перезапуск»): второй поверх первого не запускается.
 const safeRestart = { pid: 0, at: 0 };
@@ -484,10 +509,10 @@ export async function api(req, res, url) {
                 const film = /\.zip$/i.test(name)
                     ? `<a class="rec" href="${href}" target="_blank" rel="noopener">🎞 кадры действий <small>без ожидания загрузки</small></a>`
                     : "";
-                return `<a class="rec" href="${q(f)}" target="_blank" rel="noopener">${kind} <small>${name}</small></a>` + film;
+                return `<a class="rec" href="${q(f)}" target="_blank" rel="noopener">${kind} <small>${h(name)}</small></a>` + film;
             };
             const body = [...byTest.entries()]
-                .map(([test, fs2]) => `<section><h4>${test}</h4>${fs2.map(row).join("")}</section>`)
+                .map(([test, fs2]) => `<section><h4>${h(test)}</h4>${fs2.map(row).join("")}</section>`)
                 .join("\n");
             const style =
                 "<style>body{background:#14161a;color:#e6e8eb;font:14px system-ui;padding:16px}" +
@@ -502,10 +527,11 @@ export async function api(req, res, url) {
                 ".chk ol{margin:8px 0 0 18px;padding:0;color:#c9ced6}" +
                 ".chk li{margin:5px 0;font-size:12.5px}" +
                 ".chk .exp{color:#9aa3ad}</style>";
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
             return res.end(
-                "<!doctype html><meta charset=utf-8><title>Записи " + wave + "</title>" +
+                "<!doctype html><meta charset=utf-8><title>Записи " + h(wave) + "</title>" +
                 style +
-                "<h3>" + wave + ": записей " + files.length + "</h3>" +
+                "<h3>" + h(wave) + ": записей " + files.length + "</h3>" +
                 checkHtml +
                 (body || "<p>Записей нет</p>"),
             );
@@ -727,9 +753,10 @@ document.addEventListener("click", async (e) => {
             items.push({ f, cap: cap || "экран" });
             if (items.length >= 120) break;
         }
+        const h = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
         const q = (f) => "/api/accept-frame?t=" + encodeURIComponent(TOKEN) + "&z=" + encodeURIComponent(z) + "&f=" + encodeURIComponent(f);
         const body = items.map((x, i) => {
-            const cap = x.cap.replace(/[<>&]/g, "");
+            const cap = h(x.cap);
             return `<figure><figcaption>${i + 1}. ${cap}</figcaption><a href="${q(x.f)}" target="_blank"><img loading="lazy" src="${q(x.f)}"></a></figure>`;
         }).join("\n");
         const style =
@@ -739,7 +766,7 @@ document.addEventListener("click", async (e) => {
             "figcaption{color:#9aa3ad;margin-bottom:4px}</style>";
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
         return res.end(
-            "<!doctype html><meta charset=utf-8><title>Кадры " + z + "</title>" +
+            "<!doctype html><meta charset=utf-8><title>Кадры " + h(z) + "</title>" +
             style +
             "<h3>Кадры действий: " + items.length + "</h3>" +
             (body || "<p>Кадров нет</p>"),
@@ -785,7 +812,8 @@ document.addEventListener("click", async (e) => {
         const { pl } = snapNow(), mine = (t) => !t.epic || t.epic === VIEW, trees = snapNow().trees.filter(mine);
         const running = new Set(jobList().filter((j) => j.status === "running").map((j) => j.tree));
         const jobsNow = jobsForState(), ctx = { inbox: inboxPublic(), reqs: testReqsPublic() };
-        const views = trees.map((t) => ({ ...t, ...treeView(t, ctx), running: running.has(t.key), presets: PRESETS[t.key] || [], defaultWave: t.wave }));
+        const tokens = await tokenStatsCached();
+        const views = trees.map((t) => ({ ...t, ...treeView(t, ctx), running: running.has(t.key), presets: PRESETS[t.key] || [], defaultWave: t.wave, tokens: tokens.byKey[t.key] || null }));
         return send(res, 200, {
             ...projectPublic(),
             now: Date.now(),
@@ -804,6 +832,7 @@ document.addEventListener("click", async (e) => {
             trees: views,
             gantt: ganttView(views, VIEW, ctx),
             pipeline: { ...pl, pushDeploys: !!PROJECT.release.prod.pushDeploys },
+            tokens: { days: TOKEN_WINDOW_DAYS, total: tokens.total, byKey: Object.fromEntries(trees.map((t) => [t.key, tokens.byKey[t.key] || null])) },
             jobs: jobsNow.map((j) => {
                 const p = publicJob(j);
                 // у законченных прогонов служебные поля странице не нужны — ответ /api/state меньше
@@ -1328,7 +1357,7 @@ document.addEventListener("click", async (e) => {
             kick(50);
             if (j.runOn)
                 await shardApi().slotCancel(j.id, j.runOn).catch(() => { });
-            killTree(procs.get(j.id));
+            killJobProcs(j.id);
         }
         return send(res, 200, { ok: true });
     }
@@ -1487,7 +1516,7 @@ document.addEventListener("click", async (e) => {
                     if (j.status === "running") {
                         if (j.runOn)
                             shardApi().slotCancel(j.id, j.runOn).catch(() => { });
-                        killTree(procs.get(j.id));
+                        killJobProcs(j.id);
                     }
                 }
                 n++;
@@ -1513,24 +1542,22 @@ document.addEventListener("click", async (e) => {
             const off = { ...(settings.autoTrainOff || {}) };
             if (b.on)
                 delete off[key];
-            else
+            else {
                 off[key] = Date.now();
+                manualChain.delete(key);
+            }
             settings.autoTrainOff = off;
             saveJson(SETTINGS_FILE, settings);
             logEvent("autochain.toggle", { tree: key, on: b.on });
             if (!b.on)
                 return send(res, 200, { ok: true, on: false, message: "Автопоезд ветки выключен: станции, коммит и поезд — вручную" });
         }
-        // Кнопка владельца: забыть, какие станции автопоезд уже ставил на этой ветке, и прогнать его один раз, даже если
-        // общий автопоезд выключен; общий переключатель возвращается, когда проход закончен.
+        // Кнопка владельца: забыть, какие станции автопоезд уже ставил на этой ветке, и прогнать его один раз для этой
+        // волны без изменения глобальной настройки settings.autoTrain.
         for (const k of [...autoRan])
             if (k.startsWith(key + "|chain|"))
                 autoRan.delete(k);
-        const was = settings.autoTrain;
-        settings.autoTrain = true;
-        autoChain(key, "кнопка владельца").finally(() => {
-            settings.autoTrain = was;
-        });
+        startManualChain(key, "кнопка владельца").catch((e) => console.error("автопоезд:", e.message));
         return send(res, 200, { ok: true, message: "Автопоезд пошёл с первой непройденной станции; доедет до коммита (если автокоммит включён), влив — за вами" });
     }
     if (url.pathname === "/api/train-wagon") {
@@ -1720,7 +1747,16 @@ document.addEventListener("click", async (e) => {
         const [cmd, args] = restartSpawnArgs({ node: process.execPath, script: path.join(HERE, "..", "..", "..", "tools", "restart-dashboard.mjs"),
             prefix: process.env.DASH_RESTART_SPAWN || "", reason: "безопасный перезапуск (" + by + ")", waitMin });
         const log = fs.openSync(path.join(DATA, "restart.log"), "a");
-        const c = spawnChild(cmd, args, { cwd: path.join(HERE, "..", "..", ".."), detached: true, stdio: ["ignore", log, log], env: process.env, windowsHide: true });
+        let c;
+        try {
+            c = spawnChild(cmd, args, { cwd: path.join(HERE, "..", "..", ".."), detached: true, stdio: ["ignore", log, log], env: process.env, windowsHide: true });
+        }
+        finally {
+            try {
+                fs.closeSync(log);
+            }
+            catch { /* уже закрыт */ }
+        }
         c.on("error", (e) => console.error("безопасный перезапуск:", e.message));
         c.unref();
         Object.assign(safeRestart, { pid: c.pid || 0, at: Date.now() });
@@ -1839,7 +1875,16 @@ document.addEventListener("click", async (e) => {
             if (hygieneNow.running)
                 return send(res, 409, { error: "уборка уже идёт" });
             hygieneNow.running = true;
-            const p = await hygieneRefresh({ keep });
+            // План строится до фоновой уборки: если `git worktree list` упал, флаг нельзя оставлять поднятым, иначе
+            // кнопка навсегда отвечает «уборка уже идёт» до перезапуска сервера.
+            let p;
+            try {
+                p = await hygieneRefresh({ keep });
+            }
+            catch (e) {
+                hygieneNow.running = false;
+                throw e;
+            }
             logEvent("hygiene.run", { extra: p.extra.length, by: BY_PAGE });
             hygieneRun(p).then((r) => {
                 logEvent("hygiene.done", { removed: r.removed, branches: r.branches, stashed: r.stashed, failed: r.failed });
@@ -1902,7 +1947,7 @@ document.addEventListener("click", async (e) => {
         const k = `${tree.key}|${br}`;
         markStage(k, b.stage, b.value, b.note);
         logEvent("stage.mark", { tree: tree.key, stage: b.stage, value: b.value ?? null, note: !!b.note, by: BY_PAGE });
-        if (b.stage === "review" && b.value === true && settings.autoTrain)
+        if (b.stage === "review" && b.value === true && autoTrainActive(tree.key))
             setTimeout(() => autoChain(tree.key, "ревью принято вручную").catch((e) => console.error("автопоезд:", e.message)), 1500);
         await withGitPriority(() => rebuildOne(tree.key)).catch(() => { });
         // Если в это время шла полная сборка снимка, она могла взять отметку до нажатия и затереть её — пересобрать
@@ -2077,7 +2122,7 @@ document.addEventListener("click", async (e) => {
                             if (j.status === "running") {
                                 if (j.runOn)
                                     shardApi().slotCancel(j.id, j.runOn).catch(() => { });
-                                killTree(procs.get(j.id));
+                                killJobProcs(j.id);
                             }
                         }
                     }

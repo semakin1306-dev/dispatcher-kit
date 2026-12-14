@@ -13,11 +13,11 @@ const { S } = await import("./state.mjs");
 const { orchAmbiguity } = await import("./http.mjs");
 
 test("два эпика и запрос без эпика — неоднозначно (ночь 27.11); эпик назван или эпик один — однозначно", () => {
-    S.EPICS = [{ id: "cpa-scaleo-night", slots: [] }, { id: "cpa-scaleo-main", slots: [] }];
+    S.EPICS = [{ id: "demo-epic-night", slots: [] }, { id: "demo-epic-main", slots: [] }];
     const req = (h = {}) => ({ headers: h }), u = (q = "") => new URL("http://127.0.0.1/api/agent/send" + q);
-    assert.match(orchAmbiguity(req(), u()), /неоднозначен: открыто эпиков 2 \(cpa-scaleo-night, cpa-scaleo-main\).*orchestrator@<эпик>/);
-    assert.equal(orchAmbiguity(req(), u("?epic=cpa-scaleo-main")), "");
-    assert.equal(orchAmbiguity(req({ "x-dash-epic": "cpa-scaleo-night" }), u()), "", "страница шлёт свой эпик заголовком");
+    assert.match(orchAmbiguity(req(), u()), /неоднозначен: открыто эпиков 2 \(demo-epic-night, demo-epic-main\).*orchestrator@<эпик>/);
+    assert.equal(orchAmbiguity(req(), u("?epic=demo-epic-main")), "");
+    assert.equal(orchAmbiguity(req({ "x-dash-epic": "demo-epic-night" }), u()), "", "страница шлёт свой эпик заголовком");
     assert.notEqual(orchAmbiguity(req(), u("?epic=нет-такого")), "", "неизвестный эпик — не назван");
     S.EPICS = [{ id: "one", slots: [] }];
     assert.equal(orchAmbiguity(req(), u()), "");

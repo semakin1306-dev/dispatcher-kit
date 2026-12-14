@@ -13,6 +13,12 @@ import { SIDEBAR } from "./chat.js";
 import { drawOrderLinks, orderMapHtml } from "./ordermap.js";
 import { ganttHtml, modeSeg, orderMode } from "./gantt.js";
 
+/** Токены коротко: 12,3 тыс., 4,5 млн — как в «Ходе эпика». */
+const tokShort = (n) => {
+    const v = Math.max(0, Number(n) || 0);
+    return v >= 1e6 ? (v / 1e6).toFixed(1).replace(".", ",") + " млн" : v >= 1e3 ? (v / 1e3).toFixed(1).replace(".", ",") + " тыс." : String(Math.round(v));
+};
+
 export function renderOrderMap() {
     const el = $("ordermap");
     if (!el)
@@ -669,7 +675,7 @@ function line(t) {
       <div class="lhead">
       <div class="ttl n">${agentIcon(t.color, agentState(t.key), 20)} ${esc(t.tag)} · ${esc(t.title)}</div>
       <div class="who"><div class="br" title="${esc(t.branch)}">${esc(t.branch)}</div>${summaryRow(t)}</div>
-        <div class="chips pills">${extraChips(t)}${staleChip(t)}${t.dirtyTracked ? `<span class="chip queued" title="изменённых отслеживаемых файлов">✎ ${t.dirtyTracked}</span>` : ""}${t.dirtyUntracked ? `<span class="chip" title="новых файлов">+${t.dirtyUntracked}</span>` : ""}${mine ? `<span data-act="log" data-id="${mine.id}" style="cursor:pointer" title="${esc(mine.label)}">${chipOf(mine)}</span>` : ""}</div>
+        <div class="chips pills">${extraChips(t)}${t.tokens && t.tokens.turns ? `<span class="chip" title="${esc("Токены агента за " + (S.tokens && S.tokens.days || 7) + " дн: ходов " + t.tokens.turns + ", вход " + tokShort(t.tokens.in + t.tokens.cr + t.tokens.cw) + ", ответ " + tokShort(t.tokens.out) + ", контекст на ход в среднем " + tokShort(t.tokens.ctxAvg) + ", максимум " + tokShort(t.tokens.ctxMax))}">Σ ${tokShort(t.tokens.tokens)}</span>` : ""}${staleChip(t)}${t.dirtyTracked ? `<span class="chip queued" title="изменённых отслеживаемых файлов">✎ ${t.dirtyTracked}</span>` : ""}${t.dirtyUntracked ? `<span class="chip" title="новых файлов">+${t.dirtyUntracked}</span>` : ""}${mine ? `<span data-act="log" data-id="${mine.id}" style="cursor:pointer" title="${esc(mine.label)}">${chipOf(mine)}</span>` : ""}</div>
       <div class="acts">${t.hasCode === false && !orch ? (n && n.act === "train-wagon" ? wagonLaunchBtn(t) : "") : buildBtn(t) + presets + stageBtn}${changesBtn(t)}${t.verdict && t.verdict.merged && !(t.train && (t.wagonsView || []).some((w) => w.tone !== "done")) ? `<button class="sm" data-act="archive" data-tree="${esc(t.key)}" title="Ветка влита: убрать папку слота (node_modules, сборка), ветка и запись в реестре останутся">🗄 В архив</button>` : ""}${!orch && !t.readOnly && !(t.verdict && t.verdict.merged) ? autoTrainSwitch(t) : ""}${!orch && !t.readOnly && t.ahead > 0 ? `<button class="sm ghost ${PENDING.has("reset|" + t.key) ? "busy" : ""}" data-act="slotreset" data-tree="${esc(t.key)}" title="Сбросить ветку слота на staging: снять свои коммиты (тег-страховка backup/… на старый коммит), на всех машинах. Сначала покажет план; агент должен быть остановлен, прогонов и несохранённого — нет">↺ Сбросить…</button>` : ""}<button class="sm ghost" data-act="focus" data-tree="${esc(t.key)}" title="Фокус: только эта ветка (клавиша f)">⛶</button><button class="sm ghost" data-act="toggle" data-tree="${esc(t.key)}">${open ? "Свернуть ▲" : "Подробнее ▼"}</button></div>
       </div>
       <div class="lrail">${orch ? `<div class="orchrow">Окно оркестратора: эпик, его план, общие файлы. Станций у него нет — это не волна.</div>` : t.train ? track(t) + trainQueue(t) : track(t)}</div>

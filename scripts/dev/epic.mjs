@@ -963,6 +963,15 @@ else if (cmd === "close") {
                 console.log("· папка не из папки слотов диспетчерской — оставлена (" + name + "): " + p);
                 continue;
             }
+            // Отсоединённый HEAD: ветки нет, и коммиты держит только рефлог этой папки — remove унёс бы и его.
+            const head = git(p, "rev-parse", "--abbrev-ref", "HEAD");
+            if (head.status === 0 && head.stdout.trim() === "HEAD") {
+                const n = git(p, "rev-list", "--count", "HEAD", "--not", "--branches");
+                if (n.status !== 0 || Number(n.stdout.trim() || 0) !== 0) {
+                    console.log("· папка на detached HEAD" + (n.status === 0 ? " с коммитами вне веток" : " — коммиты не посчитать") + " — оставлена (" + name + "): " + p);
+                    continue;
+                }
+            }
             const r = git(MAIN, "worktree", "remove", p);
             console.log(r.status === 0 ? "✓ папка убрана: " + p : "✗ папка осталась (" + (r.stderr || "").trim().split("\n")[0] + "): " + p);
         }

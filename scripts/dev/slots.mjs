@@ -10,6 +10,7 @@ import os from "node:os"
 import path from "node:path"
 import { HOME, fwd, loadProject } from "./project.mjs"
 import { toClaudeRules } from "./runtimes/claude-policy.mjs"
+import { readJson, writeJsonSync } from "./dashboard/store.mjs"
 
 export { HOME, fwd }
 /** Прежнее имя дома диспетчерской; оставлено для модулей, которые его читают. */
@@ -62,14 +63,12 @@ export const EPIC_FILE = process.env.DASH_EPIC_FILE || path.join(WT, "_epics", "
 export function saveEpics(reg) {
   fs.mkdirSync(path.dirname(EPIC_FILE), { recursive: true })
   if (fs.existsSync(EPIC_FILE)) fs.copyFileSync(EPIC_FILE, EPIC_FILE + ".prev")
-  const tmp = EPIC_FILE + ".tmp"
-  fs.writeFileSync(tmp, JSON.stringify(reg, null, 2) + "\n")
-  fs.renameSync(tmp, EPIC_FILE)
+  writeJsonSync(EPIC_FILE, reg, { space: 2, nl: true })
 }
 
-/** Реестр эпиков. Файла ещё нет — пустой реестр; при чтении ничего не пишется. */
+/** Реестр эпиков. Файла ещё нет — пустой реестр; при чтении ничего не пишется, а битый файл откладывается как .corrupt-*. */
 export function loadEpics() {
-  try { return JSON.parse(fs.readFileSync(EPIC_FILE, "utf8")) } catch { return { active: null, epics: [] } }
+  return readJson(EPIC_FILE, { active: null, epics: [] })
 }
 
 /** Активный эпик: названный в реестре, иначе первый открытый, иначе первый; в пустом реестре — null. */

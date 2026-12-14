@@ -1,0 +1,202 @@
+// autochain-manual.test.mjs — POST /api/autochain при выключенном settings.autoTrain не трогает глобальную настройку.
+import { test, after } from "node:test"
+import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
+import { execFileSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dash-autochain-manual-"))
+process.env.DASH_DATA = path.join(TMP, "data")
+fs.mkdirSync(path.join(process.env.DASH_DATA, "logs"), { recursive: true })
+after(async () => {
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+        const busy = manualChain.size > 0 || procs.size > 0 || jobList().some((j) => ["running", "queued", "waiting"].includes(j.status))
+        if (!busy) break
+        await new Promise((r) => setTimeout(r, 30))
+    }
+    for (const q of resultQ.values()) clearTimeout(q.timer)
+    resultQ.clear()
+    manualChain.clear()
+    await settled()
+    fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+})
+
+await import("./wiring.mjs")
+const { jobList, loadJobs } = await import("./jobs.mjs")
+const { loadInbox } = await import("./inbox.mjs")
+const { loadStationMarks, loadSummaries } = await import("./stations.mjs")
+loadJobs([])
+loadInbox()
+loadStationMarks()
+loadSummaries()
+const { settings, SETTINGS_FILE, TOKEN } = await import("./config.mjs")
+const { settled } = await import("./store.mjs")
+const { TREES } = await import("./trees.mjs")
+const { rebuildOne } = await import("./snapshot.mjs")
+const { enqueue, procs } = await import("./runner.mjs")
+const { resultQ } = await import("./relay.mjs")
+const { autoChain, autoRan, autoTrain, autoTrainActive, manualChain, nextHint, startManualChain, stuckTold } = await import("./autochain.mjs")
+const { api } = await import("./http.mjs")
+
+// Временный git-репозиторий для слота, чтобы autoChain дошёл до асинхронного rebuildOne().
+const repo = path.join(TMP, "slot-repo")
+fs.mkdirSync(repo)
+const g = (...a) => execFileSync("git", a, { cwd: repo, encoding: "utf8" })
+g("init", "-q", "-b", "staging")
+g("config", "user.email", "t@t")
+g("config", "user.name", "t")
+fs.writeFileSync(path.join(repo, "a.txt"), "1\n")
+g("add", ".")
+g("commit", "-qm", "init")
+g("checkout", "-qb", "dev/wv-0001-demo")
+
+function postApi(pathname, body) {
+    return new Promise((resolve) => {
+        const req = new EventEmitter()
+        req.method = "POST"
+        req.url = pathname
+        req.headers = { host: "127.0.0.1:4777", "x-dash-token": TOKEN }
+        req.setEncoding = () => {}
+        req.destroy = () => {}
+        const res = new EventEmitter()
+        res.code = 0
+        res.headers = {}
+        res.body = ""
+        res.writeHead = (c, h) => { res.code = c; res.headers = h || {} }
+        res.end = (s) => {
+            res.body = String(s || "")
+            res.emit("finish")
+            resolve({ code: res.code, json: JSON.parse(res.body || "{}") })
+        }
+        api(req, res, new URL("http://127.0.0.1:4777" + pathname))
+        queueMicrotask(() => {
+            req.emit("data", JSON.stringify(body))
+            req.emit("end")
+        })
+    })
+}
+
+test("POST /api/autochain при settings.autoTrain === false не меняет настройку, и /api/settings пишет false", async () => {
+    settings.autoTrain = false
+    const key = "slot-manual-1"
+    TREES.push({ key, kind: "slot", tag: "S1", path: repo, readOnly: false })
+    try {
+        const r1 = await postApi("/api/autochain", { tree: key })
+        assert.equal(r1.code, 200)
+        // Сразу после ответа autoChain ещё в полёте (ждёт rebuildOne): глобальная настройка должна остаться false.
+        assert.equal(settings.autoTrain, false, "settings.autoTrain не должен становиться true во время хода /api/autochain")
+        const r2 = await postApi("/api/settings", { autoCommit: false })
+        assert.equal(r2.code, 200)
+        assert.equal(r2.json.settings.autoTrain, false, "ответ /api/settings не должен содержать autoTrain: true")
+        await settled()
+        const onDisk = JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8"))
+        assert.equal(onDisk.autoTrain, false, "на диск в settings.json должно записаться autoTrain: false")
+        // Дождаться завершения autoChain, чтобы не оставлять git-подпроцессов в TMP.
+        const end = Date.now() + 5000
+        while (Date.now() < end && manualChain.has(key))
+            await new Promise((r) => setTimeout(r, 20))
+        assert.equal(manualChain.has(key), false, "без кода цепочка должна завершиться и снять метку")
+    }
+    finally {
+        const idx = TREES.findIndex((t) => t.key === key)
+        if (idx >= 0) TREES.splice(idx, 1)
+    }
+})
+
+test("manualChain действует только на выбранный слот и виден в autoTrainActive и nextHint", () => {
+    settings.autoTrain = false
+    manualChain.add("slot-a")
+    try {
+        assert.equal(autoTrainActive("slot-a"), true)
+        assert.equal(autoTrainActive("slot-b"), false)
+        const base = { verdict: { build: "ok", guards: "none", tests: "none", regress: "none" }, stages: [] }
+        assert.match(nextHint({ key: "slot-a", ...base }), /дашборд запустит сам/)
+        assert.match(nextHint({ key: "slot-b", ...base }), /запустит владелец/)
+    }
+    finally {
+        manualChain.delete("slot-a")
+    }
+})
+
+test("manualChain: при тупике (chain.stuck) метка снимается, чтобы не оставлять скрытый автопоезд", async () => {
+    settings.autoTrain = false
+    const key = "slot-stuck-1"
+    const webFile = path.join(repo, "apps", "web", "x.js")
+    fs.mkdirSync(path.dirname(webFile), { recursive: true })
+    fs.writeFileSync(webFile, "export const x = 1\n")
+    TREES.push({ key, kind: "slot", tag: "S2", path: repo, readOnly: false })
+    try {
+        const snap = await rebuildOne(key)
+        assert.ok(snap && snap.hasCode && snap.fp, "слот с правкой в apps/web должен иметь hasCode и fp")
+        // Имитируем тупик: станцию guards на этом коде уже пробовали, итога нет → once("guards") вернёт false.
+        autoRan.add(key + "|chain|" + snap.fp + "|guards")
+        await startManualChain(key, "тест тупика")
+        assert.equal(manualChain.has(key), false, "при тупике chain.stuck метка manualChain должна быть снята")
+        assert.equal(autoTrainActive(key), false)
+        assert.ok([...stuckTold].some((k) => k.startsWith(key + "|stuck|")), "должен сработать noteStuck")
+    }
+    finally {
+        manualChain.delete(key)
+        const idx = TREES.findIndex((t) => t.key === key)
+        if (idx >= 0) TREES.splice(idx, 1)
+        fs.rmSync(path.join(repo, "apps"), { recursive: true, force: true })
+    }
+})
+
+test("manualChain: во время идущего прогона метка стоит, по завершении красного прогона — снимается", async () => {
+    settings.autoTrain = false
+    const key = "slot-run-1"
+    TREES.push({ key, kind: "slot", tag: "S3", path: repo, readOnly: false })
+    let releaseFail = null
+    try {
+        // 1. Запускаем реальный прогон через runner.mjs, который сначала висит в running, а затем падает (fail).
+        const job = await enqueue({
+            treeKey: key,
+            cwd: repo,
+            label: "Красный прогон",
+            taskId: "lint",
+            steps: [{ show: "fail", cwd: repo, js: () => new Promise((_, rej) => { releaseFail = () => rej(new Error("красный прогон")) }) }],
+        })
+        const waitRun = Date.now() + 3000
+        while (Date.now() < waitRun && !releaseFail)
+            await new Promise((r) => setTimeout(r, 15))
+        assert.equal(job.status, "running")
+        assert.equal(typeof releaseFail, "function")
+
+        // 2. Пока прогон идёт, startManualChain откладывает шаг и сохраняет метку manualChain.
+        await startManualChain(key, "тест идущего прогона")
+        assert.equal(manualChain.has(key), true, "во время идущего прогона метка manualChain должна стоять")
+        assert.equal(autoTrainActive(key), true)
+
+        // 3. Прогон завершается красным (fail) — runner.mjs обязан снять метку manualChain.
+        releaseFail()
+        const waitEnd = Date.now() + 3000
+        while (Date.now() < waitEnd && job.status === "running")
+            await new Promise((r) => setTimeout(r, 15))
+        assert.equal(job.status, "fail")
+        assert.equal(manualChain.has(key), false, "после красного прогона метка manualChain должна быть снята")
+
+        // 4. Прямой вызов autoTrain с красным итогом также снимает метку.
+        manualChain.add(key)
+        await autoTrain({ id: "j-red-2", tree: key, task: "lint", status: "fail" })
+        assert.equal(manualChain.has(key), false, "autoTrain при fail должен снимать manualChain")
+
+        // 5. Лимит повторов (tries = 360) при занятом слоте также снимает метку.
+        manualChain.add(key)
+        loadJobs([{ id: "j-busy", tree: key, task: "lint", status: "running" }])
+        await autoChain(key, "тест лимита повторов", 360)
+        assert.equal(manualChain.has(key), false, "при исчерпании лимита повторов метка должна сниматься")
+    }
+    finally {
+        if (releaseFail) try { releaseFail() } catch { }
+        for (const q of resultQ.values()) clearTimeout(q.timer)
+        resultQ.clear()
+        loadJobs([])
+        manualChain.delete(key)
+        const idx = TREES.findIndex((t) => t.key === key)
+        if (idx >= 0) TREES.splice(idx, 1)
+    }
+})

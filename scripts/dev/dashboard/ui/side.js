@@ -237,7 +237,7 @@ function shipPanel() {
 }
 
 // Модули установки: включается конфигом, со страницы не переключается.
-const SKILL_WORD = { same: "установлен", outdated: "устарел", missing: "не установлен", foreign: "чужой" };
+const SKILL_WORD = { same: "установлен", outdated: "устарел", missing: "навык не установлен", foreign: "чужой" };
 
 function skillsBlock() {
     const list = Array.isArray(S.skills) ? S.skills : [];
@@ -248,7 +248,7 @@ function skillsBlock() {
         const bad = Object.values(x.status || {}).some((v) => v !== "same");
         return `<div class="tk ${bad ? "" : "ok"}"><div class="tkh"><b>${esc(x.name)}</b> <span class="mono mute">${esc(x.version || "")}</span><span class="sp"></span><span class="chip ${bad ? "queued" : "ok"}">${bad ? "разложить" : "на месте"}</span></div><div class="tkt">${esc(x.description || "")}</div><div class="sub" style="font-size:11.5px">${esc(st)}</div></div>`;
     }).join("");
-    return `<div class="sp-h" style="margin-top:14px">Навыки <span class="chip">${list.length}</span></div><div class="sub" style="margin-bottom:8px">Версия — от текста навыка. Разложить: <code>node setup.mjs apply --runtime claude</code> или <code>--runtime codex</code>.</div><div class="tklist">${rows}</div>`;
+    return `<div class="sp-h" style="margin-top:14px">Навыки <span class="chip">${list.length}</span></div><div class="sub" style="margin-bottom:8px">Наличие навыков в профилях агентов. Версия определяется текстом навыка. Разложить: <code>node setup.mjs apply --runtime claude</code> или <code>--runtime codex</code>.</div><div class="tklist">${rows}</div>`;
 }
 
 function modulesPanel() {

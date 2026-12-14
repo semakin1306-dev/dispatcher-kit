@@ -39,7 +39,7 @@ export function hostKind(url) {
   if (u.includes("github.com")) return "github"
   if (u.includes("gitlab")) return "gitlab"
   if (u.includes("bitbucket")) return "bitbucket"
-  if (u.includes("gitflic")) return "gitflic"
+  if (u.includes("gitflic")) return "gitflic" // publish-check: allow — GitFlic, публичный продукт в определении CI
   if (u.includes("gitea") || u.includes("codeberg") || u.includes("forgejo")) return "gitea"
   if (u.includes("dev.azure.com") || u.includes("visualstudio.com")) return "azure"
   return u ? "other" : ""
@@ -150,7 +150,8 @@ export function stackFacts(repo) {
 // ───────────────────────────── CI ─────────────────────────────
 
 const CI_FILES = [
-  ["gitlab-ci", ".gitlab-ci.yml"], ["gitflic-ci", "gitflic-ci.yaml"], ["jenkins", "Jenkinsfile"], ["circleci", ".circleci/config.yml"],
+  ["gitlab-ci", ".gitlab-ci.yml"], ["gitflic-ci", "gitflic-ci.yaml"], // publish-check: allow — GitFlic, публичный продукт в определении CI
+  ["jenkins", "Jenkinsfile"], ["circleci", ".circleci/config.yml"],
   ["azure-pipelines", "azure-pipelines.yml"], ["bitbucket-pipelines", "bitbucket-pipelines.yml"], ["drone", ".drone.yml"],
 ]
 const listFiles = (dir, re) => { try { return fs.readdirSync(dir).filter((f) => re.test(f)).sort() } catch { return [] } }

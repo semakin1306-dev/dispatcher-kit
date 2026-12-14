@@ -272,6 +272,13 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
   const env = directEnv({ ...process.env, ...(opts.env || {}) })
   if (process.env.DASH_ACP_PROXY) { env.HTTPS_PROXY = process.env.DASH_ACP_PROXY; env.HTTP_PROXY = process.env.DASH_ACP_PROXY }
   const proc = spawn(bin.cmd, [...bin.pre, ...args], { cwd: opts.cwd, windowsHide: true, env })
+  // Свои MCP-серверы диспетчерской в формате ACP (env — массив {name,value}); чужие не передаются.
+  const mcp = Object.entries(opts.mcpServers && typeof opts.mcpServers === "object" ? opts.mcpServers : {}).map(([name, v]) => ({
+    name,
+    command: String(v.command || ""),
+    args: Array.isArray(v.args) ? v.args.map(String) : [],
+    env: Object.entries(v.env || {}).map(([n, val]) => ({ name: n, value: String(val) })),
+  }))
   let sessionId = null, model = opts.model || "", primed = !!opts.resume, busy = false, dead = false, exitSent = false
   let turnAt = 0
   const queue = [], perms = new Map(), seenTools = new Set(), texts = new Map()
@@ -406,7 +413,7 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
       // агент терял контекст (шла новая сессия) или не поднимался вовсе.
       if (opts.resume) {
         try {
-          opened = await rpc.call("session/resume", { sessionId: opts.resume, cwd: opts.cwd, mcpServers: [] }, 60000)
+          opened = await rpc.call("session/resume", { sessionId: opts.resume, cwd: opts.cwd, mcpServers: mcp }, 60000)
           sessionId = String((opened && opened.sessionId) || "") || String(opts.resume)
         } catch {
           opened = null
@@ -414,7 +421,7 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
         }
       }
       if (!sessionId) {
-        opened = await rpc.call("session/new", { cwd: opts.cwd, mcpServers: [] }, 60000)
+        opened = await rpc.call("session/new", { cwd: opts.cwd, mcpServers: mcp }, 60000)
         sessionId = (opened && opened.sessionId) || null
       }
       if (!sessionId) throw new Error("ACP: сессия не открылась (нет sessionId)")

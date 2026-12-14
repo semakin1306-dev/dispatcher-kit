@@ -2,7 +2,8 @@
 // в постоянной части нет меток слотов, дат и sha; задачи и пути — из конфига проекта, а не зашитые.
 import { describe, test } from "node:test"
 import assert from "node:assert/strict"
-import { EPIC_CLI, PROJECT } from "../slots.mjs"
+import { EPIC_CLI, HOME, PROJECT } from "../slots.mjs"
+import { DATA } from "./config.mjs"
 import {
     DECISION_HELP,
     FACTS_RULES_FULL,
@@ -50,8 +51,19 @@ describe("префикс не плавает", () => {
     assert.ok(commonPrefix(a, b) > a.indexOf("Прошлая сессия:") - 1)
   })
   test("постоянные тексты — без меток слотов, дат и sha", () => {
-    for (const s of [DECISION_HELP.replace("СЛОТУ П6", ""), FACTS_RULES_FULL.replace(/П4|ПN/g, ""), FACTS_RULES_SHORT.replace(/ПN/g, ""), REPORT_RULES, toolsSection(), toolsSection({ slot: true })]) {
-      assert.doesNotMatch(s, /(^|[^А-ЯЁа-яё])П\d+|\b\d{1,2}\.\d{2}\.\d{4}\b|\b[0-9a-f]{10,40}\b/)
+    // Путь к диспетчерской в подсказке — свой у каждой установки: в нём бывают длинные числа, и без подстановки
+    // тест зависел бы от папки клона (issue #6: на macOS клон в папке с 12 цифрами принимался за sha).
+    const clean = (s) => String(s).split(EPIC_CLI).join("<EPIC_CLI>").split(HOME).join("<HOME>").split(DATA).join("<DATA>")
+    const texts = [
+      DECISION_HELP.replace("СЛОТУ П6", ""),
+      FACTS_RULES_FULL.replace(/П4|ПN/g, ""),
+      FACTS_RULES_SHORT.replace(/ПN/g, ""),
+      REPORT_RULES,
+      clean(toolsSection()),
+      clean(toolsSection({ slot: true })),
+    ]
+    for (const s of texts) {
+      assert.doesNotMatch(clean(s), /(^|[^А-ЯЁа-яё])П\d+|\b\d{1,2}\.\d{2}\.\d{4}\b|\b[0-9a-f]{10,40}\b/)
     }
   })
   test("раздел «Инструменты»: одинаков между сборками; строки других инструментов (TOOLS_EXTRA) — в конце раздела", () => {

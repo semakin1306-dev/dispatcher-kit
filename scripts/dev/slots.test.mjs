@@ -94,3 +94,63 @@ test("нет конфига проекта — загрузка отказыва
   assert.notEqual(r.status, 0)
   assert.match(r.stderr, /Проект не настроен/); assert.match(r.stderr, /SETUP\.md/)
 })
+
+const cleanEpicFiles = () => {
+  const dir = path.dirname(EPIC_FILE)
+  const base = path.basename(EPIC_FILE)
+  if (!fs.existsSync(dir)) return
+  for (const f of fs.readdirSync(dir))
+    if (f === base || f.startsWith(base + "."))
+      fs.rmSync(path.join(dir, f), { force: true })
+}
+
+test("epics.json: без файла loadEpics возвращает пустой реестр и файл не создаётся", () => {
+  cleanEpicFiles()
+  try {
+    assert.deepEqual(loadEpics(), { active: null, epics: [] })
+    assert.ok(!fs.existsSync(EPIC_FILE), "без файла чтение возвращает пустой реестр и файл не создаёт")
+  }
+  finally {
+    cleanEpicFiles()
+  }
+})
+
+test("epics.json: две записи подряд — файл валиден, содержит последний реестр, формат прежний, временных файлов нет", () => {
+  cleanEpicFiles()
+  const dir = path.dirname(EPIC_FILE)
+  try {
+    const r1 = { active: "e1", epics: [{ id: "e1", title: "Первый", status: "open", slots: [] }] }
+    const r2 = { active: "e2", epics: [{ id: "e2", title: "Второй", status: "open", slots: [] }] }
+    saveEpics(r1)
+    saveEpics(r2)
+    assert.equal(fs.readFileSync(EPIC_FILE, "utf8"), JSON.stringify(r2, null, 2) + "\n")
+    assert.deepEqual(loadEpics(), r2)
+    assert.equal(JSON.parse(fs.readFileSync(EPIC_FILE + ".prev", "utf8")).active, "e1")
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => /\.tmp/.test(f)), [], "временных файлов не осталось")
+  }
+  finally {
+    cleanEpicFiles()
+  }
+})
+
+test("epics.json: битый файл откладывается в .corrupt-*, loadEpics даёт пустой реестр, а следующая saveEpics пишет новый файл", () => {
+  cleanEpicFiles()
+  const dir = path.dirname(EPIC_FILE)
+  fs.mkdirSync(dir, { recursive: true })
+  try {
+    const broken = "{\"active\":\"e2\",\"epics\":["
+    fs.writeFileSync(EPIC_FILE, broken)
+    assert.deepEqual(loadEpics(), { active: null, epics: [] })
+    const corrupt = fs.readdirSync(dir).filter((f) => f.startsWith("epics.json.corrupt-"))
+    assert.equal(corrupt.length, 1, "битый epics.json должен быть сохранён рядом как .corrupt-*")
+    assert.equal(fs.readFileSync(path.join(dir, corrupt[0]), "utf8"), broken)
+    // После карантина файл не попадает в held (store.mjs), поэтому следующая saveEpics реально пишет новый файл.
+    const fresh = { active: "e3", epics: [{ id: "e3", title: "После карантина", status: "open", slots: [] }] }
+    saveEpics(fresh)
+    assert.ok(fs.existsSync(EPIC_FILE), "после карантина saveEpics должна создать новый epics.json")
+    assert.deepEqual(loadEpics(), fresh)
+  }
+  finally {
+    cleanEpicFiles()
+  }
+})

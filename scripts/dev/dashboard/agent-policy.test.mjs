@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import os from "node:os"
 import path from "node:path"
 import { HOME, PROJECT, WT } from "../slots.mjs"
-import { bashAllowed, bashDenyWhy, decide, globRe, gitNightRe, guardedBash, taskPrefix } from "./agent-policy.mjs"
+import { bashAllowed, bashDenyWhy, decide, globRe, gitNightRe, guardedBash, hookDecision, taskPrefix } from "./agent-policy.mjs"
 
 const SLOT = path.join(WT, "wv0950-x"), DATA = path.join(WT, "_dashboard"), EPICS = path.join(WT, "_epics")
 const ctx = (o = {}) => ({ key: "wv0950-x", role: "slot", roots: [SLOT], commitOpen: false, selfCommit: true, night: false, full: true, project: PROJECT,
@@ -150,4 +150,34 @@ describe("пути: своя папка, папки диспетчерской, 
     assert.equal(edit(path.join(WT, "other-slot", "a.ts"), { full: false }), null)
   })
   test("bashDenyWhy пусто для своего", () => assert.equal(bashDenyWhy(ctx(), "git status && git diff"), ""))
+})
+
+describe("PreToolUse-хук: политика видит и то, что permissions.allow пропустил бы молча", () => {
+  const h = (req, o) => hookDecision(ctx(o), req)
+  test("своё и безопасное — мнения нет, обычный порядок разрешений", () => {
+    assert.equal(h({ kind: "bash", command: "ls -la" }), null)
+    assert.equal(h({ kind: "edit", path: path.join(SLOT, "src/a.ts") }), null)
+    assert.equal(h({ kind: "read", path: path.join(SLOT, "src/a.ts") }), null)
+  })
+  test("опасное при полных разрешениях — отказ с причиной, без полных — вопрос человеку", () => {
+    const d = h({ kind: "bash", command: "git push origin main" })
+    assert.ok(d && d.deny, "push при fullPermissions — запрет, а не молчание")
+    assert.match(d.deny, /push/)
+    const a = h({ kind: "bash", command: "git push origin main" }, { full: false })
+    assert.ok(a && a.ask, "без полных разрешений решает человек")
+    assert.equal(a.deny, undefined)
+  })
+  test("правка вне слота и защищённый файл — запрет (полные) или вопрос (не полные)", () => {
+    assert.match(h({ kind: "edit", path: path.join(HOME, "scripts/dev/dashboard/agents.mjs") }).deny, /диспетчерской/)
+    assert.ok(h({ kind: "edit", path: path.join(HOME, "scripts/dev/x.mjs") }, { full: false }).ask)
+    assert.match(h({ kind: "write", path: path.join(SLOT, "package.json") }).deny, /закрыт для правки конфигом/)
+  })
+  test("чтение секретов закрыто конфигом и без полных разрешений", () => {
+    const d = h({ kind: "read", path: path.join(SLOT, ".env") }, { full: false })
+    assert.ok(d && d.deny, "deny.read — жёсткий запрет, а не вопрос")
+    assert.match(d.deny, /deny\.read/)
+  })
+  test("коммит -A — отказ даже без полных разрешений (форма команды)", () => {
+    assert.match(h({ kind: "bash", command: "git add -A" }, { full: false }).deny, /-A/)
+  })
 })

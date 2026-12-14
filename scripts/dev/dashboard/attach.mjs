@@ -6,11 +6,11 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DATA } from "./config.mjs";
+import { ATTACH_MAX } from "./attach-limits.mjs";
 
 /** Папка вложений: данные диспетчерской, а не репозиторий проекта. */
 export const ATTACH_DIR = path.join(DATA, "attachments");
-/** Предел одного скриншота: 12 МБ — с запасом на 4K-снимок, но не больше памяти сервера. */
-export const ATTACH_MAX = 12 * 1024 * 1024;
+export { ATTACH_MAX };
 
 /** Расширение по сигнатуре файла: доверяем байтам, а не content-type из браузера. */
 export function sniffImage(buf) {

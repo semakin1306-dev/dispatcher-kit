@@ -24,10 +24,68 @@ before(async () => {
     R = await import("./review.mjs");
 });
 
+test("ревью A с Codex запускается со штатной моделью, если имя модели пустое", () => {
+    const agent = { runtime: "codex", models: { review: "" } };
+    const [reviewer] = R.configuredReviewers({}, agent);
+    assert.equal(reviewer.name, "A");
+    assert.equal(reviewer.rt.name, "codex");
+    assert.equal(reviewer.model, "");
+    // Проверяем собранные аргументы, а не установленный Codex CLI: `-m` без имени модели не ставится.
+    const bin = reviewer.rt.findBin({ bin: "/bin/sh" });
+    assert.ok(!reviewer.rt.onceCommand({ model: reviewer.model, bin }).args.includes("-m"));
+});
+
+test("в конфиге Claude модель A не включает B, а своя модель B наследуется эпиком", () => {
+    const agent = { runtime: "claude", models: { review: "sonnet" } };
+    const select = (epic) => R.configuredReviewers(epic, agent).map(({ name, model, rt }) => [name, model, rt.name]);
+    assert.deepEqual(select({}), [["A", "sonnet", "claude"]]);
+    agent.models.reviewB = "opus";
+    assert.deepEqual(select({}), [["A", "sonnet", "claude"], ["B", "opus", "claude"]]);
+    const runtimes = { review: "opencode" };
+    assert.deepEqual(select({ runtimes, models: { review: "example/model" } }), [
+        ["A", "example/model", "opencode"], ["B", "opus", "claude"],
+    ]);
+    assert.deepEqual(select({ runtimes })[0], ["B", "opus", "claude"]);
+});
+
+test("контекст ревью находит план по фактической ветке, когда в реестре ещё нет номера волны", async () => {
+    const { S } = await import("./state.mjs");
+    const slot = path.join(DATA, "slot-with-plan");
+    const directory = path.join(slot, ".claude", "plans", "waves");
+    fs.mkdirSync(directory, { recursive: true });
+    const evidence = "План и результаты ручной проверки.";
+    fs.writeFileSync(path.join(directory, "WV-0001-cover.md"), evidence);
+    const previousJobs = S.jobs;
+    S.jobs = [];
+    try {
+        const tree = { key: "slot-with-plan", path: slot, plannedBranch: "dev/wv-0002-other" };
+        assert.equal(R.reviewContext(tree, "dev/wv-0001-cover").plan, evidence);
+    } finally {
+        S.jobs = previousJobs;
+    }
+});
+
 const writeLog = (id, lines) => {
     fs.mkdirSync(path.join(DATA, "logs"), { recursive: true });
     fs.writeFileSync(path.join(DATA, "logs", id + ".log"), lines.join("\n"));
 };
+
+test("голос, погашенный после «ЗА», — «не понадобился», а не воздержание", () => {
+    writeLog("j9101", [
+        "── ревьюер A · model-a ──",
+        "ВЕРДИКТ: ЗА",
+        "",
+        "── ревьюер B — не понадобился: A дал «ЗА», риска нет ──",
+        "",
+    ]);
+    const job = { id: "j9101", tree: "tree-x", task: "review", startedAt: Date.now() - 1000 };
+    R.parseReview(job);
+    assert.equal(job.review.verdict, "ЗА");
+    assert.deepEqual(job.review.abstain, []);
+    assert.deepEqual(job.review.skipped, ["B"]);
+    assert.deepEqual(job.review.votes.map((v) => [v.name, v.verdict, !!v.skipped]), [["A", "ЗА", false], ["B", "", true]]);
+    assert.match(job.summary, /не понадобились: B/);
+});
 
 test("вердикт берётся из ответа, а не из рассуждений в stderr", () => {
     writeLog("j9001", [

@@ -114,6 +114,7 @@ for (const t of trees) {
         key: t.key,
         tag: t.tag,
         group: t.group,
+        manual: !!settings.autoTrainOff?.[t.key],
         next: t.next ? cut((t.next.kind ? t.next.kind + ": " : "") + t.next.text, 220) : "",
         running: jl(t.key),
         ahead: t.ahead,
@@ -205,6 +206,7 @@ for (const t of report.trains) {
     P("   вагон ветки: " + (t.wagon || "—") + " · голова очереди: " + (t.head || "—") + " · у агента: " + (t.issued || "—"));
     for (const w of t.wagons)
         P("   · " + w);
+    if (t.manual) P("   Автопоезд слота выключен, продолжение вручную.");
     if (t.next)
         P("   дальше: " + t.next);
     for (const j of t.running)
@@ -213,6 +215,7 @@ for (const t of report.trains) {
 
 for (const s of report.slots) {
     P("\n▫ " + s.tag + " " + s.key + " (" + (s.branch || "") + ") · группа " + s.group);
+    if (s.manual) P("   Автопоезд слота выключен, продолжение вручную.");
     if (s.next)
         P("   дальше: " + s.next);
     for (const j of s.running)

@@ -764,7 +764,7 @@ export function kickStalled(why) {
     for (const x of epicSlots().filter((z) => !z.archived)) {
         // 04.12: эпик на паузе — автопоезд его слотов не толкает вовсе (иначе каждые 3 мин в очередь падают
         // прогоны, которые сторож паузы тут же снимает: шум в журнале и пустые карточки)
-        if (epicPaused(x.__epic))
+        if (epicPaused(x.__epic) || !autoTrainActive(x.slot))
             continue;
         const t = snapNow().trees.find((z) => z.key === x.slot);
         if (t && t.exists && t.train && !t.hasCode) {
@@ -814,7 +814,7 @@ export function waitWatch(now = Date.now()) {
     for (const x of epicSlots().filter((z) => !z.archived)) {
         // 04.12: на паузе молчание агента — не тупик, а норма: работа остановлена намеренно. Иначе сторож каждые
         // несколько минут пишет «тупик ожидания» и зовёт оркестратора (тот тоже на паузе и не отвечает).
-        if (epicPaused(x.__epic))
+        if (epicPaused(x.__epic) || !autoTrainActive(x.slot))
             continue;
         const t = snapNow().trees.find((z) => z.key === x.slot), a = agents.get(x.slot);
         const mine = jobList().filter((j) => j.tree === x.slot || (j.task === "merge" && j.slot === x.slot));

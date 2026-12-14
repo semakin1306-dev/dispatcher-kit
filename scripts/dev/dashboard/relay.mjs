@@ -69,7 +69,7 @@ import {
 } from "./agents.mjs";
 import { relayToSlot, rerunByChain, slotIdleNudge, slotIdleText, startHeldByStub } from "./slot-rules.mjs";
 import { slotLimitError } from "./agent-places.mjs";
-import { autoChain, autoTrainOffFor, nextHint, runTask } from "./autochain.mjs";
+import { autoChain, autoTrainActive, autoTrainOffFor, nextHint, runTask } from "./autochain.mjs";
 import { workChanges } from "./changes.mjs";
 import { ANSI, DATA, DRY, FINAL, logEvent, logPath, readLog, settings, short } from "./config.mjs";
 import { naAdvice } from "./na-rules.mjs";
@@ -194,7 +194,7 @@ export function orchRunCommands(a, text, turn = "") {
                       t.tag +
                       ": " +
                       reqs.map((r) => TASKS[r.task].label + (r.input ? " " + r.input : "")).join(", ") +
-                      (settings.autoTrain ? " (автопоезд)" : " (автопоезд выключен: только в тесты волны)") +
+                      (settings.autoTrain ? (autoTrainOffFor(t.key) ? " (разовый прогон, автопоезд слота выключен)" : " (автопоезд)") : " (автопоезд выключен: только в тесты волны)") +
                       "."
                     : "") +
                 (bad.length
@@ -1049,8 +1049,12 @@ export async function orchAcceptReview(a, text) {
         }
         const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out, k = `${t.key}|${br}`;
         markReviewAccepted(k, "принято оркестратором " + new Date().toLocaleString("ru-RU"));
-        say("станция «Ревью» у " + t.tag + " отмечена пройденной" + (settings.autoTrain && settings.autoCommit !== false ? "; автопоезд ставит коммит" : ""));
-        if (settings.autoTrain)
+        const active = autoTrainActive(t.key);
+        const next = !active ? "автопоезд выключен, продолжение вручную" :
+            settings.autoCommit === false ? "автокоммит выключен" : "автопоезд проверит оставшиеся станции перед коммитом";
+        say("станция «Ревью» у " + t.tag + " отмечена пройденной, " + next);
+        if (!active) _orchSteps.send(a.key, "[Диспетчерская] " + t.tag + " — ревью принято, " + next + ". Повторять команду не нужно.");
+        if (active)
             setTimeout(() => autoChain(t.key, "ревью принято оркестратором").catch((e) => console.error("автопоезд:", e.message)), 1500);
     }
 }
@@ -1538,7 +1542,7 @@ export async function applyDecision(a, text) {
     if (word.startsWith("ПЕРЕПРОГОН")) {
         const t = treeByKey(key), fails = unresolvedFails(key).filter((j) => j.task !== "review");
         if (!fails.length) {
-            if (settings.autoTrain) {
+            if (autoTrainActive(key)) {
                 autoChain(key, "решение «перепрогон»");
                 return note("перепрогон: автопоезд пойдёт с первой непройденной станции (сборка → гарды → тесты → ревью → регресс → коммит)");
             }

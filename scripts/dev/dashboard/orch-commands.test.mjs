@@ -264,3 +264,19 @@ test("команда подтягивает локальный staging в наз
     assert.equal(git("branch", "--show-current"), "dev/wv-9003");
     assert.equal(fs.readFileSync(path.join(cwd, "local.txt"), "utf8"), "demo");
 });
+
+test("принятое ревью ручного слота не обещает коммит при включённом общем автопоезде", async () => {
+    const { settings } = await import("./config.mjs");
+    (await import("./stations.mjs")).loadStationMarks();
+    const { autoTrain, autoTrainOff } = settings;
+    try {
+        settings.autoTrain = true;
+        settings.autoTrainOff = { "wv9003-a": 1 };
+        const a = orchAgent("статус");
+        await R.orchAcceptReview(a, "ПРИНЯТЬ РЕВЬЮ П3");
+        assert.ok(a.items.some(x => x.text?.includes("автопоезд выключен")));
+        assert.ok(sends.some(x => x.text.includes("продолжение вручную")));
+    } finally {
+        Object.assign(settings, { autoTrain, autoTrainOff });
+    }
+});

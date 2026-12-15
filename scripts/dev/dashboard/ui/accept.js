@@ -9,7 +9,7 @@ import { PENDING, S, TOKEN } from "./state.js";
 import { esc, ls, SPIN } from "./core.js";
 import { loadAccept, treeOf } from "./data.js";
 import { renderSide } from "./side.js";
-import { standRoute, standLink, FILTERS, acceptTotals, acceptView, itemShown, isManual, quickVerdict, waveNo } from "./accept-view.js";
+import { standRoute, standLink, waveCounts, waveInScope, FILTERS, acceptTotals, acceptView, itemShown, isManual, quickVerdict, waveNo } from "./accept-view.js";
 import { progBar } from "./tasks.js";
 
 // Свитчер «с записью»: включён — все прогоны приёмки пишут видео/скриншоты/трассы, выключен — обычный прогон.
@@ -89,7 +89,13 @@ const shortTitle = (w) => {
 const waveLabel = (w) => waveNo(w) || w.tag || w.key;
 
 // ── инструменты приёмки: строки со статусом и кнопками ──
-function accBar(p) {
+function accBar(p, waves) {
+    const {scope, epic} = viewOpts();
+    const selected = waves.filter(w => waveInScope(w, scope, epic));
+    const counts = selected.map(w => waveCounts(w));
+    const sum = name => counts.reduce((total,c) => total + c[name], 0);
+    if (selected.length) p = { ...p, wavesAccepted:selected.filter(w => w.verdict === "accepted").length, wavesTotal:selected.length,
+        ok:sum("autoOk"), total:sum("auto"), fail:sum("autoBad"), manualTotal:sum("manual"), manualDone:sum("manualDone") };
     const progress = ["Принято " + p.wavesAccepted + "/" + p.wavesTotal];
     if (p.total) progress.push("Авто " + p.ok + "/" + p.total);
     if (p.manualTotal) progress.push("Вручную " + p.manualDone + "/" + p.manualTotal);
@@ -107,7 +113,7 @@ function toolsHTML(A) {
     // Полоса прогресса приёмки — как у прогонов по машинам: сколько пунктов/тестов уже прошло и сколько осталось.
     // Полоса как на /shard: сегменты «зелёно / красное / идёт / пропущено» и машины с текущим тестом.
     const cur = live(rn) && rn.live ? `<div class="acc-cur">сейчас: ${esc(rn.live.wave || "")}${rn.live.of ? " · " + rn.live.n + " из " + rn.live.of : ""}</div>` : "";
-    const bar = A.progress ? accBar(A.progress) : live(rn) ? `<div class="acc-prog">${cur}${progBar(rn)}</div>` : "";
+    const bar = A.progress ? accBar(A.progress, A.waves || []) : live(rn) ? `<div class="acc-prog">${cur}${progBar(rn)}</div>` : "";
     // Стенд отстал: после последнего выката были вливы — приёмка проверит не тот код (03.12 дала красные «не от кода»).
     const stale = st && st.stale
         ? `<div class="acc-tl"><span class="chip bad" title="сначала выкатите стенд: приёмка на нём проверит не тот код">⚠ стенд отстал: после выката влито ${st.merges}</span></div>`

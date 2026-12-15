@@ -637,7 +637,7 @@ export async function api(req, res, url) {
         catch { /* У проекта нет своих коротких подписей. */ }
         const current = (recordings?.[waveId] || []).find(r => r.rel === rel)?.id;
         const itemHtml = (it) => {
-            const st = it.auto && it.auto.st, cls = autoCls(st), where = String(it.where || "");
+            const st = it.how === "auto" ? it.auto?.st : it.state, cls = autoCls(st), where = String(it.where || "");
             const whereUrl = standLink(where, standUrl);
             const link = standRoute(whereUrl, Object.keys(standRoutes()))
                 ? `<button class="open" data-to="${h(whereUrl)}">Открыть на стенде ↗</button>`
@@ -663,9 +663,10 @@ export async function api(req, res, url) {
             return send(res, 200, "В записи только экран входа. Для проверки задачи нужен новый прогон.", "text/plain; charset=utf-8");
         }
         const picker = records.length ? '<div class="speed"><select aria-label="Запись" id="picker"><option disabled hidden value="">Нет записи</option>' + records.map((r, i) => {
-            const label = r.kind === "video" ? "Видео" : r.kind === "trace" ? "Кадры" : "Снимок";
+            const label = r.label ? h(r.label) : r.kind === "video" ? "Видео" : r.kind === "trace" ? "Кадры" : "Снимок";
             const href = "/api/accept-video?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(r.rel);
-            return `<option data-item="${h(r.id)}" data-kind="${h(r.kind)}" value="${h(href)}" ${r.rel === rel ? "selected" : ""}>${i+1} / ${records.length} · ${label} ${h(r.id)}</option>`;
+            return `<option data-item="${h(r.id)}" data-named="${r.label ? "1" : ""}" data-kind="${h(r.kind)}" value="${h(href)}"
+                ${r.rel === rel ? "selected" : ""}>${i+1} / ${records.length} · ${label} ${h(r.id)}</option>`;
         }).join("") + "</select></div>" : "";
         let media;
         if (rel.endsWith("trace.zip")) {
@@ -817,7 +818,8 @@ if (picker) {
 for (const row of rows) row.querySelector("summary").onclick = event => {
     if (row.classList.contains("current")) return;
     event.preventDefault();
-    const best = id => id && ["video","screenshot","trace"].map(kind => choices.find(o => o.dataset.item === id && o.dataset.kind === kind)).find(Boolean);
+    const best = id => id && (choices.find(o => o.dataset.item === id && o.dataset.named) ||
+        ["video","screenshot","trace"].map(kind => choices.find(o => o.dataset.item === id && o.dataset.kind === kind)).find(Boolean));
     selectRecord(best(row.id) || best(row.dataset.source), row);
 };
 </script>`;

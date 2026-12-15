@@ -1,4 +1,4 @@
-import { loginRecording, frameNames, recordingBusy, recordingKey } from "./recording-view.mjs";
+import { visualAttachments, loginRecording, frameNames, recordingBusy, recordingKey } from "./recording-view.mjs";
 import { compareFrames, routes, addUsage, visualComplete, visualCriteria } from "./accept-automation.mjs";
 import { pauseRefusalFor } from "./epic-pause.mjs";
 import { meter } from "./service-usage.mjs";
@@ -801,7 +801,16 @@ function linkedFrames(report, shots, criteria) {
             }
             for (const sub of suite.suites || []) visit(sub);
         };
-        visit(JSON.parse(fs.readFileSync(report, "utf8")));
+        const data = JSON.parse(fs.readFileSync(report, "utf8"));
+        visit(data);
+        const named = visualAttachments(data, path.dirname(report));
+        for (const c of criteria) {
+            if (!linked.some(l => l.id === c.id)) continue;
+            for (const record of named.filter(r => r.id === c.id && r.source === c.source)) {
+                if (!shots.includes(record.file)) shots.push(record.file);
+                linked.push({ ...c, label: record.label, frame: shots.indexOf(record.file) + 1 });
+            }
+        }
         return criteria.every(c => linked.some(l => l.id === c.id)) ? linked : [];
     } catch { return []; }
 }
@@ -956,6 +965,10 @@ export function acceptRecordings(epic = "") {
                 for (const s2 of suite.suites || []) visit(s2);
             };
             for (const s2 of rj.suites || []) visit(s2);
+            if (out[w]?.some(r => r.kind === "screenshot")) {
+                for (const a of visualAttachments(rj, path.dirname(rep)))
+                    out[w].push({ id: a.id, rel: w + "/" + a.name, kind: "screenshot", label: a.label });
+            }
         }
         catch {
             /* отчёта нет — id из имён папок */

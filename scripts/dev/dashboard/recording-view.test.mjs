@@ -25,3 +25,18 @@ test("Итоговый экран входа исключён, переход ч
     assert.ok(loginScreen(line("auth")));
     assert.ok(!loginScreen(line("auth") + "\n" + line("report")));
 });
+
+test("Именованные снимки в JSON относятся к визуальному пункту и только к успешной попытке", async t => {
+    const { visualAttachments } = await import("./recording-view.mjs");
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const dir = fs.mkdtempSync(path.join((await import("node:os")).tmpdir(), "frames-"));
+    t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+    const png = { name:"../chart-390", contentType:"image/png", body:"iVBORw0KGgo=" };
+    const result = {status:"passed", attachments:[png, png, {...png,body:"bad"}]};
+    const report = {specs:[{title:"[i1] [кадр i2b]", tests:[{results:[result]}]}]};
+    const files = visualAttachments(report, dir);
+    assert.deepEqual(files.map(f=>[f.id, f.source, path.dirname(f.file)]), [["i2b","i1",dir]]);
+    result.status = "failed";
+    assert.deepEqual(visualAttachments(report,dir), []);
+});

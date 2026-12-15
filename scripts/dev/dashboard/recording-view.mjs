@@ -1,3 +1,5 @@
+import { writeAtomicSync } from "./store.mjs";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -66,4 +68,33 @@ export function loginRecording(dir) {
         loginCache.set(zip, { mtimeMs, size, login });
         return login;
     } catch { return false; }
+}
+
+// testInfo.attach({body}) оставляет PNG внутри JSON. Имя из отчёта служит только подписью.
+export function visualAttachments(report, dir) {
+    const out = [];
+    function visit(suite) {
+        for (const spec of suite.specs || []) {
+            const id = /\[кадр (i\d+[a-z]?)\]/i.exec(spec.title)?.[1];
+            const source = /\[(i\d+[a-z]?)\]/i.exec(spec.title)?.[1];
+            if (!id || !source) continue;
+            for (const test of spec.tests || []) {
+                const result = test.results?.at(-1);
+                if (result?.status !== "passed") continue;
+                for (const a of result.attachments || []) {
+                    if (a.contentType !== "image/png" || typeof a.body !== "string" || a.body.length > 12e6 || out.length >= 24) continue;
+                    const image = Buffer.from(a.body, "base64");
+                    if (image.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") continue;
+                    const name = ".frame-" + createHash("sha256").update(image).digest("hex") + ".png";
+                    const file = path.join(dir, name);
+                    if (!fs.existsSync(file)) writeAtomicSync(file, image, { mode: 0o600 });
+                    if (!out.some(r => r.id === id && r.file === file && r.source === source))
+                        out.push({ id, source, file, name, label: String(a.name || "").slice(0, 80) });
+                }
+            }
+        }
+        for (const sub of suite.suites || []) visit(sub);
+    }
+    visit(report);
+    return out;
 }

@@ -45,7 +45,7 @@ const A = await import("./agents.mjs");
 const { settled } = await import("./store.mjs");
 after(async () => {
     await settled();
-    fs.rmSync(TMP, { recursive: true, force: true });
+    await fs.promises.rm(TMP, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
 });
 applyEpics();
 loadInbox();

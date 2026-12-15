@@ -1,3 +1,4 @@
+import { reviewDocs, sameDocs } from "./review-docs.mjs";
 import { fragments, followup, reviewRound, sessionKey } from "./review-session.mjs";
 import { earlyState } from "./early-checks.mjs";
 import { meter } from "./service-usage.mjs";
@@ -19,7 +20,7 @@ import { ANSI, DATA, FINAL, logEvent, readLog, settings, short } from "./config.
 import { reviewRouteError } from "./loops.mjs";
 import { reportBlockOf } from "./protocol.mjs";
 import { isOrch, treeByKey, trainWaveOf } from "./trees.mjs";
-import { codeFp } from "./fingerprint.mjs";
+import { codeFp, snapCache } from "./fingerprint.mjs";
 import { exists, git, waveOf } from "./git.mjs";
 import { addCard, ibId, inboxCards, saveInbox } from "./inbox.mjs";
 import { late, lateObject } from "./late.mjs";
@@ -259,6 +260,8 @@ export async function startReviewNow(key, force) {
     if (dup)
         return dup;
     const reviewedFp = await codeFp(t.path, true);
+    const docs = await reviewDocs(t.path);
+    if (docs === null) throw new Error("Не удалось сверить документы перед ревью");
     for (const task of PROJECT.stations.beforeBuild) {
         const state = earlyState(jobList(), key, task, reviewedFp);
         if (!state.done) throw new Error("Сначала " + task + " — " + state.hint);
@@ -277,7 +280,7 @@ export async function startReviewNow(key, force) {
     }
     if (!force) {
         const fp = await codeFp(t.path, true), last = [...jobList()].reverse().find((j) => j.tree === key && j.task === "review" && ["ok", "fail"].includes(j.status) && j.review);
-        if (last && last.fpStart === last.fpEnd && last.fpEnd === fp)
+        if (last && last.review?.verdict && sameDocs(last, docs) && last.fpStart === last.fpEnd && last.fpEnd === fp)
             throw new Error(
                 t.tag +
                     ": ревью на этом коде уже есть (вердикт " +
@@ -308,6 +311,7 @@ export async function startReviewNow(key, force) {
     const step = { cwd: t.path, show: "разовый агент (" + who + ", только чтение)", js: async (write, job) => {
             if (reviewedFp && (job.fpStart !== reviewedFp || (t.train && t.wagon !== trainWaveOf(key)))) throw new Error("Код изменился в очереди ревью, повторите проверки");
             if ((await git(t.path, ["branch", "--show-current"])).out !== br) throw new Error("Сменилась ветка ревью");
+            if (await reviewDocs(t.path) !== docs) throw new Error("Документы изменились в очереди ревью");
             job.recheckIds = ctx.ids;
             const list = reviewers.length ? reviewers : [{ name: "A", model: "", rt: runtimeFor("review") }];
             const answers = [], stderrNotes = [];
@@ -483,7 +487,7 @@ export async function startReviewNow(key, force) {
             if (stderrNotes.length)
                 write("── вывод рантайма (stderr) ──\n" + stderrNotes.join("\n") + "\n");
         } };
-    return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step], extra: { auto: true, reviewRoute } });
+    return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step], extra: { auto: true, reviewRoute, reviewDocs: docs } });
 }
 
 /** Ревьюер умер за первые секунды (нет профиля/ключа, обрыв) — это не вердикт и не «вопросы к коду». */
@@ -506,14 +510,22 @@ export function reviewCapped(key, jobs = jobList(), t = {}) {
     const reds = jobs.filter(j => j.tree === key && j.task === "review" && j.status === "fail"
         && ["ВОПРОСЫ", "ПРОТИВ"].includes(j.review?.verdict) && (j.endedAt || 0) > Math.max(day, lastZa));
     const last = reds.at(-1);
-    if (reds.length === 2 && t.fp && last.fpEnd && t.fp !== last.fpEnd && blocking(last.review).length) return false;
+    if (reds.length === 2 && t.fp && last.fpEnd && (t.fp !== last.fpEnd || (t.reviewDocs && !sameDocs(last, t.reviewDocs))) && blocking(last.review).length) return false;
+    // Дополнительный круг только после правки всех указанных файлов и успешных проверок.
+    // Это разрешение запросить вердикт, а не принять замечания автоматически.
+    if (reds.length >= 3 && reds.length < 5 && t.fp && last.fpEnd && t.fp !== last.fpEnd &&
+        last.fpStart === last.fpEnd && t.verdict?.tests === "green") {
+        const cur = snapCache.get(t.path), files = blocking(last.review).map(f => f.file);
+        if (cur?.fp === t.fp && files.length && files.every(file => file && last.snap?.[file] &&
+            cur.snap?.[file] && cur.snap[file] !== "deleted" && cur.snap[file] !== last.snap[file])) return false;
+    }
     return reds.length >= 2;
 }
 
 export function reviewEscalate(t) {
     if (jobList().some((j) => j.tree === t.key && j.task === "review" && !FINAL.includes(j.status)))
         return;
-    const last = [...jobList()].reverse().find((j) => j.tree === t.key && j.task === "review" && j.review);
+    const last = [...jobList()].reverse().find((j) => j.tree === t.key && j.task === "review" && j.review && (!t.train || j.wagons?.waves?.includes(t.wagon)));
     // Текст пишет диспетчерская, а не слот: так и подписано. Доводы автора — его доклад, а не «в его последнем ответе»:
     // чат слота оркестратор не видит.
     const { reply } = authorReply(t);
@@ -522,7 +534,7 @@ export function reviewEscalate(t) {
         t.tag +
         " (" +
         t.key +
-        ") дважды вернулось с вопросами, агент разобрал их (согласен с частью, с остальным — нет). Автопоезд третье ревью сам не ставит.\n\nПоследнее ревью (" +
+        ") как минимум дважды вернулось с вопросами. Для автоматического повтора не хватает подтверждённых правок или исчерпан лимит.\n\nПоследнее ревью (" +
         (last ? last.id : "?") +
         "):\n" +
         short((last && last.review && last.review.text) || "", 3000) +

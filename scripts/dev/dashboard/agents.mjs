@@ -446,7 +446,7 @@ export const protectedBash = (seg) => guardedBash({ guarded: GUARDED_DIRS, home:
 /** Всё, что политике прав нужно знать об агенте сейчас (agent-policy.mjs). */
 export function policyCtx(a) {
   return {
-    key: a.key, role: isOrch(a.key) ? "orch" : "slot",
+    key: a.key, epic: epicOfKey(a.key), role: isOrch(a.key) ? "orch" : "slot",
     roots: [agentCwd(a.key), a.cwd, a.key ? path.join(WT, a.key) : null].filter(Boolean),
     commitOpen: !!(a.commitUntil && a.commitUntil > Date.now()), selfCommit: slotAgentKey(a.key) && selfCommitOn(settings),
     night: nightOn(), full: !!settings.fullPermissions, project: PROJECT, guarded: GUARDED_DIRS, home: HOME,

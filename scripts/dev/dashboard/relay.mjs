@@ -90,7 +90,7 @@ import { deadlockText, normWhy, streakClear, streakNote } from "./deadlock.mjs";
 import { cmdBegin, cmdEnd, cmdKey, lastTurnSeen, orchLogSince, ownerWord, takeInterrupted, turnSeen } from "./orchlog.mjs";
 import { wordGrants } from "./owner-word.mjs";
 import { quarantine,
-    SUITE_FAM, curSnapOf, failingSpecs, inheritedRed, jobCovers, knownRed, onStagingRed, onlyStagingRed, realFail, redCarryOf, specHistMap, stgRedMap, stgRedText } from "./regress.mjs";
+    SUITE_FAM, requestedRun, curSnapOf, failingSpecs, inheritedRed, jobCovers, knownRed, onStagingRed, onlyStagingRed, realFail, redCarryOf, specHistMap, stgRedMap, stgRedText } from "./regress.mjs";
 import { dropSnap, isSyncing, kick, rebuild, rebuildFresh, snapNow } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
 import { digestSession } from "./digest-ledger.mjs";
@@ -2982,12 +2982,19 @@ export const testReqsOf = (key) => (S.testReqs || {})[key];
  */
 export function setTestReqs(tree, reqs, by = "просьба агента") {
     logEvent("agent.asks", { tree, n: reqs.length, tasks: reqs.map((r) => r.task + (r.input ? "=" + r.input : "")).join(", ").slice(0, 200) });
+    const pending = S.testReqs[tree] = reqs.map((r) => ({ ...r, id: "tr" + Math.random().toString(36).slice(2, 7), at: Date.now() }));
     if (settings.autoTrain)
-        setTimeout(() => {
-            for (const r of reqs)
-                runTask(tree, r.task, r.input || "", by, r.targetMachine ? { targetMachine: r.targetMachine } : {}).catch((e) => console.error("автопоезд, просьба:", e.message));
+        setTimeout(async () => {
+            const t = snapNow()?.trees.find(x => x.key === tree);
+            const fp = t?.fp && pending.some(r => SUITE_FAM[r.task] && r.input && !r.targetMachine)
+                ? await codeFp(t.path, true).catch(() => null) : null;
+            for (const req of pending) {
+                if (!settings.autoTrain || testReqsOf(tree) !== pending) return;
+                const r = requestedRun(fp && fp === t.fp ? t : null, req);
+                if (r)
+                    await runTask(tree, r.task, r.input || "", by, r.targetMachine ? { targetMachine: r.targetMachine } : {}).catch((e) => console.error("автопоезд, просьба:", e.message));
+            }
         }, 1000);
-    S.testReqs[tree] = reqs.map((r) => ({ ...r, id: "tr" + Math.random().toString(36).slice(2, 7), at: Date.now() }));
     const list = PRESETS[tree] || (PRESETS[tree] = []);
     for (const r of reqs)
         if (!STATION_TASKS.has(r.task) && !list.some((p) => p.task === r.task && (p.input || "") === (r.input || ""))) {

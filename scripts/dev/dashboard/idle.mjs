@@ -20,7 +20,8 @@ export function syncTargets({ trees, epic, staging, done, busy = new Set(), now 
 export const syncMemo = (r) => (r.skip && /работает|прогоны/.test(r.skip) ? null : r.ok ? "ok" : r.skip ? "skip" : r.conflict ? "conflict" : "fail");
 
 // Сбой без вердикта не закрывает станцию. Новый id сбоя отделяет повтор от первой попытки на том же коде.
-export const reviewStep = t => t.review?.jobId && !t.review.verdict ? "review-retry-" + t.review.jobId : "review";
+export const reviewStep = t => (t.review?.jobId && !t.review.verdict ? "review-retry-" + t.review.jobId : "review") +
+    (t.reviewDocs ? "|docs|" + t.reviewDocs : "");
 export const reviewAnswered = t => !!(t.review?.fresh && t.review.verdict);
 
 export function untriedSteps(t, need, ran, { presets = 0, commitTried = false } = {}) {

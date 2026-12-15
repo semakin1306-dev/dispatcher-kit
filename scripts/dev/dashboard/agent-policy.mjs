@@ -87,6 +87,10 @@ export function cdInside(ctx, segs) {
 export function guardedBash(ctx, seg) {
   const s = normPath(seg).replace(/(^|[\s"'=])\/([a-z])\//g, "$1$2:/"), dirs = (ctx.guarded || []).map(normPath).filter(Boolean)
   if (!dirs.some((d) => s.includes(d))) return false
+  if (ctx.role === "orch" && ctx.home && /^[a-zA-Z0-9_-]+$/.test(ctx.epic || "")) {
+    const cmd = "node " + ctx.home + "/scripts/dev/dispatcher-status.mjs --epic " + ctx.epic
+    if (seg.trim() === cmd || seg.trim() === cmd + " --json") return false
+  }
   if (READ_VERB.test(seg.trim())) return false
   const home = normPath(ctx.home || "")
   return !(home && new RegExp("^node\\s+\\S*" + esc(home) + "/scripts/dev/" + OWN_TOOLS, "i").test(s))

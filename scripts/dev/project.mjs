@@ -25,7 +25,7 @@ export const RUNTIMES = ["claude", "codex", "acp", "opencode"]
 /** Заготовки разбора вывода задачи. `exit-code` — только код возврата, без имён спек. */
 export const PARSERS = ["exit-code", "jest", "vitest", "go-test", "pytest"]
 /** Функции, которые проект может дать кодом в dispatcher.project.mjs. Список закрытый. */
-export const CODE_HOOKS = ["buildSteps", "slotPrepare", "remoteCmd", "parseOutput"]
+export const CODE_HOOKS = ["buildSteps", "slotPrepare", "remoteCmd", "parseOutput", "checkScopes"]
 export const SLOT_PREPARE_WHEN = ["always", "build"]
 /** Режим проекта. `light` — маленький репозиторий без поездов, стенда и прода; в разработке, пока ведётся как `full`. */
 export const PROJECT_MODES = ["full", "light"]

@@ -184,3 +184,12 @@ test("выключенный автопоезд не вливается при �
     assert.equal(mergeEnabled(settings), true);
     assert.equal(mergeEnabled({ autoMerge: false }, "b"), false);
 });
+
+test("ранняя синхронизация только для отставшей чистой ветки без конфликтов и зависимостей", async () => {
+    const {syncBeforeChecks} = await import("./auto-merge-rules.mjs");
+    const slot = {plannedBranch:"dev/demo"};
+    const t = {kind:"slot",exists:true,branch:"dev/demo",ahead:1,behind:2,conflict:[]};
+    assert.ok(syncBeforeChecks(t,slot));
+    for (const change of [{dirtyTracked:1},{dirtyUntracked:1},{conflict:["a"]},{behind:0},{deps:[{merged:false}]},{branch:"main"},{readOnly:true}])
+        assert.equal(syncBeforeChecks({...t,...change},slot),false);
+});

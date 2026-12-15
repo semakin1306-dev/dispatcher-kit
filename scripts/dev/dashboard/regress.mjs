@@ -671,14 +671,15 @@ export function inputSpecs(t, task, input) {
 }
 
 /** Спеки, зелёные на нынешнем коде, и спеки живых прогонов — по спекам, а не по строкам ввода. */
-export function suiteSpecState(t, cur = null) {
+export function suiteSpecState(t, cur = null, family = null) {
     const green = new Set(), live = new Set();
     for (const [b, e] of suiteLedger(t))
-        if (e.ok && suiteFresh(t, e, cur) === "fresh")
+        if ((!family || e.fam === family) && e.ok && suiteFresh(t, e, cur) === "fresh")
             green.add(b);
     for (const j of jobList()) {
         if (j.tree !== t.key || !SUITE_FAM[j.task] || !["running", "queued", "waiting"].includes(j.status))
             continue;
+        if (family && (SUITE_FAM[j.task] !== family || (j.fpStart && j.fpStart !== t.fp))) continue;
         for (const b of inputSpecs(t, j.task, j.input) || [])
             live.add(b);
     }
@@ -696,7 +697,7 @@ export function specsPlan(t, task, input, { cur = null } = {}) {
     const all = inputSpecs(t, task, input);
     if (!all || !all.length)
         return null;
-    const { green, live } = suiteSpecState(t, cur);
+    const { green, live } = suiteSpecState(t, cur, SUITE_FAM[task]);
     return { all, todo: all.filter((b) => !green.has(b) && !live.has(b)) };
 }
 
@@ -821,3 +822,13 @@ export function narrowRedRun(tree, taskId, { input, jobs = jobList(), fails = fa
     return specs.length ? { task: taskId, input: si.make(specs), specs, from: j.id } : null;
 }
 
+
+// Для немедленной постановки берём только явный список. Фильтр мог захватить новые файлы.
+// Адресная проверка должна состояться на запрошенной машине.
+export function requestedRun(t, r) {
+    if (!t?.fp || r.targetMachine || !namesOfInput(r.task, r.input)) return r;
+    const plan = specsPlan(t, r.task, r.input);
+    if (!plan || plan.todo.length === plan.all.length) return r;
+    if (!plan.todo.length) return null;
+    return { ...r, input: specInput(r.task).make(plan.todo) };
+}

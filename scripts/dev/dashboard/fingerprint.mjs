@@ -10,7 +10,13 @@ import { S } from "./state.mjs";
 import { DATA } from "./config.mjs";
 import { git, untrackedList } from "./git.mjs";
 import { PROJECT } from "../slots.mjs";
-import { globRe, matchAny } from "./tasks.mjs";
+import { globRe, matchAny, PROJECT_HOOKS } from "./tasks.mjs";
+import { checkIndex } from "./check-scopes.mjs";
+
+let scopes;
+try { scopes = PROJECT_HOOKS.checkScopes?.(); }
+catch (e) { console.error("Не удалось определить области проверок:", e.message); }
+export const checks = checkIndex(scopes, PROJECT.tasks);
 
 /** Пути вне отпечатка кода: зависимости, документы, служебные папки агентов. Их правка прогон не старит. */
 export const FP_SKIP = /(^|\/)node_modules\/|^docs\/|^\.claude\/|^\.codex\/|\.md$/i;
@@ -103,13 +109,18 @@ export async function codeFp(cwd, force = false) {
         }
         if (fpHashes.size > 5000)
             fpHashes.clear();
+        const scoped = checks.begin();
         const h = crypto.createHash("sha1");
         for (const n of [...new Set([...m.keys(), ...over.keys()])].sort()) {
             const v = over.has(n) ? over.get(n) : m.get(n);
-            if (v)
-                h.update(n + ":" + v + "\n");
+            if (v) {
+                const line = n + ":" + v + "\n";
+                h.update(line);
+                scoped?.add(n, line);
+            }
         }
         const v = h.digest("hex").slice(0, 16);
+        scoped?.finish(v);
         fpLast.set(cwd, { at: Date.now(), v });
         return v;
     }
@@ -185,7 +196,7 @@ export function jobFresh(j, t) {
     // «не запущено», а ворота не давали повтор («уже проверено на этом коде») — замкнутый круг (П3, j994).
     const startedHere = j.fpStart === t.fp && j.fpEnd !== j.fpStart;
     if (!startedHere && (j.fpStart !== j.fpEnd || j.fpEnd !== t.fp))
-        return areaFresh(j, t) && j.fpStart === j.fpEnd ? "ok" : "stale";
+        return (checks.fresh(j, t.fp) || (areaFresh(j, t) && j.fpStart === j.fpEnd)) ? "ok" : "stale";
     if (DIST_TASKS.has(j.task) && t.buildNeeded && !j.runOn && j.buildFp !== j.fpStart) {
         // Отметка сборки перенесена на нынешний код (с тех пор менялись только входы вне сборки — тесты, документы):
         // сборка, которой пользовался прогон, для нынешнего кода годится, и станция «Сборка» считает так же.

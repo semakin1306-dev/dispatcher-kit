@@ -10,7 +10,7 @@ import { drainState, syncReport, syncSlot } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { late } from "./late.mjs";
-import { mergeEnabled, askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, mergePin, silentDoneDue } from "./auto-merge-rules.mjs";
+import { syncBeforeChecks, mergeEnabled, askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, mergePin, silentDoneDue } from "./auto-merge-rules.mjs";
 import { git } from "./git.mjs";
 import { TASKS } from "./tasks.mjs";
 import { MAIN, PROJECT } from "../slots.mjs";
@@ -243,4 +243,30 @@ export async function autoSyncConflicts() {
     finally {
         syncRun = false;
     }
+}
+
+export async function syncBeforeRun(t) {
+    const key = t.key, slot = treeByKey(key);
+    if (!t.behind || DRY || !autoSyncOn() || !autoMergeOn(key) ||
+        holdReason(slotDecisionOf(key), t.fp) || !waveFinalOf(t)) return false;
+    if (t.conflict == null && syncBeforeChecks({ ...t, conflict: [] }, slot)) {
+        // Пробное слияние рассчитывается в фоне. Не запускаем дорогую проверку на старой базе.
+        setTimeout(() => autoChain(key, "ожидание проверки совместимости staging").catch(e => console.error(e.message)), 3000).unref();
+        return true;
+    }
+    if (!syncBeforeChecks(t, slot)) return false;
+    if (inflight || mergeLive() || busyOf(key) || drainState() || epicPaused(t.epic)) return true;
+    inflight = true;
+    try {
+        const [branch, st] = await Promise.all([git(t.path, ["branch", "--show-current"]), git(t.path, ["status", "--porcelain"])]);
+        if (!branch.ok || branch.out !== slot.plannedBranch || !st.ok || st.out || busyOf(key) ||
+            !autoSyncOn() || !autoMergeOn(key) || drainState()) return true;
+        const r = await syncSlot({ ...slot, ...t }, { ffOnly: false, why: "актуальный staging перед проверками" });
+        syncReport(t, r);
+        if (r.ok) {
+            await rebuildOne(key);
+            setTimeout(() => autoChain(key, "проверки после синхронизации staging").catch(e => console.error(e.message)), 1000).unref();
+        }
+        return true;
+    } finally { inflight = false; }
 }

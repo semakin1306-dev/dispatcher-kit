@@ -135,3 +135,24 @@ test("при укороченной линии появляется запуще
     assert.equal(line[0].label,"Проверка типов");
     assert.equal(line[0].transient,true);
 });
+
+test("проверки текущего кода не становятся старыми из-за незакрытой реализации", async () => {
+    const { currentChecks } = await import("./station-rules.mjs");
+    const stages = [{id:"impl",done:false}, ...["lint","typecheck"].map(id=>({id,done:true,source:"auto"}))];
+    const job = {id:"j1",task:"lint",tree:"slot",fpStart:"a",fpEnd:"a",status:"ok",summary:"Линт · Файлов 0"};
+    const path = currentChecks({key:"slot",fp:"a"},stages,["lint","typecheck"],[job,{...job,tree:"other",summary:"чужой"}]);
+    const marks = stationMarks(path,0);
+    assert.deepEqual(marks.map(stageGlyph),["","✓","✓"]);
+    assert.equal(stageHint(marks[1]),"j1 · Файлов 0");
+    assert.equal(backText(path,0),"");
+});
+
+test("вагон на линии не дублируется в очереди до выдачи и после неё", async () => {
+    const { waitingCars } = await import("./station-rules.mjs");
+    const current = {wave:"WV-1001",commits:0}, next = {wave:"WV-1002",tone:"wait"};
+    const t = {wave:"wv-1001",wagonsView:[current]};
+    assert.deepEqual(waitingCars(t),[]);
+    t.wagonsView.push(next);
+    assert.deepEqual(waitingCars(t),[next]);
+    assert.deepEqual(waitingCars({...t,issued:current.wave,wagon:current.wave}),[next]);
+});

@@ -3,6 +3,7 @@
 // Только чтение: git (без fetch), API пульта, файлы состояния. Ничего не вливает и не выкатывает.
 //   node scripts/dev/release-readiness.mjs [--epic <id>] [--json]
 import "./select-project.mjs";
+import { ownerQuestions, acceptanceCounts } from "./dashboard/status-scope.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -33,6 +34,12 @@ const ahead = git(["rev-list", "--count", "main..staging"]), behind = git(["rev-
 const diff = git(["diff", "--stat", "main..staging"]);
 let state = null, acc = null;
 try { state = await get("/api/state"); } catch { /* ниже скажем */ }
+if (state?.booting) {
+    const message = "Диспетчерская запускается, данные ещё загружаются";
+    console.log(JSON_OUT ? JSON.stringify({ booting: true, epic: EPIC || null, verdict: "ЖДАТЬ", reasons: [message] }) : message);
+    process.exit(0);
+}
+
 try { acc = await get("/api/accept-state"); } catch { /* приёмка может быть выключена */ }
 const full = state?.shard || (() => {
     try {
@@ -43,12 +50,10 @@ const full = state?.shard || (() => {
 })();
 
 const rem = state && (state.reminders || []).filter((r) => r.st === "ready" || r.st === "fail" || r.st === "wait");
-const ownerq = state && (state.inbox || []).filter((c) => c.kind === "ownerq");
+const ownerq = state && ownerQuestions(state.inbox, EPIC, state.trees);
 const red = state && Object.keys(state.stagingRed || {}).length;
 const waves = ((acc && acc.waves) || []).filter(w => !EPIC || w.epic === EPIC);
-const waitAcc = waves.filter((w) => !w.verdict && (w.items || []).length).length;
-const accepted = waves.filter((w) => w.verdict === "accepted").length;
-const rejected = waves.filter(w => w.verdict === "rejected").length;
+const { accepted, rejected, waiting: waitAcc, noChecklist } = acceptanceCounts(waves);
 const reasons = [];
 if (rejected) reasons.push("отклонено при приёмке волн " + rejected);
 if (!acc && state?.modules?.some(m => m.id === "accept" && m.on)) reasons.push("нет данных приёмки");
@@ -63,12 +68,12 @@ if (ownerq && ownerq.length) reasons.push("вопросы владельцу б�
 const fullOk = full?.passed === true && full.sha === git(["rev-parse", "staging"]);
 if (!state) reasons.push("нет данных диспетчерской");
 if (full && full.passed && !fullOk) reasons.push("после прогона staging изменился");
-if (full && !full.passed) reasons.push("полный прогон: " + (full.outcome || "нет подтверждённого итога") + (full.fail ? ", красных " + full.fail : ""));
+if (full && !full.passed) reasons.push("полный прогон: " + (full.passed && !fullOk ? "устарел" : full.outcome || "нет подтверждённого итога") + (full.fail ? ", красных " + full.fail : ""));
 
 const report = {
     at: Date.now(), epic: EPIC || null, staging, main, ahead, behind, diff: cut(diff, 400),
     full: full ? { id: full.id, status: full.status, outcome: full.outcome || "unknown", currentPassed: fullOk, fail: full.fail ?? null, sha: String(full.sha || "").slice(0, 10) } : null,
-    accept: { waves: waves.length, accepted, rejected, waiting: waitAcc }, reminders: rem ? rem.length : 0,
+    accept: { waves: waves.length, accepted, rejected, waiting: waitAcc, noChecklist }, reminders: rem ? rem.length : 0,
     ownerQuestions: ownerq ? ownerq.length : 0, stagingRed: red ?? null, failedParts: full?.fail ?? null,
     verdict: reasons.length ? "ЖДАТЬ" : "МОЖНО", reasons,
 };
@@ -78,7 +83,7 @@ const P = (s) => console.log(s);
 P("ГОТОВНОСТЬ ПРОДА · " + (EPIC || "все эпики") + " · " + new Date().toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }));
 P("staging " + (staging || "?") + " · main " + (main || "?") + " · staging впереди на " + (ahead || "?") + " · main впереди на " + (behind || "?"));
 P("Полный прогон: " + (full ? (full.outcome || "нет подтверждённого итога") + (full.fail ? " · красных " + full.fail : "") : "нет"));
-P("Приёмка: " + accepted + " принято · " + waitAcc + " ждут · post-deploy " + (rem ? rem.length : 0) +
+P("Приёмка: " + accepted + " принято · " + waitAcc + " ждут (без чек-листа " + noChecklist + ") · post-deploy " + (rem ? rem.length : 0) +
     " · вопросы " + (ownerq ? ownerq.length : 0) + " · отдельных красных спек staging " + (red ?? "нет данных"));
 if (report.diff) P("diff main..staging: " + report.diff);
 P("\n" + (report.verdict === "МОЖНО" ? "✅ МОЖНО катить" : "⛔ ПОКА НЕЛЬЗЯ"));

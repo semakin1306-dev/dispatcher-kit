@@ -307,3 +307,8 @@ describe("автовыкат стенда: ждём волну со всех с�
         assert.equal(standDeployDue([t], { now: 10_000_000 }), true);
     });
 });
+
+test("ссылка на соседнюю волну в описании коммита не подтверждает её влив", () => {
+    const log = "abc1234\x1f10\x1fсверка для WV-1002\x1fWV-1001\x1e";
+    assert.deepEqual([...stagedMarks(parseWaveLog(log)).keys()], ["WV-1001"]);
+});

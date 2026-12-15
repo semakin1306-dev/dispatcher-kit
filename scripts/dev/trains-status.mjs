@@ -4,6 +4,7 @@
 // человека.
 //   node scripts/dev/trains-status.mjs [--epic <id>] [--json] [--since 60]   (since — минут журнала, по умолчанию 90)
 import "./select-project.mjs"; // первым: выбор проекта дома (--project) до загрузки slots.mjs
+import { ownerQuestions, drainReason } from "./dashboard/status-scope.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { DATA, PORT } from "./dashboard/config.mjs";
@@ -40,6 +41,12 @@ try {
 catch (e) {
     console.log("Дашборд не отвечает (" + B + "): " + e.message);
     process.exit(2);
+}
+
+if (state?.booting) {
+    const message = "Диспетчерская запускается, данные ещё загружаются";
+    console.log(JSON_OUT ? JSON.stringify({ booting: true, epic: EPIC || null, verdict: "ЖДАТЬ", reasons: [message] }) : message);
+    process.exit(0);
 }
 
 const trees = (Array.isArray(state.trees) ? state.trees : Object.values(state.trees || {})).filter((t) => t.kind !== "orch");
@@ -84,6 +91,7 @@ const inbox = (() => {
 
 const keys = new Set(trees.map((t) => t.key));
 const report = {
+    drain: state.drain || null,
     at: new Date().toISOString(),
     epic: EPIC || null,
     night: (settings.autoOwnerUntil || 0) > Date.now() ? hm(settings.autoOwnerUntil) : null,
@@ -173,8 +181,7 @@ if (acc && acc.waves)
             (w.specs && w.specs.length ? "" : " · спеки нет"),
     );
 
-report.ownerq = inbox
-    .filter((c) => c.kind === "ownerq" && (!EPIC || String(c.tree || "").includes(EPIC) || keys.has(c.tree)))
+report.ownerq = ownerQuestions(inbox, EPIC, trees)
     .map((c) => c.tree + ": " + cut(c.text || c.q, 200))
     .concat(
         events
@@ -199,6 +206,7 @@ if (JSON_OUT) {
 }
 
 const P = (s) => console.log(s);
+if (state.drain) P(drainReason(state.drain));
 P("СОСТОЯНИЕ " + (EPIC || "всех эпиков") + " · " + hm(Date.now()) + (report.night ? " · ночной режим до " + report.night : " · ночной режим выкл"));
 
 for (const t of report.trains) {

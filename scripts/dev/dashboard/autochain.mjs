@@ -36,7 +36,7 @@ import { isSyncing, rebuildOne, snapNow } from "./snapshot.mjs";
 import { TASKS, stepOfTask } from "./tasks.mjs";
 import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { selfCommitOn } from "./commit-rules.mjs";
-import { autoMerge, autoMergeReady } from "./auto-merge.mjs";
+import { autoMerge, autoMergeReady, syncBeforeRun } from "./auto-merge.mjs";
 import { prompt } from "../prompts.mjs";
 import { inboxCards } from "./inbox.mjs";
 
@@ -110,6 +110,17 @@ export async function runTaskNow(key, taskId, input, by, more) {
         return dup;
     // Явная строка «ПРОГНАТЬ» собирает фильтр только из себя: чужие имена прошлого падения не подмешиваем (BL-0213).
     const ownFilterOnly = by === "просьба оркестратора" && !!(task.input && String(input || "").trim());
+    if (ownFilterOnly && !more.envRetryOf && !more.retryOf && !more.force && !more.targetMachine && !NO_GATE.has(taskId)) {
+        const fp = await codeFp(tree.path, true);
+        const current = snapNow()?.trees.find(x => x.key === key && x.fp === fp);
+        const prev = jobList().findLast(j => j.tree === key && j.task === taskId && j.input === input &&
+            ["ok", "fail", "interrupted", "cancelled"].includes(j.status));
+        if (fp && prev?.status === "ok" && prev.fpStart === prev.fpEnd &&
+            (current ? jobFresh(prev, current) === "ok" : prev.fpEnd === fp && !DIST_TASKS.has(taskId))) {
+            logEvent("run.covered", { tree: key, task: taskId, by, id: prev.id, why: "проверено на актуальном коде" });
+            return prev;
+        }
+    }
     if (!more.envRetryOf && !ownFilterOnly) {
         let inp = task.input ? input || "" : "";
         const fp = await codeFp(tree.path, true);
@@ -424,6 +435,7 @@ async function autoChainStep(key, why, tries, keep) {
         return trainStep(t, (st) => chainOnce(key, t, st, why), (x, step) => chainNote(key, t, x, step, why));
     if (!t.hasCode)
         return;
+    if (await syncBeforeRun(t)) return;
     const tag = t.tag || key;
     // Тупик вместо тишины: шаг на этом же коде уже ставили, прогона нет, станция не закрылась. Один честный
     // `chain.stuck` на код и станцию — и сторож перестаёт пинкать (04.12: 178 из 244 пинков не давали шага).
@@ -564,7 +576,7 @@ async function autoChainStep(key, why, tries, keep) {
         }
         note("тесты волны", "tests");
         for (const p of presets)
-            await runPlanned(p.task, p.input);
+            if (SUITE_FAM[p.task] || !presetFresh(p)) await runPlanned(p.task, p.input);
         return;
     }
     // Тесты не ставятся, а станция «Тесты» не закрыта — это тупик, а не повод молчать: назвать причину один раз.
@@ -576,11 +588,11 @@ async function autoChainStep(key, why, tries, keep) {
         // Свежее ревью на этом коде уже есть (вопросы ушли агенту) — новое не ставим, ждём правок.
         if (reviewAnswered(t))
             return;
-        // Два круга ревью с вопросами — третий сам не ставится: спор агента и ревьюера решают люди.
+        // Сверх лимита повторяем только проверку правок по конкретным замечаниям.
         if (reviewCapped(key, undefined, t)) {
             if (!once("review-cap"))
                 return;
-            note("ревью: уже два раза с вопросами — третье само не ставлю, решение за оркестратором и владельцем", "review-cap");
+            note("ревью: исчерпан лимит повторов или нет подтверждённых правок по замечаниям — решение за оркестратором и владельцем", "review-cap");
             reviewEscalate(t);
             return;
         }

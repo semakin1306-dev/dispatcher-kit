@@ -34,7 +34,7 @@ export function stationMarks(stages = [], cur = -1) {
     const at = Number.isInteger(cur) ? cur : -1;
     return list.map((s, i) => {
         const pointer = at >= 0 && i === at && !s.done;
-        const behind = !!s.done && at >= 0 && i > at && !SOFT_STAGES.includes(s.id);
+        const behind = !!s.done && !s.currentCheck && at >= 0 && i > at && !SOFT_STAGES.includes(s.id);
         const cancelled = s.source === "manual" && !s.done;
         return { ...s, pointer, behind, stale: behind && !LEAD_STAGES.includes(s.id), cancelled };
     });
@@ -139,4 +139,27 @@ export function liveStations(stages, active, early = [], tasks = {}) {
         out.splice(pos < 0 ? out.length : pos, 0, { id, label: labels[id], transient: true });
     }
     return out;
+}
+
+// Для проверок до сборки сервер выставляет done только на текущем отпечатке.
+// Незакрытая станция «Код» не отменяет их результат.
+export function currentChecks(t, stages, beforeBuild = [], jobs = []) {
+    return stages.map(s => {
+        if (!s.done || s.source !== "auto" || !beforeBuild.includes(s.id)) return s;
+        const j = jobs.findLast(j => j.tree === t.key && j.task === s.id && j.status === "ok" &&
+            t.fp && j.fpStart === t.fp && j.fpEnd === t.fp);
+        const summary = j?.summary?.split(" · ").at(-1)?.trim();
+        return { ...s, currentCheck: true, hint: summary ? j.id + " · " + summary : s.hint };
+    });
+}
+
+// Номер на линии появляется раньше выдачи агенту и первого коммита.
+export function lineWagon(t) {
+    return String(t.wagon || t.wave || "").toUpperCase().replace(/^WV-?(?=\d)/, "WV-");
+}
+
+export function waitingCars(t) {
+    const current = lineWagon(t);
+    return (t.wagonsView || []).filter(w => w.tone !== "done" && w.wave !== t.issued &&
+        !w.commits && lineWagon(w) !== current);
 }

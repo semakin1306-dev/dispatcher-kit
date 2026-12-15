@@ -126,3 +126,14 @@ test("закреплённая задача не склеивается с об�
     ctx.machines.build = M();
     assert.equal(pickPlace("db", ctx).mk, "build");
 });
+
+test("общий стоп объясняет ожидание, не меняет причину после снятия", async () => {
+    const { drainWait } = await import("./runner.mjs");
+    const j = { status: "queued", lane: "main", waitReason: "машина" }, stop = { by: "стоп всё" };
+    assert.match(drainWait(j, stop), /Стоп всё/);
+    assert.match(drainWait({ ...j, status: "waiting" }, { by: "restart-dashboard" }), /перезапуск/);
+    for (const lane of ["ops", "commit"]) assert.equal(drainWait({ ...j, lane }, stop), "");
+    assert.equal(drainWait({ ...j, status: "running" }, stop), "");
+    assert.equal(drainWait(j, null), "");
+    assert.equal(j.waitReason, "машина");
+});

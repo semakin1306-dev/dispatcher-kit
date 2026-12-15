@@ -135,19 +135,6 @@ export function nextStep(t, st, ag, far) {
     if (active)
         return { kind: "info", text: "Идут или ждут запуски этого слота" };
     if (!t.readOnly && !t.ahead && !t.dirtyTracked && !t.dirtyUntracked && !(t.verdict && t.verdict.merged)) {
-        if (t.train && t.wagonStaged)
-            return {
-                kind: "info",
-                text:
-                    "Код вагона " +
-                    t.wagon +
-                    " уже в staging (коммитов: " +
-                    t.wagonStaged +
-                    ", влиты с другим вагоном), вагон не закрыт: в ветке нового кода нет" +
-                    (ag && ag.busy
-                        ? " — агент работает"
-                        : " — агент ждёт следующего шага (ваше слово или условие из плана)"),
-            };
         return { kind: "info", text: noCodeText(t, ag) };
     }
     if (failed) {

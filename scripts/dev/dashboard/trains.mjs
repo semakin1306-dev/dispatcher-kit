@@ -105,22 +105,6 @@ const timesOf = (r, w, x, mk) => ({
     mergeSha: x.state === "staging" && mk ? mk.mergeSha || "" : "",
 });
 
-const stagedBySubject = new Map();
-
-async function stagedCommitsOf(cwd, wave) {
-    const k = stagingTreeSha() + "|" + wave;
-    if (stagedBySubject.has(k))
-        return stagedBySubject.get(k);
-    const r = await git(cwd, ["log", "staging", "--no-merges", "-F", "--grep=" + wave, "-200", "--format=%h"], 60000, true);
-    const n = r.ok ? String(r.out || "").split(/\r?\n/).filter(Boolean).length : 0;
-    if (r.ok) {
-        if (stagedBySubject.size > 200)
-            stagedBySubject.clear();
-        stagedBySubject.set(k, n);
-    }
-    return n;
-}
-
 export async function applyTrain(t) {
     if (!t || !t.train || !t.exists)
         return t;
@@ -144,10 +128,6 @@ export async function applyTrain(t) {
     const regList = t.wagons || [], r = rec(t.key), reg = (w) => regList.find((z) => z.wave === w) || {};
     Object.assign(t, { wagons: qs.list.map((x) => ({ ...x, after: reg(x.wave).after || [], times: timesOf(r, x.wave, x, markOf(x.wave)) })),
         wagon: wave, wave: wave ? wave.toLowerCase() : "", head: qs.head, current: qs.current, issued: r.issued || "" });
-    {
-        const hw = head && wave === head.wave && !head.commits ? wave : "";
-        t.wagonStaged = hw ? await stagedCommitsOf(t.path, hw).catch(() => 0) : 0;
-    }
     setTrainPresets(t.key, reg(wave).presets || [], wave);
     return t;
 }

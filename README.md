@@ -137,7 +137,7 @@ flowchart LR
 Своё у вашей установки живёт только здесь:
 
 - `dispatcher.project.json` — конфиг проекта;
-- `dispatcher.project.mjs` — необязательная код-надстройка: то, что не выразить конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput` (описания — в [рецептах](docs/recipes/README.md));
+- `dispatcher.project.mjs` — необязательная код-надстройка: то, что не выразить конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput`, `checkScopes` (описания — в [рецептах](docs/recipes/README.md));
 - папка `project/` — ответы настройки и всё прочее своё.
 
 Все три закрыты `.gitignore`. Код диспетчерской под проект не правится — поэтому её можно обновлять обычным `git pull`. После обновления — `node setup.mjs doctor`.

@@ -3,12 +3,12 @@
 import { FOCUS, IN, OPEN, OPENCHAT, PENDING, S, SEL, SELK, setState } from "./state.js";
 import { wagonColor } from "./wagon-color.js";
 import { regressButtonState } from "./regress-view.js"; // BL-0087: пока агент правит красный регресс, перепрогон не предлагаем
-import { liveStations, wagonPosition, stationActivity, nextEarlyCheck, backText, stageGlyph, stageHint, stationMarks } from "./station-rules.js"; // 04.12: возврат вагона назад и снятые вручную станции
+import { lineWagon, waitingCars, currentChecks, liveStations, wagonPosition, stationActivity, nextEarlyCheck, backText, stageGlyph, stageHint, stationMarks } from "./station-rules.js"; // 04.12: возврат вагона назад и снятые вручную станции
 import { $, branchLabel, commitBusy, agentIcon, agentState, dur, esc, gateTasks, hasMain, ICON, modOn, runWhen, smart, SPIN, testTasks, toast } from "./core.js";
 import { press } from "./render.js";
 import { manyMsg, runMany } from "./run.js";
 import { inKey, inVal, lastJob, lastJobIn, lastJobOf, treeOf } from "./data.js";
-import { adviceUi, progBar, shortInput, suiteListHTML } from "./tasks.js";
+import { adviceUi, progBar, shortInput, suiteListHTML, repeatHTML } from "./tasks.js";
 
 import { drawOrderLinks, orderMapHtml } from "./ordermap.js";
 import { ganttHtml, modeSeg, orderMode } from "./gantt.js";
@@ -431,15 +431,14 @@ function animateLocos() {
 }
 
 function track(t) {
-    const st0 = stagesOf(t), far = farOf(t), cur = far + 1;
+    const st0 = currentChecks(t, stagesOf(t), S.stations?.beforeBuild, S.jobs), far = farOf(t), cur = far + 1;
     // 04.12: вагон мог вернуться назад (правки после проверок) — станции после него помечаем «пройдено раньше»,
     // снятые вручную — «снято вручную», иначе зелёная галочка на «Тестах» при вагоне на «Коде» читается как поломка
     const marks = stationMarks(st0, cur);
     const back = backText(st0, cur), curLabel = (marks[cur] || {}).label || "";
     // На вагоне — номер волны (WV-…), а не номер слота: слот виден по названию станции и подписи дерева.
     // Номер волны: у поездов он в wagon, у обычных слотов — в wave (wv-1224 → WV-1224); тег слота (П1) — запасной.
-    const wave = String(t.wave || "").replace(/^wv-?/i, "").toUpperCase();
-    const tag = String(t.wagon || (wave ? "WV-" + wave : "") || t.tag || "");
+    const tag = lineWagon(t) || t.tag || "";
     const active = stationActivity(t, S.jobs, marks, gateTasks(), testTasks(), tag, S.tasks, S.stations?.beforeBuild);
     if (S.agents?.[t.key]?.busy && marks[cur]?.id === "impl") active.set("impl", { status: "running", label: "Агент работает" });
     const st = liveStations(marks, active, S.stations?.beforeBuild, S.tasks), current = st.indexOf(marks[cur]);
@@ -480,6 +479,8 @@ const WG_TONE = { work: "в работе у агента", check: "на пров
 
 function trainQueue(t, short = false) {
     const all = t.wagonsView || [];
+    const queue = waitingCars(t);
+    if (short && !queue.length) return "";
     if (!all.length)
         return `<div class="trains2" style="--c:${t.color}"><div class="tqueue"><span class="wgh mute">вагонов нет: волна в поезд — epic.mjs add-wagon --train ${esc(t.tag)}</span></div></div>`;
     const depLabel = (w) => {
@@ -497,7 +498,8 @@ function trainQueue(t, short = false) {
         return `<span class="tcar ${w.tone === "wait" ? "wait" : ""} ${dl || wb.length ? "hasdep" : ""}" data-act="wagonplan" data-tree="${esc(t.key)}" data-wave="${esc(w.wave)}" ${dnd ? `draggable="true" data-dnd="depot"` : ""} style="--w:${wagonColor(w.wave, t.wagons)}" title="${esc("Клик — план вагона" + (dnd ? ", перетаскивание — порядок очереди" : "") + "\n" + w.wave + " · " + (w.title || "") + "\n" + (WG_TONE[w.tone] || w.state) + (w.label ? " · " + w.label : "") + (w.after && w.after.length ? "\nпосле: " + w.after.join(", ") : "") + (wb.length ? "\nего ждут: " + wb.join(", ") : ""))}">${dl ? `<span class="tdep">${esc(dl)}</span>` : wb.length ? `<span class="tdep rev">ждёт ${esc(wb.join(", "))}</span>` : ""}${esc(w.wave)}<i></i></span>`;
     };
     const started = (w) => w.tone === "done" || w.commits > 0 || w.wave === t.issued;
-    const done = all.filter((w) => w.tone === "done"), cur = all.find((w) => w.tone !== "done" && started(w)), queue = all.filter((w) => w.tone !== "done" && w !== cur);
+    const done = all.filter((w) => w.tone === "done"), cur = all.find((w) => w.tone !== "done" && started(w));
+    if (!done.length && !cur && !queue.length) return "";
     return `<div class="trains2" style="--c:${t.color}"><div class="tqueue">
     ${!short && done.length ? `<span class="tstg" title="Вагоны, уже влитые в staging: ждут выката на стенд и приёмки, повторно не гоняются"><span class="wgh">в staging:</span><span class="tqrail stg">${done.map((w) => car(w)).join("")}</span></span>` : ""}
     ${!short && cur ? `<span class="wgh">${esc(WG_TONE[cur.tone] || "в работе")}:</span><span class="tqrail">${car(cur)}</span>` : ""}
@@ -580,7 +582,7 @@ export function earlyCheckBtn(t, stageId = "") {
 function runsCol(t) {
     const mine = S.jobs.filter((j) => j.tree === t.key);
     const q = mine.filter((j) => ["queued", "waiting"].includes(j.status)), done = mine.filter((j) => FIN_ST.includes(j.status)).slice(-8).reverse();
-    const row = (j) => `<div class="prow" style="cursor:pointer" data-act="log" data-id="${j.id}"><div class="t"><b>${chipOf(j)} ${esc(j.label)}</b><span class="mono mute" title="${esc(j.input || "")}">${j.input ? esc(shortInput(j)) : ""}</span><span class="mute">${j.id}${runWhen(j) ? " · " + runWhen(j) : ""}</span></div><span></span></div>`;
+    const row = (j) => `<div class="prow" style="cursor:pointer" data-act="log" data-id="${j.id}"><div class="t"><b>${chipOf(j)} ${esc(j.label)}</b><span class="mono mute" title="${esc(j.input || "")}">${j.input ? esc(shortInput(j)) : ""}</span><span class="mute">${j.id}${runWhen(j) ? " · " + runWhen(j) : ""}</span>${repeatHTML(j)}</div><span></span></div>`;
     return `<h4>Прогоны</h4>${liveStrip(t) || '<div class="sub">Сейчас ничего не идёт.</div>'}${q.length ? `<div class="sub" style="margin-top:6px">В очереди</div>${q.map((j) => `<div class="prow"><div class="t"><b>⏳ ${esc(j.label)}</b><span class="mono mute">${j.input ? esc(shortInput(j)) : ""}</span><span class="mute">${esc(j.waitReason || (j.status === "waiting" ? "ждёт память" : "в очереди" + (j.pos ? " №" + j.pos : "")))}</span></div><button class="kill" data-act="cancel" data-id="${j.id}" title="Снять">⏹</button></div>`).join("")}` : ""}${done.length ? `<div class="sub" style="margin-top:6px">Последние</div>${done.map(row).join("")}` : ""}`;
 }
 
@@ -691,7 +693,7 @@ function line(t) {
         ${!orch && !t.readOnly && !t.verdict?.merged ? autoTrainSwitch(t) : ""}
         <button class="sm ghost" data-act="toggle" aria-expanded="${open}" data-tree="${esc(t.key)}">${open ? "Свернуть ▲" : "Подробнее ▼"}</button>
       </div>
-      <div class="lrail">${orch ? `<div class="orchrow">Окно оркестратора: эпик, его план, общие файлы. Станций у него нет — это не волна.</div>` : track(t) + (!open && t.train && t.wagonsView?.some(w => w.tone !== "done" && !w.commits && w.wave !== t.issued) ? trainQueue(t, true) : "")}</div>
+      <div class="lrail">${orch ? `<div class="orchrow">Окно оркестратора: эпик, его план, общие файлы. Станций у него нет — это не волна.</div>` : track(t) + (!open && t.train ? trainQueue(t, true) : "")}</div>
     </div>${open ? `<div class="more slot-tools"><div class="sub">${esc(t.branch)} ${summaryRow(t)}</div>
         <div class="chips">${t.hasCode === false && !orch ? (n?.act === "train-wagon" ? wagonLaunchBtn(t) : "") : earlyCheckBtn(t) + presets + stageBtn}${t.verdict && t.verdict.merged && !(t.train && (t.wagonsView || []).some((w) => w.tone !== "done")) ? `<button class="sm" data-act="archive" data-tree="${esc(t.key)}" title="Ветка влита: убрать папку слота (node_modules, сборка), ветка и запись в реестре останутся">🗄 В архив</button>` : ""}</div>
         ${t.train ? trainQueue(t) : ""}</div>` : ""}${body}</div>`;

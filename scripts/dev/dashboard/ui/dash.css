@@ -367,6 +367,8 @@
   .more3>.m3mid{border-top:0;grid-template-columns:minmax(0,1fr);gap:14px;align-content:start}
   .more3>.m3chat{border-right:1px solid var(--line);min-width:0;display:flex}
   .more3>.m3chat>.chatslot{flex:1;min-width:0;height:min(78vh,760px);position:sticky;top:0}
+  /* Высоту задаёт колонка. Второй предел у чата обрезал кнопки на высоких экранах. */
+  .more3>.m3chat>.chatslot>.chat.inline{height:100%}
   .more3>.m3runs{border-left:1px solid var(--line);padding:14px 16px;display:grid;gap:6px;align-content:start;min-width:0;max-height:min(78vh,760px);overflow-y:auto;overscroll-behavior:contain}
   .more3>.m3runs h4{margin:0}
   .more.next1{padding:10px 18px;display:block}
@@ -530,8 +532,15 @@
   @media (max-width:1560px){ #right{display:none} #mon{display:none} .app.monforce #right,.app.tasksforce #right{display:flex} .app.monforce #mon{display:grid} }
   #side{position:sticky;top:var(--hh,56px);height:calc(100vh - var(--hh,56px));background:var(--card);border-right:1px solid var(--line);display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0}
   #side .sh{padding:10px 14px;display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--line);font-weight:600}
-  .chat{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;height:100%;background:var(--card)}
+  .chat{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;min-height:0;height:100%;background:var(--card)}
   .chat.inline{height:clamp(360px,62vh,780px);border-top:1px solid var(--line)}
+  /* При скрытой шапке прокручивается только история, статус и ввод остаются в своих строках. */
+  .chat > .ch-head{grid-row:1}
+  .chat > .ch-log{grid-row:2;min-height:0}
+  .chat > .ch-live{grid-row:3}
+  .chat > .ch-in{grid-row:4}
+  /* Во время хода статус и таймер уже видны у поля ввода. */
+  .chat:has(> .ch-live:not([hidden])) > .ch-head{display:none}
   .ch-head{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:6px 10px;background:var(--soft)}
   .ch-head .ch-more{display:none;flex-basis:100%;gap:6px;flex-wrap:wrap;align-items:center;padding-top:4px} .ch-head.more .ch-more{display:flex}
   .ch-head [data-chat="where"]{font-size:12px}

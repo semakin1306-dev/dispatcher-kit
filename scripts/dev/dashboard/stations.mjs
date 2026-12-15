@@ -1,3 +1,4 @@
+import { reviewDocs, sameDocs } from "./review-docs.mjs";
 // stations.mjs — станции волны: авто-отметки по git и истории прогонов, содержимое станции по клику, улики красного
 // теста. Набор тестов и гардов — из PROJECT.stations; гард нужен только при правке продуктового кода (пути областей
 // конфига).
@@ -455,9 +456,11 @@ export async function withStages(t, merges) {
         auto.impl = `коммитов впереди staging: ${t.ahead}`;
     else if (t.dirtyTracked > 0)
         auto.impl = `изменено файлов: ${t.dirtyTracked} (не закоммичено)`;
+    else if (t.dirtyUntracked > 0)
+        auto.impl = "новых файлов: " + t.dirtyUntracked + " (не закоммичено)";
     else if (m)
         auto.impl = "код влит в staging";
-    if (t.ahead > 0 && !t.dirtyTracked)
+    if (t.ahead > 0 && !t.dirtyTracked && !t.dirtyUntracked)
         auto.commit = `коммитов впереди staging: ${t.ahead}, дерево чистое`;
     else if (m)
         auto.commit = "влито в staging";
@@ -694,14 +697,15 @@ export async function withStages(t, merges) {
     }
     {
         // Ревью: последний прогон ревьюера; если у него нет вердикта (оборвался), берётся последний с вердиктом на том же коде.
+        t.reviewDocs = hasCode && !t.readOnly ? await reviewDocs(t.path) : "";
         const rAll = [...jobList()].reverse().filter((j) => j.tree === t.key && j.task === "review" && ["ok", "fail"].includes(j.status));
         const last = rAll[0], withVerdict = rAll.find((j) => j.review && j.review.verdict);
-        const rj = last && !(last.review && last.review.verdict) && withVerdict && withVerdict.fpEnd === last.fpEnd ? withVerdict : last;
+        const rj = last && !(last.review && last.review.verdict) && withVerdict && withVerdict.fpEnd === last.fpEnd && sameDocs(withVerdict, t.reviewDocs) ? withVerdict : last;
         const rv = rj && rj.review;
-        let rf = !!rv?.verdict && !!t.fp && rj.fpStart === rj.fpEnd && rj.fpEnd === t.fp;
+        let rf = !!rv?.verdict && sameDocs(rj, t.reviewDocs) && !!t.fp && rj.fpStart === rj.fpEnd && rj.fpEnd === t.fp;
         let carried = [];
         // «ЗА» переживает правки только тестов и документов: смысл кода, который смотрел ревьюер, не менялся.
-        if (!rf && rv && rv.verdict === "ЗА" && rj.snap && cur) {
+        if (!rf && rv && rv.verdict === "ЗА" && sameDocs(rj, t.reviewDocs) && rj.fpStart === rj.fpEnd && rj.snap && cur) {
             const moved = changedBetween(rj.snap, cur);
             if (moved.every((f) => SPEC_RE.test(f) || DOC_RE.test(f))) {
                 rf = true;
@@ -742,7 +746,7 @@ export async function withStages(t, merges) {
             t.verdict.bnote = "";
         }
         auto.build = auto.build || "быстрый путь: правка только спек — сборка не нужна";
-        auto.review = auto.review || "быстрый путь: правка только спек и документов — ревью не нужно";
+        if (t.reviewDocs === "") auto.review = auto.review || "быстрый путь: правка только спек — ревью не нужно";
         if (touched.every((f) => ACC_SPEC_RE.test(f) || DOC_RE.test(f))) {
             t.verdict.tests = "notneeded";
             t.verdict.note = "";

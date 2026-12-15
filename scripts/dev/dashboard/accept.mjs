@@ -1,3 +1,4 @@
+import { recordingBusy, recordingKey } from "./recording-view.mjs";
 import { compareFrames, routes, addUsage, visualCriteria } from "./accept-automation.mjs";
 import { pauseRefusalFor } from "./epic-pause.mjs";
 import { meter } from "./service-usage.mjs";
@@ -888,6 +889,7 @@ export function acceptRecordings(epic = "") {
             return;
         }
         for (const e of ent) {
+            if (e.name.startsWith(".")) continue;
             const p2 = path.join(dir, e.name), r2 = rel ? rel + "/" + e.name : e.name;
             // Метка пункта: [iN] в имени папки теста или отдельный токен iN — иначе пункт не привязать.
             const m = /\[i(\d{1,3})[a-z]?\]/i.exec(e.name) || /(?:^|[^a-z0-9])i(\d{1,3})(?:[^0-9]|$)/i.exec(e.name);
@@ -910,7 +912,9 @@ export function acceptRecordings(epic = "") {
     catch {
         return out;
     }
+    const jobs = jobList();
     for (const w of waves) {
+        if (recordingBusy(jobs, path.join(ACCEPT_REC, w))) continue;
         if (allowed && !allowed.has(w)) continue;
         walk(path.join(ACCEPT_REC, w), w, w, "");
         // JSON-отчёт Playwright: привязка записей к пунктам по метке [iN] в имени теста (папка часто обрезана).
@@ -923,7 +927,7 @@ export function acceptRecordings(epic = "") {
                     const id = m ? "i" + m[1] : "";
                     for (const t2 of spec.tests || [])
                         for (const res of t2.results || [])
-                            for (const a of res.attachments || []) if (a.path) byName[path.basename(a.path)] = id;
+                            for (const a of res.attachments || []) if (a.path) byName[recordingKey(a.path, w)] = id;
                 }
                 for (const s2 of suite.suites || []) visit(s2);
             };
@@ -932,7 +936,7 @@ export function acceptRecordings(epic = "") {
         catch {
             /* отчёта нет — id из имён папок */
         }
-        for (const rec of out[w] || []) if (byName[path.basename(rec.rel)]) rec.id = byName[path.basename(rec.rel)];
+        for (const rec of out[w] || []) if (byName[recordingKey(rec.rel, w)]) rec.id = byName[recordingKey(rec.rel, w)];
     }
     return out;
 }

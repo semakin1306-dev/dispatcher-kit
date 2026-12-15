@@ -181,3 +181,12 @@ describe("PreToolUse-хук: политика видит и то, что permiss
     assert.match(h({ kind: "bash", command: "git add -A" }, { full: false }).deny, /-A/)
   })
 })
+
+test("сводка диспетчерской только для своего эпика оркестратора", () => {
+  const c = ctx({ key: "orchestrator@demo", epic: "demo", role: "orch" })
+  const cmd = "node " + HOME + "/scripts/dev/dispatcher-status.mjs --epic demo"
+  assert.equal(bashAllowed(c, cmd), true)
+  assert.equal(bashDenyWhy(c, cmd + " --json"), "")
+  for (const suffix of ["-other", " > out", " --write"]) assert.equal(guardedBash(c, cmd + suffix), true)
+  assert.equal(guardedBash(ctx(), cmd), true)
+})

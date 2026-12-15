@@ -52,3 +52,19 @@ test("фильтр без истории прогонов не сужается:
     assert.equal(R.specsPlan(T, "api-test", "wv-1207|wv-1206"), null);
     assert.equal(R.specsPlan(T, "lint", ""), null, "задача без ввода спек — не наш случай");
 });
+
+test("немедленная просьба исключает занятые спеки, сохраняя адресные проверки и фильтры", () => {
+    S.jobs = [job({ status: "running", input: "a.spec.ts" })];
+    const req = { task: "api-test", input: "a.spec.ts|b.spec.ts" };
+    assert.deepEqual(R.namesOfInput(req.task, R.requestedRun(T, req).input), ["b.spec.ts"]);
+    assert.equal(R.requestedRun(T, { ...req, input: "a.spec.ts" }), null);
+    for (const r of [{ ...req, targetMachine: "other" }, { ...req, input: "a|b" }])
+        assert.equal(R.requestedRun(T, r), r);
+    assert.equal(R.requestedRun(null, req), req);
+});
+
+test("проверка старого кода не покрывает новую просьбу", () => {
+    S.jobs = [job({ status: "running", fpStart: "old", input: "a.spec.ts" })];
+    const req = { task: "api-test", input: "a.spec.ts" };
+    assert.equal(R.requestedRun(T, req), req);
+});

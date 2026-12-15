@@ -175,3 +175,10 @@ export function conflictTellText(t) {
         "\nВлей staging в свою ветку (git merge staging), разреши конфликты по смыслу обеих сторон и закоммить слияние; " +
         "проверки на новом коде диспетчерская поставит сама. Ждать нечего — без этого шага ветка не вольётся.";
 }
+
+// Синхронизация до проверок допустима лишь для чистой ветки с разрешённым автовливом.
+export function syncBeforeChecks(t, slot) {
+    return !!(slot?.plannedBranch && t?.kind === "slot" && t.exists && !t.readOnly && !t.archived &&
+        t.branch === slot.plannedBranch && t.ahead > 0 && t.behind > 0 && !t.dirtyTracked && !t.dirtyUntracked &&
+        Array.isArray(t.conflict) && !t.conflict.length && !t.verdict?.merged && !(t.deps || []).some(d => !d.merged));
+}

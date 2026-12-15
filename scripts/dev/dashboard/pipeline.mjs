@@ -1,3 +1,4 @@
+import { reviewDocs } from "./review-docs.mjs";
 // pipeline.mjs — конвейер веток: влив слота в staging (ядро) и, под модулем release, влив staging → main с выкатом
 // стенда и прода командами из конфига проекта. Здесь же поезд staging → стенд → прод и порядок вливов.
 //
@@ -333,7 +334,7 @@ async function preflightRun(action, slotKey, opt = {}) {
             const rgDone = stageSatisfied(st && st.stages, "regress");
             c.push(chk("regress", rgDone, "регресс по тронутым путям пройден (или снят вручную)", rg && !rg.done ? rg.hint : !rg ? "станции нет: тронутые пути не задевают соседей" : ""));
             const rw = st && (st.stages || []).find((x) => x.id === "review");
-            const rwDone = stageSatisfied(st && st.stages, "review");
+            const rwDone = stageSatisfied(st && st.stages, "review") && !!st && st.reviewDocs != null && st.reviewDocs === await reviewDocs(t.path);
             if (enabled("review"))
                 c.push(
                     chk(

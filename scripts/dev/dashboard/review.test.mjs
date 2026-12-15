@@ -338,3 +338,49 @@ test("разовый CLI восстанавливает только нужну�
         assert.ok(args.includes(name==="codex"?"read-only":"--disallowedTools"));
     }
 });
+
+test("после трёх возвратов повтор требует правок каждого замечания, зелёных тестов и ограничен", async () => {
+    const {snapCache} = await import("./fingerprint.mjs");
+    const j = {tree:"x",task:"review",fpStart:"a",fpEnd:"a",endedAt:Date.now(),status:"fail",snap:{a:"1",b:"2"},
+        review:{verdict:"ВОПРОСЫ",findings:["a","b"].map(file=>({id:file,file,severity:"blocking",status:"open"}))}};
+    const t = {path:"demo",fp:"new",verdict:{tests:"green"}};
+    snapCache.set(t.path,{fp:t.fp,snap:{a:"2",b:"2"}});
+    assert.equal(R.reviewCapped("x",[j,j,j],t),true);
+    snapCache.set(t.path,{fp:t.fp,snap:{a:"2",b:"3"}});
+    assert.equal(R.reviewCapped("x",[j,j,j],t),false);
+    assert.equal(R.reviewCapped("x",[j,j,j],{...t,verdict:{tests:"stale"}}),true);
+    assert.equal(R.reviewCapped("x",[j,j,j,j,j],t),true);
+    snapCache.delete(t.path);
+});
+
+test("правка документа меняет ревью, но не проверки кода, добавление в git не старит вердикт", async t => {
+    const {execFileSync} = await import("node:child_process");
+    const {reviewDocs, sameDocs} = await import("./review-docs.mjs");
+    const {codeFp} = await import("./fingerprint.mjs");
+    const {reviewStep} = await import("./idle.mjs");
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(),"review-doc-"));
+    t.after(() => fs.rmSync(repo,{recursive:true,force:true}));
+    const g = (...args) => execFileSync("git",args,{cwd:repo,stdio:"pipe"});
+    g("init","-q"); g("config","user.email","t@t"); g("config","user.name","t");
+    g("commit","--allow-empty","-qm","base"); g("branch","staging"); g("checkout","-qb","work");
+    const fp = await codeFp(repo,true);
+    assert.ok(fp);
+    assert.equal(await reviewDocs(repo),"");
+    const file = path.join(repo,"docs","план пилота.md");
+    fs.mkdirSync(path.dirname(file)); fs.writeFileSync(file,"v1");
+    const first = await reviewDocs(repo);
+    assert.ok(first);
+    fs.writeFileSync(file,"v2");
+    const second = await reviewDocs(repo);
+    assert.ok(second);
+    assert.notEqual(reviewStep({reviewDocs:first}),reviewStep({reviewDocs:second}));
+    assert.equal(sameDocs({},second),false);
+    assert.equal(sameDocs({reviewDocs:first,reviewDocsEnd:second},second),false);
+    assert.equal(sameDocs({reviewDocs:first,reviewDocsEnd:first},second),false);
+    g("add","-A"); g("commit","-qm","docs");
+    assert.equal(sameDocs({reviewDocs:second,reviewDocsEnd:second},await reviewDocs(repo)),true);
+    fs.writeFileSync(file,"v3");
+    assert.notEqual(await reviewDocs(repo),second);
+    assert.equal(await codeFp(repo,true),fp);
+    assert.equal(sameDocs({},null),false);
+});

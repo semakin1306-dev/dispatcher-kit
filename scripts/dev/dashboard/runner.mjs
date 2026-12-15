@@ -1,3 +1,4 @@
+import { reviewDocs } from "./review-docs.mjs";
 // runner.mjs — очередь и запуск прогонов: дорожки и их пределы, выбор места (эта машина или удалённая через модуль
 // машин), службы этой машины перед прогоном (services.mjs), запуск шагов, разбор вывода, итог прогона, защита от дублей,
 // возврат прерванных после перезапуска, журнал runs.jsonl.
@@ -21,6 +22,7 @@
 // Инварианты: защита от дублей на входе (liveTwin, enqInflight); прогон слота не стартует, пока его агент пишет ответ
 // (agentHold); тяжёлые служебные прогоны (поезд) идут по одному (conflicted); при подготовке к перезапуску (drainState)
 // новые прогоны не стартуют, кроме дорожек ops и commit.
+import { drainReason } from "./status-scope.mjs";
 import { MAIN, PROJECT, fwd } from "../slots.mjs";
 import { canonInput, reviewRouteError, runGate } from "./loops.mjs";
 import { killTree as killTreeW, lowerPriority, spawn } from "./spawner.mjs";
@@ -45,7 +47,8 @@ import { NEED_PKGS, drainState, orchFollow } from "./epics.mjs";
 import { cleanStaging } from "./quarantine.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { TREES, epicOfKey, isOrch, trainWaveOf, treeByKey } from "./trees.mjs";
-import { DIST_TASKS, TASK_AREA, buildStampOf, codeFp, setBuildStamp } from "./fingerprint.mjs";
+import { repeatInfo } from "./check-scopes.mjs";
+import { checks, DIST_TASKS, TASK_AREA, buildStampOf, codeFp, setBuildStamp } from "./fingerprint.mjs";
 import { exists, git, withGitPriority } from "./git.mjs";
 import { markTrain, saveTrain, trainFinished, trainNow } from "./pipeline.mjs";
 import {
@@ -568,7 +571,7 @@ export function queueView() {
             machine: run ? j.runOn || "local" : null,
             mLabel,
             at: run ? j.startedAt : j.queuedAt,
-            wait: run ? "" : String(j.waitReason || "").slice(0, 140),
+            wait: run ? "" : String(drainWait(j) || j.waitReason || "").slice(0, 140),
         });
     }
     return rows.sort((a, b) => (a.status === b.status ? (a.at || 0) - (b.at || 0) : a.status === "running" ? -1 : 1)).slice(0, 60);
@@ -576,6 +579,9 @@ export function queueView() {
 
 // Дорожки, которые идут и при подготовке к перезапуску: влив, выкат и коммит, начатые владельцем, не должны зависнуть.
 export const DRAIN_PASS = new Set(["ops", "commit"]);
+export function drainWait(j, drain = drainState()) {
+    return ["queued", "waiting"].includes(j.status) && !DRAIN_PASS.has(j.lane) ? drainReason(drain) : "";
+}
 
 /** Места через модуль машин: короткие прогоны (меньше спек во вводе) — раньше; поезд — после всех. */
 export function pumpRemote() {
@@ -689,7 +695,7 @@ export async function runJob(job) {
         return;
     }
     // место уже известно: шаги этого места (до таймеров и лога — сбой здесь ничего не оставляет висеть)
-    const steps = stepsFor(job);
+    let steps = stepsFor(job);
     // Преflight: в сломанном окружении дешёвый отказ лучше 100 секунд красного прогона, который потом
     // принимают за ошибку кода. Помечаем провал как инфраструктурный, станция скажет об этом прямо.
     if (!job.force && !job.runOn) {
@@ -716,6 +722,7 @@ export async function runJob(job) {
     const trJob = treeByKey(job.tree), trPath = trJob && exists(trJob.path) ? trJob.path : job.tree === "orchestrator-staging" ? stgPath : null;
     if (trPath) {
         job.fpStart = await codeFp(trPath, true);
+        if (TASKS[job.task]) job.repeatInfo = repeatInfo(job, jobList(), job.fpStart);
         if (DIST_TASKS.has(job.task)) {
             const bs = buildStampOf(job.tree) || {};
             job.buildFp = bs.fp || null;
@@ -839,6 +846,20 @@ export async function runJob(job) {
     const runEnv = { ...(job.env || {}), ...(job.splitParent ? {} : procsEnv(job) || {}) };
     if (Object.keys(runEnv).length && !job.splitParent)
         write("переменные прогона: " + Object.entries(runEnv).map(([k, v]) => k + "=" + v).join(" ") + "\n");
+    if (trPath && job.auto && !remoteRun && !away && steps.length === 1 && steps[0].cmd && !steps[0].requireBase &&
+        TASKS[job.task]?.argv && !DIST_TASKS.has(job.task) && !job.runDir && !job.env && !job.stagesDef) {
+        const parts = checks.plan(job, jobList());
+        if (parts.length) {
+            job.checks = Object.create(null);
+            steps = [];
+            for (const { name, hash, from } of parts) {
+                job.checks[name] = { hash, from, ok: !!from };
+                if (from) write("✓ " + name + " — входные файлы не менялись, результат " + from + "\n");
+                else steps.push({ ...stepOfTask(TASKS[job.task], trPath, name), checkName: name, soft: true });
+            }
+            job.stepsTotal = steps.length;
+        }
+    }
     if (remoteRun) {
         // прогон на удалённой машине: снимок кода слота → машина → проверка; вывод идёт в тот же лог и разбор
         job.step = 1;
@@ -898,6 +919,7 @@ export async function runJob(job) {
             continue;
         }
         code = await spawnStep(job, Object.keys(runEnv).length ? { ...step, env: { ...runEnv, ...(step.env || {}) } } : step, write);
+        if (step.checkName) Object.assign(job.checks[step.checkName], { finished: true, ok: code === 0 && !job.cancelled });
         if (code !== 0 && step.ignore && !job.cancelled) {
             write("\n(код " + code + " — для этого шага не важен)\n");
             code = 0;
@@ -932,6 +954,7 @@ export async function runJob(job) {
     // отпечаток конца — до статуса: иначе страница на миг увидит «зелёный» без отпечатка
     if (trPath)
         job.fpEnd = await codeFp(trPath, true);
+    if (trPath && job.task === "review") job.reviewDocsEnd = await reviewDocs(trPath);
     if (trPath && (suites || job.task === "build" || job.task === "review" || TASK_AREA[job.task]))
         job.snap = await fileSnap(trPath).catch(() => null);
     if (suites && code !== 0 && !job.train && !job.baseline) {
@@ -1523,6 +1546,8 @@ export const liveTail = new Map();
 // Списки сьютов и текст ревью уходят только для идущих прогонов и по отдельному запросу (full): ответ /api/state лёгкий.
 export const publicJob = (j, full = false) => {
     const { steps, snap, suiteDone, suiteExp, review, reviewSessions, ...rest } = j;
+    const hold = drainWait(j);
+    if (hold) Object.assign(rest, { waitReason: hold, drainBlocked: true });
     if (j.task === "slot-up" && !j.prog && ["queued", "waiting"].includes(j.status)) rest.prog = preparation(j);
     const qq = queues[j.lane] || [], i = qq.indexOf(j);
     const t = j.status === "running" ? liveTail.get(j.id) : null;

@@ -1,3 +1,4 @@
+import { recordingBusy, videoCaption } from "./recording-view.mjs";
 // http.mjs — маршруты /api/*: состояние для страницы, прогоны, агенты, коммит, влив и выкат, карточки, настройки. В
 // начале — сторож модулей: маршрут выключенного модуля отвечает 404. Проверка Host и токена страницы на каждой мутации.
 //
@@ -469,12 +470,13 @@ export async function api(req, res, url) {
                     return;
                 }
                 for (const e of ent) {
+                    if (e.name.startsWith(".")) continue;
                     const r2 = r ? r + "/" + e.name : e.name;
                     if (e.isDirectory()) walk(path.join(d, e.name), r2);
                     else if (/\.(webm|mp4|png|zip)$/i.test(e.name)) files.push(r2);
                 }
             };
-            walk(dir, wave.replace(/[^\w.-]+/g, "_"));
+            if (!recordingBusy(jobList(), dir)) walk(dir, wave.replace(/[^\w.-]+/g, "_"));
             const q = (p2) => (/\.(webm|mp4)$/i.test(p2) ? "/api/accept-video" : "/api/accept-rec") + "?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(p2);
             const h = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
             const waveUp = String(wave).toUpperCase();
@@ -564,9 +566,12 @@ export async function api(req, res, url) {
         if (!full.startsWith(base + path.sep) || !fs.existsSync(full))
             return send(res, 404, "нет такого файла", "text/plain; charset=utf-8");
         const waveId = String(rel.split("/")[0] || "").toUpperCase();
+        let recordings;
         const waves = (() => {
             try {
-                return acceptPublic(VIEW).waves || [];
+                const view = acceptPublic(VIEW);
+                recordings = view.records;
+                return view.waves || [];
             }
             catch {
                 return [];
@@ -603,6 +608,10 @@ export async function api(req, res, url) {
             : `<div class="persona">Сессий персон нет: прогоните приёмку с записью, чтобы открывать стенд авторизованным.</div>`;
         const autoText = (st) => st === "ok" ? "✓ прошло" : st === "bad" || st === "fail" ? "✗ упало" : st === "run" ? "… идёт" : "";
         const autoCls = (st) => st === "ok" ? "ok" : st === "bad" || st === "fail" ? "bad" : st === "run" ? "run" : "";
+        let captions = {};
+        try { captions = JSON.parse(fs.readFileSync(path.join(DATA, "accept-captions.json"), "utf8"))[waveId] || {}; }
+        catch { /* У проекта нет своих коротких подписей. */ }
+        const current = (recordings?.[waveId] || []).find(r => r.rel === rel)?.id;
         const itemHtml = (it) => {
             const st = it.auto && it.auto.st, cls = autoCls(st), where = String(it.where || "");
             const whereUrl = urlOf(where), persona = personaOf(where);
@@ -612,13 +621,14 @@ export async function api(req, res, url) {
             const openBtn = whereUrl && personas.length
                 ? `<button type="button" class="open" data-persona="${h(persona)}" data-to="${h(whereUrl)}" title="Открыть стенд в отдельном окне с сессией персоны">🔑 Открыть с сессией</button>`
                 : "";
-            return `<li id="${h(it.id)}" class="ai ${cls}">
+            return `<li id="${h(it.id)}" class="ai ${cls} ${current === it.id ? "current" : ""}"><details><summary>
                 <div class="ai-h"><b>${h(it.id)}</b><span class="chip">${it.how === "auto" ? "авто" : "руками"}</span>${autoText(st) ? `<span class="st ${cls}">${autoText(st)}</span>` : ""}</div>
+                <span class="caption">${h(videoCaption(it, captions[it.id]))}</span></summary>
                 ${where ? `<div class="ai-w">${whereHtml}${openBtn}</div>` : ""}
                 ${it.todo ? `<div class="ai-t">${h(it.todo)}</div>` : ""}
                 ${it.expect ? `<div class="ai-e"><span>должно быть:</span> ${h(it.expect)}</div>` : ""}
                 ${it.auto && it.auto.title ? `<div class="ai-a">прогон: ${h(it.auto.title)}</div>` : ""}
-            </li>`;
+            </details></li>`;
         };
         const src = "/api/accept-rec?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(rel);
         const style =
@@ -628,11 +638,20 @@ export async function api(req, res, url) {
             ".head h1{margin:0;font-size:20px;line-height:1.25}" +
             ".head .sub{color:#9aa3ad;font-size:12.5px;margin-top:3px}" +
             ".back{margin-left:auto;color:#8ab4ff;text-decoration:none;font-size:12.5px;white-space:nowrap}" +
-            ".grid{display:grid;grid-template-columns:minmax(340px,480px) minmax(0,1fr);gap:18px;align-items:start}" +
+            ".grid{display:grid;grid-template-columns:minmax(290px,365px) minmax(0,1fr);gap:18px;align-items:start}" +
             ".check{background:#171b21;border:1px solid #2a3038;border-radius:14px;padding:14px 16px;max-height:calc(100vh - 120px);overflow:auto;position:sticky;top:18px}" +
             ".check h2{margin:0 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#9aa3ad}" +
             ".check ol{list-style:none;margin:0;padding:0}" +
             ".ai{border-top:1px solid #262c35;padding:10px 0}" +
+            ".ai summary,.tools summary{cursor:pointer}" +
+            ".ai-h{display:inline-flex!important}" +
+            ".caption{display:block;margin:3px 0 0 16px}" +
+            ".current{background:#203044}" +
+            ".current b:after{content:' · на видео';color:#99caff}" +
+            ".tools{margin-top:12px;color:#aab8ca}" +
+            ".speed{display:flex;align-items:center;gap:8px;padding:8px 12px;color:#cfdae8;background:#171b21}" +
+            ".speed select,.speed button{font:inherit;color:inherit;background:#262c35;border:1px solid #485363;border-radius:6px;padding:3px 6px}" +
+            ".speed button{margin-left:auto;cursor:pointer}" +
             ".ai:first-child{border-top:0}" +
             ".ai-h{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:#9aa3ad}" +
             ".ai-h b{color:#e6e8eb;font-size:12px}" +
@@ -650,12 +669,19 @@ export async function api(req, res, url) {
             ".ai-e span{color:#9aa3ad}" +
             ".ai-a{font-size:11px;color:#7b828d;margin-top:4px}" +
             ".player{background:#000;border:1px solid #2a3038;border-radius:14px;overflow:hidden}" +
-            ".player video{display:block;width:100%;max-height:calc(100vh - 160px);background:#000}" +
+            ".player video{display:block;width:100%;max-height:calc(100vh - 185px);background:#000}" +
             ".hint{padding:8px 11px;color:#7b828d;font-size:11px;overflow-wrap:anywhere}" +
             ".muted{color:#7b828d}.raw{white-space:pre-wrap;color:#c9ced6;font-size:12.5px}" +
             "@media(max-width:900px){.grid{grid-template-columns:1fr}.check{position:static;max-height:none}.player video{max-height:none}}</style>";
         const pageScript = `<script>
 const TOKEN = ${JSON.stringify(TOKEN)};
+const movie = document.querySelector("video");
+const speed = document.getElementById("speed");
+function applySpeed() { movie.defaultPlaybackRate = movie.playbackRate = Number(speed.value); }
+speed.onchange = applySpeed;
+applySpeed();
+movie.addEventListener("loadedmetadata", applySpeed);
+document.getElementById("back3").onclick = () => { movie.currentTime = Math.max(0, movie.currentTime - 3); };
 document.addEventListener("click", async (e) => {
     const b = e.target.closest(".open");
     if (!b) return;
@@ -687,14 +713,17 @@ document.addEventListener("click", async (e) => {
             "<div class=\"head\"><div><h1>" + h(title) + "</h1><div class=\"sub\">" +
             (items.length ? "Проверьте по видео: " + items.length + " пунктов" : "Чек-лист не найден — смотрите видео и панель приёмки") +
             "</div></div><a class=\"back\" href=\"/\" target=\"_blank\" rel=\"noopener\">Диспетчерская ↗</a></div>" +
-            "<div class=\"grid\"><section class=\"check\">" + personaBar + "<h2>Что проверить</h2>" +
+            "<div class=\"grid\"><section class=\"check\">" + "<h2>Что проверить</h2>" +
             (items.length
                 ? "<ol>" + items.map(itemHtml).join("") + "</ol>"
                 : w && w.raw
                   ? "<pre class=\"raw\">" + h(w.raw) + "</pre>"
                   : "<p class=\"muted\">Пункты чек-листа не найдены. Откройте панель приёмки — там отметки и вердикт.</p>") +
+            '<details class="tools"><summary>Открыть стенд</summary>' + personaBar + '</details>' +
             "</section><section class=\"player\"><video controls autoplay playsinline preload=\"metadata\" src=\"" + h(src) + "\"></video>" +
-            "<div class=\"hint\">Запись прогона приёмки · " + h(rel) + "</div></section></div></div>" + pageScript + "</html>";
+            '<div class="speed"><label for="speed">Скорость</label><select id="speed">' +
+            '<option value="0.25">0,25×</option><option value="0.5" selected>0,5×</option><option value="0.75">0,75×</option><option value="1">1×</option></select>' +
+            '<button id="back3">↶ 3 с</button></div></section></div></div>' + pageScript + "</html>";
         return send(res, 200, body, "text/html; charset=utf-8");
     }
     // Кадр из трассы Playwright: без загрузки страницы, только экшены — видно клики и открытия.

@@ -152,16 +152,24 @@ export function suiteListHTML(j) {
     return `<details class="vstree" ${names.length <= 40 ? "open" : ""}><summary>сьюты: <span style="color:var(--good)">✓ ${ok}</span>${bad ? ` · <span style="color:var(--bad)">✗ ${bad}</span>` : ""}${left ? ` · <span class="mute">○ ${left}</span>` : ""} из ${names.length}${exp.length ? "" : " (пока известные)"}</summary><div class="vsl">${rows}</div></details>`;
 }
 
+export function repeatHTML(j) {
+    const rep = j.repeatInfo;
+    const seconds = rep && Math.round((rep.ms + Math.max(0, (j.endedAt || Date.now()) - j.startedAt)) / 1000);
+    const repeat = rep ? `<div class="sub">Повтор №${rep.count} · ${esc(rep.why)} · суммарно на повторы ${Math.floor(seconds / 60)} мин ${seconds % 60} с</div>` : "";
+    const results = Object.entries(j.checks || {}).map(([name, v]) => esc(name) + (v.from ? " ✓ " + esc(v.from) : v.ok ? " ✓" : v.ok === false && !v.from && v.finished ? " ✗" : " …")).join(" · ");
+    return repeat + (results ? `<div class="sub">${results}</div>` : "");
+}
+
 export function taskCard(j, kind) {
     const title = `${esc(j.label)}${j.input ? ` <span class="mono mute" title="${esc(j.input)}">${esc(shortInput(j))}</span>` : ""}`;
     if (kind === "run") {
         const quiet = j.lastOutAt ? Math.round((Date.now() - j.lastOutAt) / 1000) : null, tail = (j.tailLines || []).slice(-3).map((l) => esc(l.slice(0, 120))).join("\n");
         return `<div class="tk run"><div class="tkh"><span class="beat ${quiet != null && quiet > 20 ? "quiet" : ""}"></span><b>${taskWho(j)}</b><span class="chip running">${SPIN} ${dur(j)}</span><span class="sp"></span><button class="kill" data-act="cancel" data-id="${j.id}" title="Остановить">⏹</button></div>
-      <div class="tkt">${title}</div>${progBar(j)}${suiteListHTML(j)}<pre class="tkp" data-act="log" data-id="${j.id}" title="Открыть весь лог">${tail || "ждём первых строк…"}</pre></div>`;
+      <div class="tkt">${title}</div>${repeatHTML(j)}${progBar(j)}${suiteListHTML(j)}<pre class="tkp" data-act="log" data-id="${j.id}" title="Открыть весь лог">${tail || "ждём первых строк…"}</pre></div>`;
     }
     const agentWait = /ждёт, пока агент/.test(j.waitReason || "");
     if (kind === "wait")
-        return `<div class="tk wait"><div class="tkh"><b>${taskWho(j)}</b><span class="chip queued">${j.status === "waiting" ? "ждёт память" : agentWait ? "ждёт агента" : "очередь" + (j.pos ? " №" + j.pos : "")}</span><span class="sp"></span>${j.status === "waiting" || agentWait ? `<button class="sm" data-act="force" data-id="${j.id}" title="Запустить, не дожидаясь памяти или агента слота">всё равно</button>` : ""}<button class="kill" data-act="cancel" data-id="${j.id}" title="Убрать из очереди">⏹</button></div><div class="tkt">${title}</div>${j.waitReason ? `<div class="sub" style="font-size:11px">${esc(j.waitReason)}</div>` : (() => {
+        return `<div class="tk wait"><div class="tkh"><b>${taskWho(j)}</b><span class="chip queued">${j.drainBlocked ? "пауза" : j.status === "waiting" ? "ждёт память" : agentWait ? "ждёт агента" : "очередь" + (j.pos ? " №" + j.pos : "")}</span><span class="sp"></span>${!j.drainBlocked && (j.status === "waiting" || agentWait) ? `<button class="sm" data-act="force" data-id="${j.id}" title="Запустить, не дожидаясь памяти или агента слота">всё равно</button>` : ""}<button class="kill" data-act="cancel" data-id="${j.id}" title="Убрать из очереди">⏹</button></div><div class="tkt">${title}</div>${j.waitReason ? `<div class="sub" style="font-size:11px">${esc(j.waitReason)}</div>` : (() => {
             const r = S.jobs.find((x) => x.status === "running" && x.lane === j.lane);
             const rt = r && treeOf(r.tree);
             return r ? `<div class="sub" style="font-size:11px">принят, стоит в очереди: начнётся, когда закончится ${esc(rt ? rt.tag : r.tree)} · ${esc(r.label)}</div>` : '<div class="sub" style="font-size:11px">принят, сейчас начнётся</div>';

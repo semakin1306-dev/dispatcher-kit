@@ -22,9 +22,10 @@ test("семьи спек — задачи, чей разбор знает им�
     assert.ok(R.TEST_LOG_TASKS.has("train") && !R.TEST_LOG_TASKS.has("lint"));
 });
 
-test("тронут исходник области api — задетые спеки задачей с вводом-регуляркой; vitest-область без ввода из спек не строится", () => {
+test("тронут исходник области api — задетые спеки задачей с вводом-регуляркой; vitest получает по одному фильтру", () => {
     const plan = R.regressPlan(["apps/api/src/orderTotal.ts", "apps/web/cartTotal.vue"], REPO);
-    assert.equal(plan.length, 1);
+    assert.equal(plan.length, 2);
+    assert.equal(plan[1].input, "cart.spec.ts");
     assert.equal(plan[0].task, "api-test");
     assert.equal(plan[0].input, "orders\\.spec\\.ts");
     assert.match(plan[0].why, /ключи: orderTotal/);
@@ -89,4 +90,70 @@ test("прогон спек задачи: с вводом-регуляркой �
     assert.deepEqual(R.suiteRunArgs("lint", []), { task: "lint", input: "" });
     assert.deepEqual(R.namesOfInput("api-test", "a\\.spec\\.ts|b\\.spec\\.ts"), ["a.spec.ts", "b.spec.ts"]);
     assert.equal(R.namesOfInput("api-test", "orders"), null);
+});
+
+test("скрытый сосед по цепочке импортов и циклу, выбор автопоезда совпадает с планом", async () => {
+    put("apps/api/src/a.ts", "export {x} from './b.js'");
+    put("apps/api/src/b.ts", "import './a'; export {x} from './deep/index'");
+    put("apps/api/src/deep/index.ts", "export const x = 1");
+    put("apps/api/__tests__/cycle.spec.ts", "const a = require('../src/a')");
+    const files = ["apps/api/src/deep/index.ts"];
+    const plan = R.regressPlan(files, REPO);
+    assert.deepEqual(plan.map(x => x.input), ["cycle\\.spec\\.ts"]);
+    assert.match(plan[0].why, /по импортам 1/);
+    const bg = R.regressForTree(files, REPO, "first");
+    assert.equal(bg, R.regressForTree(files, REPO, "first"));
+    assert.deepEqual(await bg, plan);
+    put("apps/api/__tests__/late.spec.ts", "import('../src/a')");
+    const next = await R.regressForTree(files, REPO, "second");
+    assert.match(next[0].input, /late/);
+});
+
+test("нет привязки — вся область частями, даже когда соседей больше 120", () => {
+    for (let i=0; i<125; i++) put("apps/api/__tests__/many" + i + ".spec.ts", "it('ok')");
+    const plan = R.regressPlan(["apps/api/src/unknown.ts"],REPO);
+    assert.ok(plan.length > 4);
+    assert.ok(plan.every(x => x.task === "api-test" && x.input && x.why.includes("расширено")));
+    assert.equal(plan.flatMap(x => x.input.split("|")).filter(x=>x.startsWith("many")).length,125);
+    const cross = R.regressPlan(["packages/core/base.ts"],REPO);
+    assert.ok(cross.some(x => x.task === "web-test" && x.input === "cart.spec.ts"));
+});
+
+test("Vitest получает соседей с алиасом без сценариев браузерной приёмки", async () => {
+    put("apps/web/src/menu.vue", "export default {}");
+    put("apps/web/tests/panel.spec.ts", "import Menu from '@/menu.vue'");
+    put("apps/web/tests/e2e/browser.spec.ts", "import Menu from '@/menu.vue'");
+    const plan = await R.regressForTree(["apps/web/src/menu.vue"], REPO, "menu");
+    assert.deepEqual(plan.map(x => x.input), ["panel.spec.ts"]);
+    assert.match(plan[0].why, /по импортам 1/);
+    const wide = R.regressPlan(["packages/core/another.ts"], REPO);
+    assert.ok(!wide.some(x => x.input.includes("browser")));
+});
+
+test("Git учитывает удалённые пути, обе стороны переименования и новые файлы до коммита", async t => {
+    const { execFileSync } = await import("node:child_process");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "impact-git-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+    git("init", "-q", "-b", "staging");
+    git("config", "user.email", "test@example.org");
+    git("config", "user.name", "test");
+    const file = f => path.join(dir, "apps/api", f);
+    fs.mkdirSync(file("src"), { recursive: true });
+    fs.writeFileSync(file("src/old.ts"), "export const x = 1");
+    fs.writeFileSync(file("src/deleted.ts"), "export const y = 2");
+    fs.writeFileSync(file("use.spec.ts"), "import './src/old'; import './src/deleted'; import './src/new'; import './src/ещё файл'");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    git("checkout", "-qb", "work");
+    git("mv", "apps/api/src/old.ts", "apps/api/src/new.ts");
+    fs.unlinkSync(file("src/deleted.ts"));
+    fs.writeFileSync(file("src/ещё файл.ts"), "export const z = 3");
+    const files = await R.touchedFiles(dir);
+    assert.deepEqual(files.sort(), ["deleted", "new", "old", "ещё файл"].map(f => "apps/api/src/" + f + ".ts"));
+    const plan = await R.regressForTree(files, dir, "uncommitted");
+    assert.deepEqual(plan.map(x => x.input), ["use\\.spec\\.ts"]);
+    assert.ok(!plan[0].why.includes("расширено"));
+    git("branch", "-D", "staging");
+    await assert.rejects(R.touchedFiles(dir), /база регресса/);
 });

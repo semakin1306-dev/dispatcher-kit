@@ -5,6 +5,9 @@
 // «Семья» спеки — задача, которая её прогоняет (id задачи конфига). Задача участвует, если её разбор знает имена спек
 // (parsers.mjs specAware). Узкие прогоны «только эти спеки» строятся, если задача умеет ввод из имён спек
 // (parsers.mjs specInput); иначе регресс области — задачей целиком, а автоповтор и сужение для неё не делаются.
+import { Worker } from "node:worker_threads";
+import { importImpact } from "./impact.mjs";
+import { blastRadius } from "./blast.mjs";
 import { observe, affected, DAY } from "./quarantine-rules.mjs";
 import { MAIN, PROJECT } from "../slots.mjs";
 import { retrySpecs } from "./loops.mjs";
@@ -16,8 +19,8 @@ import path from "node:path";
 import { S } from "./state.mjs";
 import { jobList } from "./jobs.mjs";
 import { DATA, FINAL, logPath, readLog } from "./config.mjs";
-import { FP_SKIP, SPEC_FILE_RE, SPEC_RE, TASK_AREA, isProduct, snapCache } from "./fingerprint.mjs";
-import { git, stagingTreeSha, untrackedShim } from "./git.mjs";
+import { FP_SKIP, SPEC_FILE_RE, ACC_SPEC_RE, SPEC_RE, TASK_AREA, isProduct, snapCache } from "./fingerprint.mjs";
+import { git, stagingTreeSha, untrackedList } from "./git.mjs";
 import { addCard, ibId, saveInbox } from "./inbox.mjs";
 import { late, lateObject } from "./late.mjs";
 import { orchKey, viewEpic } from "./trees.mjs";
@@ -42,27 +45,32 @@ export const BASE_TASKS = new Set(Object.keys(SUITE_FAM));
 
 const AREAS = Object.values(PROJECT.areas);
 /** Задачи-тесты областей, которых касаются файлы. */
-const touchedAreaTasks = (files) => {
+const touchedAreaTasks = (files, wide = false) => {
     const out = new Map();
     for (const a of AREAS) {
         const hit = files.filter((f) => matchAny(f, a.paths));
-        if (!hit.length)
+        if (!wide && !hit.length)
             continue;
-        for (const id of a.tasks)
-            if (SUITE_FAM[id])
-                out.set(id, { area: a, files: [...((out.get(id) || {}).files || []), ...hit] });
+        for (const id of a.tasks) {
+            if (!SUITE_FAM[id]) continue;
+            const old = out.get(id);
+            const area = old ? { ...a, paths: [...new Set([...old.area.paths, ...a.paths])] } : a;
+            out.set(id, { area, files: [...new Set([...(old?.files || []), ...hit])] });
+        }
     }
     return out;
 };
 
 export async function touchedFiles(dir) {
-    const base = (await git(dir, ["merge-base", "staging", "HEAD"])).out || "HEAD";
-    const [d, u] = await Promise.all([git(dir, ["diff", "--name-only", base], 60000), untrackedShim(dir)]);
-    return [...new Set((d.out + "\n" + u.out).split("\n").map((x) => x.trim()).filter((x) => x && !FP_SKIP.test(x)))];
+    const base = await git(dir, ["merge-base", "staging", "HEAD"]);
+    if (!base.ok || !base.out) throw new Error("Не определена база регресса");
+    const [d, u] = await Promise.all([git(dir, ["diff", "--no-renames", "--name-only", "-z", base.out], 60000, true), untrackedList(dir)]);
+    if (!d.ok || !u.ok) throw new Error("Не удалось определить файлы регресса");
+    return [...new Set([...d.out.split("\0"), ...u.files].filter(x => x && !FP_SKIP.test(x)))];
 }
 
 // ───────────────────────────── какие спеки задеты правкой ─────────────────────────────
-// Без графа импортов конкретного раннера: спека задета, если её саму правили или в её тексте упомянуто имя тронутого
+// Дополняем граф импортов поиском имени файла в тексте теста. Проверяем также упоминания тронутого
 // файла (без расширения). Слишком общие имена (index, utils…) и имена, которые встречаются в десятках спек, не берутся.
 
 export const GENERIC_KEYS = new Set([
@@ -94,7 +102,7 @@ const SPEC_SKIP = new Set(["node_modules", "dist", ".git", ".nuxt", ".output", "
 const globRoot = (g) => String(g).replace(/\\/g, "/").split("/").filter((x, i, a) => !a.slice(0, i + 1).some((y) => /[*?]/.test(y))).join("/");
 
 /** Спеки области в рабочей копии: относительные пути. */
-export function areaSpecs(dir, area, depthMax = 14) {
+export function areaSpecs(dir, area, depthMax = 14, sources = null) {
     const out = [];
     const walk = (abs, rel, depth) => {
         let es;
@@ -112,8 +120,10 @@ export function areaSpecs(dir, area, depthMax = 14) {
                 if (depth < depthMax)
                     walk(path.join(abs, e.name), r, depth + 1);
             }
-            else if (SPEC_FILE_RE.test(r) && matchAny(r, area.paths))
-                out.push(r);
+            else if (e.isFile() && matchAny(r, area.paths)) {
+                if (sources) sources.add(r);
+                if (SPEC_FILE_RE.test(r)) out.push(r);
+            }
         }
     };
     for (const root of [...new Set(area.paths.map(globRoot))])
@@ -130,7 +140,7 @@ const specText = (abs) => {
         return null;
     }
     const c = specTextCache.get(abs);
-    if (c && c.m === st.mtimeMs)
+    if (c && c.m === st.mtimeMs && c.c === st.ctimeMs && c.n === st.size)
         return c.t;
     let t;
     try {
@@ -139,15 +149,17 @@ const specText = (abs) => {
     catch {
         return null;
     }
-    specTextCache.set(abs, { m: st.mtimeMs, t });
+    specTextCache.set(abs, { m: st.mtimeMs, c: st.ctimeMs, n: st.size, t });
     if (specTextCache.size > 3000)
         specTextCache.delete(specTextCache.keys().next().value);
     return t;
 };
 
 /** Спеки области, задетые правкой: { specs, keys, dropped }. */
-export function relatedSpecs(dir, area, files, cap = 40) {
-    const all = areaSpecs(dir, area);
+export function relatedSpecs(dir, area, files, cap = 40, wideArea = false, vitest = false) {
+    const sources = new Set(), all = areaSpecs(dir, area, 20, sources).filter(f => !ACC_SPEC_RE.test(f) && !(vitest && /(^|\/)tests\/e2e\//.test(f)));
+    if (wideArea) return { specs: all, keys: [], dropped: [], imports: 0, wide: true };
+    const graph = importImpact(sources, all, files.filter(isProduct), f => specText(path.join(dir,f)), area.paths.map(globRoot));
     // Только сами спеки: файл тестовых данных из __tests__/fixtures в списке соседей — прогон, который не стартует никогда.
     const touchedSpecs = files.filter((f) => SPEC_FILE_RE.test(f) && all.includes(f));
     const keys = new Set();
@@ -158,29 +170,67 @@ export function relatedSpecs(dir, area, files, cap = 40) {
         if (b.length >= 4 && !GENERIC_KEYS.has(b))
             keys.add(b);
     }
-    if (!keys.size)
-        return { specs: touchedSpecs, keys: [], dropped: [] };
+
     const texts = all.map((p) => [p, specText(path.join(dir, p))]).filter(([, t]) => t != null);
-    const per = {};
+    const per = Object.create(null);
     for (const k of keys)
         per[k] = texts.filter(([, t]) => t.includes(k)).length;
     const good = [...keys].filter((k) => per[k] > 0 && per[k] <= cap), dropped = [...keys].filter((k) => per[k] > cap);
-    const specs = [...new Set([...touchedSpecs, ...texts.filter(([, t]) => good.some((k) => t.includes(k))).map(([p]) => p)])];
-    return { specs, keys: good, dropped };
+    const specs = [...new Set([...graph.hits, ...touchedSpecs, ...texts.filter(([, t]) => good.some((k) => t.includes(k))).map(([p]) => p)])];
+    const unresolved = graph.unknown.filter(f => !good.includes(sbase(f).replace(/\.[^.]+$/, "")));
+    const wide = graph.incomplete || unresolved.length > 0;
+    return { specs: wide ? all : specs, keys: good, dropped, imports: graph.hits.length, wide };
 }
 
-export const REGRESS_CHUNK = Number(process.env.DASH_REGRESS_CHUNK) || 25;
-/** Больше стольких задетых спек — правка широкая: задача целиком. */
-export const REGRESS_WIDE = 120;
+const chunk = Number(process.env.DASH_REGRESS_CHUNK);
+export const REGRESS_CHUNK = Number.isSafeInteger(chunk) && chunk > 0 ? chunk : 25;
+// Чтение всего дерева блокировало поток чата. Не более двух обходов сразу, одинаковые запросы делят обещание.
+const recentPlans = new Map(), pendingPlans = [];
+let scanning = 0;
+async function backgroundPlan(files, dir) {
+    if (scanning >= 2) await new Promise(resolve => pendingPlans.push(resolve));
+    else scanning++;
+    try {
+        return await new Promise((resolve,reject) => {
+            const worker = new Worker(new URL("./impact-worker.mjs", import.meta.url), {
+                workerData: { files, dir }, execArgv: [], env: { ...process.env, DASH_DRY: "1" },
+            });
+            const timer = setTimeout(() => {
+                reject(new Error("Расчёт регресса занял больше минуты"));
+                void worker.terminate();
+            }, 60000);
+            worker.once("exit", () => clearTimeout(timer));
+            worker.once("error", reject);
+            worker.once("message", result => { clearTimeout(timer); resolve(result); });
+            worker.once("exit", code => reject(new Error("Расчёт регресса прерван (" + code + ")")));
+        });
+    } finally {
+        if (pendingPlans.length) pendingPlans.shift()();
+        else scanning--;
+    }
+}
 
-/**
- * План регресса по тронутым файлам: [{ task, input, why }]. На каждую задачу-тест тронутой области:
- * задача умеет ввод из имён спек — задетые спеки частями по REGRESS_CHUNK; не умеет или правка широкая — задача целиком
- * (если её можно запустить без ввода). Задетых спек нет — область не прогоняется.
- */
+// Общий пакет может лежать вне областей. Сначала проверяем сквозные пути.
+const radiusOf = files => blastRadius(files.filter(f => !SPEC_RE.test(f) && !FP_SKIP.test(f)));
+
+export function regressForTree(files, dir, fp) {
+    if (!files.length || !touchedAreaTasks(files, radiusOf(files).wide).size) return Promise.resolve([]);
+    const key = fp && JSON.stringify([fp,files]);
+    const old = recentPlans.get(dir);
+    if (key && old?.key === key) return old.plan;
+    const plan = backgroundPlan(files,dir);
+    if (key) {
+        if (recentPlans.size >= 32) recentPlans.delete(recentPlans.keys().next().value);
+        recentPlans.set(dir, {key,plan});
+        plan.catch(() => { if (recentPlans.get(dir)?.plan === plan) recentPlans.delete(dir); });
+    }
+    return plan;
+}
+
 export function regressPlan(files, dir) {
     const out = [];
-    for (const [id, { area, files: hit }] of touchedAreaTasks(files)) {
+    const radius = radiusOf(files);
+    for (const [id, { area, files: hit }] of touchedAreaTasks(files,radius.wide)) {
         const task = TASKS[id], si = specInput(id);
         if (!task)
             continue;
@@ -188,25 +238,34 @@ export function regressPlan(files, dir) {
             out.push({ task: id, input: "", why: "тронута область «" + area.title + "»" });
             continue;
         }
-        if (!si || !dir)
-            continue;
-        const rel = relatedSpecs(dir, area, hit);
+        const vitest = PROJECT.tasks[id].parser === "vitest";
+        if ((!si && !vitest) || !dir) continue;
+        const rel = relatedSpecs(dir, area, hit, 40, radius.wide, vitest);
         if (!rel.specs.length)
             continue;
         const why =
             "спеки области «" +
             area.title +
-            "», где упомянуты тронутые файлы или которые правились — всего " +
+            "», по импортам " + rel.imports + (rel.wide ? " · расширено до области" : "") + ", всего " +
             rel.specs.length +
             (rel.keys.length ? "; ключи: " + rel.keys.join(", ") : "") +
             (rel.dropped.length ? "; слишком общие, не взяты: " + rel.dropped.join(", ") : "");
-        if (rel.specs.length > REGRESS_WIDE)
+        if (vitest) {
+            // Vitest принимает одну подстроку. Большой набор запускаем штатной задачей той же области без фильтра.
+            const roots = area.paths.map(globRoot);
+            const full = Object.values(PROJECT.tasks).filter(t => t.parser === "vitest" && !t.input && t.cwd && roots.includes(t.cwd));
+            if ((rel.wide || rel.specs.length > REGRESS_CHUNK) && full.length === 1) {
+                out.push({task: full[0].id, input: "", why});
+            } else {
+                for (const input of new Set(rel.specs.map(sbase))) out.push({task:id,input,why});
+            }
             continue;
+        }
         const names = [...new Set(rel.specs.map(sbase))].sort(), n = Math.ceil(names.length / REGRESS_CHUNK), size = Math.ceil(names.length / n);
         for (let i = 0; i < n; i++)
             out.push({ task: id, input: si.make(names.slice(i * size, (i + 1) * size)), why: (n > 1 ? "часть " + (i + 1) + " из " + n + ": " : "") + why });
     }
-    return out;
+    return [...new Map(out.map(r => [JSON.stringify([r.task, r.input]), r])).values()];
 }
 
 // ───────────────────────────── разбор прогона ─────────────────────────────

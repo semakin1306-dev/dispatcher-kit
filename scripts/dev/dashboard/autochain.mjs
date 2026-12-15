@@ -15,7 +15,7 @@
 //
 // Ворота перед прогоном (runTaskNow): красные спеки прошлых прогонов дописываются к набору, затем «волна закоммичена —
 // дальше проверяет поезд влива», затем runGate из loops.mjs (то же уже прошло или упало на этом коде).
-import { reviewStep, reviewAnswered, mergedBranches, stuckMark, stuckSteps, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
+import { presetSig, reviewStep, reviewAnswered, mergedBranches, stuckMark, stuckSteps, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
 import { NO_GATE, canonInput, carryRedSpecs, runGate, twoRedGateAct } from "./loops.mjs";
 import { drainState } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
@@ -29,7 +29,6 @@ import { DIST_TASKS, codeFp, jobFresh } from "./fingerprint.mjs";
 import { exists } from "./git.mjs";
 import { late } from "./late.mjs";
 import { REGRESS_CHUNK, SUITE_FAM, curSnapOf, jobCovers, narrowRedRun, onlyStagingRed, realFail, redCarryOf, regexCovers, specsPlan, suiteRunArgs } from "./regress.mjs";
-import { blastOf, blastText } from "./blast.mjs";
 import { PROJECT } from "../slots.mjs";
 import { specInput } from "./parsers.mjs";
 import { isSyncing, rebuildOne, snapNow } from "./snapshot.mjs";
@@ -264,7 +263,7 @@ export function stagesOfTask(t, task, input = null) {
         out.push("review");
     if (GUARDS.includes(task))
         out.push("guards");
-    if ((PRESETS[t.key] || []).some(same) || (testReqsOf(t.key) || []).some(same))
+    if ((t.presets || PRESETS[t.key] || []).some(same) || (testReqsOf(t.key) || []).some(same))
         out.push("tests");
     if ((t.regress || []).some(same) || (task === "*" && (t.regress || []).length))
         out.push("regress");
@@ -506,6 +505,7 @@ async function autoChainStep(key, why, tries, keep) {
         }
         return run(task, input);
     };
+    if (t.planError) return noteStuck("tests", t.planError);
     for (const task of PROJECT.stations.beforeBuild) {
         if (t.stages?.some(s => s.id === task && s.done)) continue;
         if (!once(task)) return;
@@ -533,7 +533,7 @@ async function autoChainStep(key, why, tries, keep) {
             await run(x);
         return;
     }
-    const presets = PRESETS[key] || [];
+    const presets = t.presets || PRESETS[key] || [];
     const presetFresh = (pr) => {
         const j = [...jobList()].reverse().find((k) => k.tree === key && k.task === pr.task && (k.input || "") === (pr.input || "") && ["ok", "fail"].includes(k.status));
         return !!j && j.status === "ok" && jobFresh(j, t) === "ok";
@@ -564,7 +564,9 @@ async function autoChainStep(key, why, tries, keep) {
         if (!once("tests"))
             return;
         // Пресеты задач без учёта спек (не семейство сьютов) сузить нельзя — они идут целиком, если не зелёные на этом коде.
-        const loose = presets.filter((p) => !SUITE_FAM[p.task] && !presetFresh(p));
+        const loose = presets.filter(p => !presetFresh(p) && (!SUITE_FAM[p.task] ||
+            (TASKS[p.task]?.input && !specInput(p.task)) || !(t.suites || []).some(e =>
+                e.kind === "tests" && e.task === p.task && (e.input || "") === (p.input || ""))));
         const part = suitesToRun(t, "tests");
         if (part) {
             note("тесты волны, только красные и задетые правкой сьюты: " + part.n + (loose.length ? " + " + loose.map((p) => p.task + (p.input ? "=" + p.input : "")).join(", ") : ""), "tests");
@@ -613,15 +615,8 @@ async function autoChainStep(key, why, tries, keep) {
     if (!["green", "notneeded"].includes(v.regress) && (t.regress || []).length) {
         if (!once("regress"))
             return;
-        // Широкая правка (много областей и файлов или общий пакет) проверяется полным набором сьютов: соседи по области
-        // её влияния не показывают, а регресс по тронутым путям даёт ложное «зелено».
-        const bl = await blastOf(t.path).catch(() => null);
-        if (bl && bl.wide) {
-            note("полный прогон: " + blastText(bl), "regress");
-            for (const taskId of bl.suites)
-                await run(taskId);
-            return;
-        }
+        // План станции уже учитывает широкие изменения, в том числе до коммита.
+        logEvent("regress.auto", { tree:key, wave:t.wagon || t.wave, fp:t.fp, tasks:t.regress.length });
         const part = suitesToRun(t, "regress");
         if (part) {
             note("регресс, только красные и задетые правкой сьюты: " + part.n, "regress");
@@ -631,9 +626,9 @@ async function autoChainStep(key, why, tries, keep) {
             for (const y of t.regress.filter(
                 (r) =>
                     !["ok", "inherited", "run"].includes(r.status) &&
-                    !(t.suites || []).some(
+                    ((TASKS[r.task]?.input && !specInput(r.task)) || !(t.suites || []).some(
                         (e) => e.kind === "regress" && e.task === r.task && (e.input || "") === (r.input || ""),
-                    ),
+                    )),
             ))
                 await run(y.task, y.input || "");
             return;
@@ -678,8 +673,7 @@ async function autoChainStep(key, why, tries, keep) {
         note("автовлив в staging: " + am.why, "merge");
 }
 
-/** Добавка к ключу станции «Тесты»: сменили набор тестов волны — та же станция на том же коде ставится заново. */
-export const presetSig = (t, stage) => stage === "tests" ? "|" + JSON.stringify((t && t.presets) || []) : "";
+export { presetSig };
 
 const chainOnce = (key, t, stage, why) => {
     const k = key + "|chain|" + t.fp + "|" + stage + presetSig(t, stage);
@@ -746,7 +740,7 @@ export function jobsForState() {
         return null;
     };
     for (const t of (snapNow() ? snapNow().trees : TREES)) {
-        const pairs = [["build", null], ...GUARDS.map((g) => [g, null]), ["review", null], ...(PRESETS[t.key] || []).map((p) => [p.task, p.input || ""])];
+        const pairs = [["build", null], ...GUARDS.map((g) => [g, null]), ["review", null], ...(t.presets || PRESETS[t.key] || []).map((p) => [p.task, p.input || ""])];
         for (const [task, input] of pairs) {
             const j = lastOf(t.key, task, input);
             if (j)
@@ -816,7 +810,7 @@ export function kickStalled(why, epic = "") {
         if (stuckSteps(need, { key: x.slot, fp: t.fp, stuck: stuckTold }).length)
             continue;
         const commitTried = jobList().some((j) => j.tree === x.slot && j.task === 'commit' && FINAL.includes(j.status) && j.fpStart && j.fpStart === t.fp);
-        if (!untriedSteps({ ...t, key: x.slot }, need.map((s) => s.id), autoRan, { presets: (PRESETS[x.slot] || []).length, commitTried }).length)
+        if (!untriedSteps({ ...t, key: x.slot }, need.map((s) => s.id), autoRan, { presets: (t.presets || PRESETS[x.slot] || []).length, commitTried }).length)
             continue;
         const w = kickWhy(why, need[0]);
         logEvent("chain.kick", { tree: x.slot, why: w });

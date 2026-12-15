@@ -1,3 +1,7 @@
+import { scenarioSource } from "./accept-scenario.mjs";
+import { readFileSync } from "node:fs";
+import { PROJECT } from "../slots.mjs";
+import { waveChecks } from "./wave-manifest.mjs";
 // trains.mjs — слоты-поезда на сервере диспетчерской: состояние поездов (файл trains.json, владелец поля S.trains — этот
 // модуль), очередь вагонов дерева по git для снимка (applyTrain), выдача следующего вагона агенту той же сессии после
 // влива и подпись влива с номерами вагонов. Правила — train-rules.mjs.
@@ -210,15 +214,24 @@ export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
             }
             return { ok: false, why: "план вагона " + wave + " не найден — вагон не выдан" };
         }
-        markIssued(t.key, wave);
         const reg = ((x && x.wagons) || []).find((z) => z.wave === wave) || {};
+        let presets = reg.presets || [], scenario = "";
+        if (plan && !DRY) {
+            try {
+                const source = readFileSync(plan, "utf8");
+                presets = waveChecks(source, wave, PROJECT.tasks, presets, x?.trainArea, reg.after);
+                if (PROJECT.accept?.specGlob) scenario = scenarioSource(source, wave);
+            } catch (e) { return { ok:false, why: "План " + wave + " — " + e.message.slice(0, 180) }; }
+        }
+        markIssued(t.key, wave);
         if (x)
             setTrainPresets(t.key, reg.presets || [], wave);
         logEvent("train.issue", { tree: t.key, wave, by });
         if (DRY)
             return { ok: true, why: "сухой режим: вагон отмечен выданным, агент не запускается" };
         if (agentSession(t.key) && !trainFreshSessionOn()) {
-            sendWhenFree(t.key, nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets: reg.presets || [] }));
+            sendWhenFree(t.key, nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets }) +
+                (scenario ? "\nСверь и включи в спеку приёмки до ревью.\n" + scenario : ""), {reason:"wagon"});
             return { ok: true, why: "вагон " + wave + " отдан агенту поезда в его сессию" };
         }
         const prompt = genSlotPrompt(t.key);
@@ -226,7 +239,7 @@ export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
             return { ok: false, why: "стартовый промпт не собран (нет папки оркестратора эпика)" };
         // Вагон — новая единица работы: свежая сессия с вводной (прошлый вагон, план, тесты вагона). Память — файлы
         // и staging, а не транскрипт прошлых вагонов: именно он раздувал контекст поезда до миллионов токенов.
-        const intro = nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets: reg.presets || [] });
+        const intro = nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets });
         const b = await freshAgent(t.key, intro + "\n\n" + prompt, { why: "поезд " + t.tag + ": новый вагон " + wave });
         if (!b)
             return { ok: false, why: "агент поезда не поднялся" };

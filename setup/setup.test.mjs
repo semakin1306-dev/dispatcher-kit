@@ -62,7 +62,12 @@ const HUMAN = {
   "autonomy": "manual", "modules.tg": false, "modules.optional": ["review", "backlog"],
 }
 /** Ответы человека: где null — берётся предложенное. */
-const humanFor = (r) => Object.fromEntries(Object.entries(HUMAN).map(([id, v]) => [id, v === null ? r.ask.find((q) => q.id === id).suggested : v]))
+const humanFor = (r) => {
+  const given = Object.fromEntries(Object.entries(HUMAN).map(([id, v]) => [id, v === null ? r.ask.find((q) => q.id === id).suggested : v]))
+  // При установленном Codex рядом с тестовым Claude настройка ждёт явного выбора.
+  if (r.ask.some(q => q.id === "agent.runtime")) given["agent.runtime"] = "claude"
+  return given
+}
 
 test("toId: из имени папки получается допустимый id", () => {
   assert.equal(toId("API Server"), "api-server")

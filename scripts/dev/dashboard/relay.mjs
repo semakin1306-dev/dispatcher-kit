@@ -1,3 +1,4 @@
+import { enabledSaving } from "./economy-switches.mjs";
 // relay.mjs — текстовый протокол между агентами и человеком: передачи слот ↔ оркестратор, карточки «Ждут вашего
 // действия», автоотчёты о прогонах, просьбы агентов о проверках, решения «ДАЛЬШЕ: …» и команды оркестратора (ПРОГНАТЬ,
 // ВЛИТЬ, КОММИТ, СБРОСИТЬ, ПОРЯДОК, ПРИНЯТЬ РЕВЬЮ). Команды, которые меняют ветки, исполняются только при слове
@@ -32,6 +33,7 @@ import {
     mergePhrase,
     mergeWaitStep,
     parseRunList,
+    isSlotNotice, noticeKind,
     redGroupNote,
     relayDecision,
     slotAsks,
@@ -61,6 +63,8 @@ import {
     ensureAgent,
     genSlotPrompt,
     holdForOrch,
+    holdSlotNotice,
+    waveOfAgent,
     lastAnswerOf,
     push,
     readSessionTail,
@@ -188,7 +192,7 @@ export function orchRunCommands(a, text, turn = "") {
         if (!t) {
             cmdEnd(once, false, "нет такого слота в эпике");
             runFeedback(a.key, m[1], [], [], "нет такого слота в эпике");
-            logEvent("orch.command", { tree: a.key, cmd: "ПРОГНАТЬ", target: m[1], ok: false, detail: "нет такого слота в эпике" });
+            logEvent("orch.command", { tree: a.key, turnId: a.turnId, cmd: "ПРОГНАТЬ", target: m[1], ok: false, detail: "нет такого слота в эпике" });
             push(a, { id: "orun-" + a.rev + m.index, t: "status", text: "«ПРОГНАТЬ " + m[1] + "»: нет такого слота в эпике." });
             continue;
         }
@@ -203,7 +207,7 @@ export function orchRunCommands(a, text, turn = "") {
             const why = targetError(id, reqs, PROJECT.machines, TASKS, shardApi().on);
             if (why) {
                 cmdEnd(once, false, why);
-                logEvent("orch.command", { tree: a.key, cmd: "ПРОГНАТЬ", target: tag, ok: false, detail: why });
+                logEvent("orch.command", { tree: a.key, turnId: a.turnId, cmd: "ПРОГНАТЬ", target: tag, ok: false, detail: why });
                 runFeedback(a.key, tag, [], [], why);
                 continue;
             }
@@ -216,7 +220,7 @@ export function orchRunCommands(a, text, turn = "") {
         const runDetail = ((m[2] ? m[2] + " " : "") +
             reqs.map((r) => r.task + (r.input ? "=" + r.input : "")).join(", ") + (bad.length ? " | не понял: " + bad.join(", ") : "")).slice(0, 200);
         cmdEnd(once, reqs.length > 0, runDetail);
-        logEvent("orch.command", { tree: a.key, cmd: "ПРОГНАТЬ", target: t.tag, ok: reqs.length > 0, detail: runDetail });
+        logEvent("orch.command", { tree: a.key, turnId: a.turnId, cmd: "ПРОГНАТЬ", target: t.tag, ok: reqs.length > 0, detail: runDetail });
         push(a, {
             id: "orun-" + a.rev + m.index,
             t: "status",
@@ -252,7 +256,7 @@ async function requestReview(a, t, once) {
         ok = true;
     } catch (e) { detail = e.message; }
     cmdEnd(once, ok, detail);
-    logEvent("orch.command", { tree: a.key, cmd: "ПРОГНАТЬ", target: t.tag, ok, detail: detail.slice(0, 200) });
+    logEvent("orch.command", { tree: a.key, turnId: a.turnId, cmd: "ПРОГНАТЬ", target: t.tag, ok, detail: detail.slice(0, 200) });
     const text = "«ПРОГНАТЬ " + t.tag + ": review»: " + detail;
     push(a, { id: "orv-" + a.rev, t: "status", text });
     if (!ok && Date.now() - (orchFailSeen.get(text + a.key) || 0) > 30 * 60000) {
@@ -708,7 +712,7 @@ function orchUnwaitRun(a, text, fails, turn = "") {
                   ? "ожидание влива " + t.tag + " снято, слово владельца по нему погашено."
                   : "у " + t.tag + " нет ожидания влива.";
         cmdEnd(once, ok, s);
-        logEvent("orch.command", { tree: a.key, cmd: "ОТМЕНИТЬ ВЛИТЬ", target: m[1], ok, detail: s });
+        logEvent("orch.command", { tree: a.key, turnId: a.turnId, cmd: "ОТМЕНИТЬ ВЛИТЬ", target: m[1], ok, detail: s });
         if (!ok)
             fails.push("«ОТМЕНИТЬ ВЛИТЬ " + m[1] + "»: " + s);
         push(a, { id: "ounw-" + once.replace(/\W/g, ""), t: "status", text: "«ОТМЕНИТЬ ВЛИТЬ " + m[1] + "»: " + s });
@@ -900,7 +904,7 @@ async function orchResetRun(a, text, fails, flush = () => { }, turn = "") {
             continue;
         const say = (s, ok = true) => {
             cmdEnd(once, ok, s);
-            logEvent("orch.command", { tree: a.key, cmd: "СБРОСИТЬ", target: tag, ok, detail: String(s).slice(0, 200) });
+            logEvent("orch.command", { tree: a.key, turnId: a.turnId, cmd: "СБРОСИТЬ", target: tag, ok, detail: String(s).slice(0, 200) });
             cmdDeadlock(a.key, "СБРОСИТЬ " + tag, s, ok);
             if (!ok)
                 fails.push("«СБРОСИТЬ " + tag + "»: " + short(s, 400));
@@ -947,7 +951,7 @@ async function orchGitRun(a, text, fails, flush = () => { }, turn = "") {
             continue;
         const say = (s, ok = true) => {
             cmdEnd(once, ok, s);
-            logEvent("orch.command", { tree: a.key, cmd: op + (force ? " ПРИНУДИТЕЛЬНО" : ""), target: m[2], ok, detail: String(s).slice(0, 200) });
+            logEvent("orch.command", { tree: a.key, turnId: a.turnId, cmd: op + (force ? " ПРИНУДИТЕЛЬНО" : ""), target: m[2], ok, detail: String(s).slice(0, 200) });
             cmdDeadlock(a.key, op + " " + m[2], s, ok);
             if (!ok)
                 fails.push("«" + op + " " + m[2] + "»: " + short(s, 400));
@@ -1061,7 +1065,7 @@ export function orchOrderCommands(a, text, turn = "") {
         const ta = slot(m[1]), tb = slot(m[3] || m[4]), op = m[2] ? "after" : "none";
         const say = (s, ok = true) => {
             cmdEnd(once, ok, s);
-            logEvent("orch.command", { tree: a.key, cmd: "ПОРЯДОК", target: m[1] + (op === "after" ? " после " : " ~ ") + (m[3] || m[4]), ok, detail: String(s).slice(0, 200) });
+            logEvent("orch.command", { tree: a.key, turnId: a.turnId, cmd: "ПОРЯДОК", target: m[1] + (op === "after" ? " после " : " ~ ") + (m[3] || m[4]), ok, detail: String(s).slice(0, 200) });
             push(a, { id: "oord-" + a.rev + "-" + m.index, t: "status", text: "«" + m[0].replace(/[*_`>]/g, "").trim() + "»: " + s });
         };
         if (!ta || !tb || ta === tb) {
@@ -1089,7 +1093,7 @@ export const ORCH_ACCEPT_RE = /^[\s>*_`-]*ПРИНЯТЬ\s+РЕВЬЮ\s+([ПТ]\
 export async function orchAcceptReview(a, text) {
     for (const m of String(text || "").matchAll(ORCH_ACCEPT_RE)) {
         const t = TREES.find((x) => x.kind === "slot" && x.epic === epicOfKey(a.key) && x.tag.toLowerCase() === m[1].toLowerCase()), say = (x, ok = true) => {
-            logEvent("orch.command", { tree: a.key, cmd: "ПРИНЯТЬ РЕВЬЮ", target: m[1], ok, detail: String(x).slice(0, 200) });
+            logEvent("orch.command", { tree: a.key, turnId: a.turnId, cmd: "ПРИНЯТЬ РЕВЬЮ", target: m[1], ok, detail: String(x).slice(0, 200) });
             return push(a, { id: "oacc-" + a.rev, t: "status", text: "«ПРИНЯТЬ РЕВЬЮ " + m[1] + "»: " + x });
         };
         if (!t || !exists(t.path)) {
@@ -1258,8 +1262,10 @@ export function inboxAfterTurn(a) {
             setSummary(key, { text: sm, at: Date.now() });
     }
     // Решение «ДАЛЬШЕ: …» — после разбора блоков: передача, которую оно отправляет, уже должна лежать карточкой.
-    if (!isOrch(key) && hasDecision(text))
-        setTimeout(() => applyDecision(a, text).catch((e) => console.error("решение слота:", e.message)), 300);
+    if (!isOrch(key) && hasDecision(text)) {
+        const id = a.turnId;
+        setTimeout(() => applyDecision(a, text, id).catch(e => console.error("решение слота:", e.message)), 300);
+    }
     const edits = isOrch(key) ? 0 : turnEdits(a);
     // Агент правил код в этом ходе — прежние проверки устарели: автопоезд пройдёт станции заново (если ход не закончился
     // решением — тогда ведёт решение), без автопоезда — карточка «проверить».
@@ -1589,12 +1595,12 @@ export const relayMessage = ({ via, from, to, body, facts = "" }) => [relayHead(
  * Исполнить решение слота из последних строк ответа: ПЕРЕПРОГОН — перезапустить упавшее (при автопоезде — через него,
  * сборка — раньше задач по собранному), ОРКЕСТРАТОРУ / СЛОТУ ПN — передать блок, ПРИНЯЛ / ЖДУ — только в журнал.
  */
-export async function applyDecision(a, text) {
+export async function applyDecision(a, text, turnId = a.turnId) {
     const key = a.key, m = DECISION_RE.exec(text.split(/\r?\n/).slice(-6).join("\n"));
     if (!m)
         return;
     const word = m[1].toUpperCase(), note = (s) => {
-        logEvent("slot.decision", { tree: key, word, detail: String(s).slice(0, 200) });
+        logEvent("slot.decision", { tree: key, turnId, word, detail: String(s).slice(0, 200) });
         return push(a, { id: "dec-" + a.rev + "-" + Math.random().toString(36).slice(2, 5), t: "status", text: "Диспетчерская: " + s });
     };
     if (/^(ПРИНЯЛ|ЖДУ)/.test(word)) {
@@ -1604,7 +1610,7 @@ export async function applyDecision(a, text) {
         const why = line.replace(DECISION_RE, "").replace(/^[\s*:—–.-]+/, "").trim().slice(0, 200);
         const sn = snapNow() && snapNow().trees.find((x) => x.key === key);
         markSlotDecision(key, { word, detail: why, fp: (sn && sn.fp) || "" });
-        return logEvent("slot.decision", { tree: key, word, detail: why });
+        return logEvent("slot.decision", { tree: key, turnId, word, detail: why });
     }
     if (word.startsWith("ПЕРЕПРОГОН")) {
         const t = treeByKey(key), fails = unresolvedFails(key).filter((j) => j.task !== "review");
@@ -1816,6 +1822,17 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
         return { code: 409, body: { error: "эпик на паузе: передача не отправляется", paused: true } };
     const tf = treeByKey(from), tt = treeByKey(to);
     let a = agents.get(to), start = "";
+    if (enabledSaving("notices") && !now && via === "auto" && isOrch(from) && tt?.kind === "slot" && tf?.epic === tt.epic && isSlotNotice(text, waveOfAgent(to))) {
+        const wave = waveOfAgent(to);
+        const purpose = noticeKind(text, wave);
+        if (purpose === "info") holdSlotNotice(to, wave, text);
+        if (a && !a.dead) push(a, { id: "notice-" + a.rev, t: "status", text });
+        keepCards(x => !(x.kind === "relay" && x.tree === from && x.to === to && x.text === text));
+        saveInbox();
+        markRelaySent(rh);
+        logEvent("relay.notice", { from, to, tree: to, wave, purpose, hash: rh });
+        return { code: 200, body: { ok: true, held: purpose === "info", delivered: true, hash: rh } };
+    }
     if (!isOrch(to) && tt && tt.kind === "slot") {
         // startText, а не prompt: имя prompt занято импортом из prompts.mjs (сборка подсказок из файлов).
         const startText = !(a && !a.dead) && !agentSession(to) ? slotPromptText(to) : "";
@@ -1925,7 +1942,8 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
     }
     if (a.busy && !a.pinging)
         return queueIt();
-    deliver(a, relayMessage({ via, from: tf, to: tt, body: text, facts }), "msg", { relay: true });
+    const reason = isOrch(to) ? (/Координация:/i.test(text) ? "conflict" : "slot-report") : "assignment";
+    deliver(a, relayMessage({ via, from: tf, to: tt, body: text, facts }), "msg", { relay: true, reason });
     if (!isOrch(to)) {
         try {
             const rq = parseRunRequests(text);
@@ -1954,6 +1972,20 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
  * Сообщение агенту с итогами прогонов: строка на прогон, у красных — причина (выжимка лога; красное staging и
  * нестабильные спеки помечены, чтобы агент их не разбирал), у зелёных — подсказка следующей станции.
  */
+function resultCards(ids) {
+    const selected = new Set(ids);
+    return jobList().filter(j => selected.has(j.id) && j.review?.verdict && j.review.verdict !== "ЗА")
+        .flatMap(j => (j.review.findings || []).filter(f => f.severity === "blocking" && f.status === "open").map(f => f.id)).filter(Boolean);
+}
+
+function reviewReport(j, ses, legacy) {
+    if (!j.review?.text) return ses.log(j.id, legacy);
+    const text = ses.review(j.id, j.review.text, j.review.text);
+    const rows = (j.review.findings || []).filter(f => f.severity === "blocking" && f.status === "open" && f.defect)
+        .map(f => f.id + " " + f.file + ":" + f.line + (text.includes(f.defect) ? "" : " — " + f.body));
+    return [text, ...rows].join("\n");
+}
+
 export function resultsText(ids, { to = "", record = true } = {}) {
     const js = ids.map((id) => jobList().find((j) => j.id === id)).filter(Boolean), key = to || (js[0] && js[0].tree) || "";
     const ses = digestSession({ to: key, kind: "results", seed: js.map((j) => j.id).join(","), settings, record });
@@ -1976,7 +2008,7 @@ export function resultsText(ids, { to = "", record = true } = {}) {
         if (j.task === "review")
             return (
                 "── Ревью: замечания независимого ревьюера (сессия без твоего контекста, только чтение) ──\n" +
-                (j.review && j.review.text ? ses.review(j.id, j.review.text, j.review.text) : ses.log(j.id, legacy)) +
+                reviewReport(j, ses, legacy) +
                 "\nРазбери по пунктам: согласен — поправь; не согласен — коротко почему (это уйдёт владельцу)."
             );
         const sp = failingSpecs(j.id),
@@ -2263,7 +2295,7 @@ export function flushResults(key, tries) {
         saveInbox();
     }
     resultQ.delete(key);
-    deliver(a, resultsText(ids, { to: key }), "results");
+    deliver(a, resultsText(ids, { to: key }), "results", {findingIds: resultCards(ids)});
     markReported(ids, "auto");
     logEvent("results.sent", { tree: key, n: ids.length, via: "auto" });
     push(a, { id: "auto-" + a.rev, t: "status", text: "Автоотчёт: итог прогонов (" + ids.length + ") отправлен агенту одним сообщением." });
@@ -2392,7 +2424,7 @@ export async function sendBatch(tree, extraIds = []) {
         keepCards((x) => x !== card);
         saveInbox();
     }
-    deliver(a, resultsText(ids, { to: tree }), "results");
+    deliver(a, resultsText(ids, { to: tree }), "results", {findingIds: resultCards(ids)});
     markReported(ids);
     return { code: 200, body: { ok: true, key: tree, batched: ids.length } };
 }
@@ -2598,7 +2630,7 @@ export async function deliverOrchBatch(to, cards) {
               parts
                   .map((p, i) => "═════ " + (i + 1) + " из " + parts.length + " · " + p.tf.tag + " ═════\n" + p.body)
                   .join("\n\n");
-    deliver(a, msg);
+    deliver(a, msg, "msg", { reason: "slot-batch" });
     for (const p of parts) {
         const h = relayHash(p.c.tree, to, p.c.text);
         markRelaySent(h);

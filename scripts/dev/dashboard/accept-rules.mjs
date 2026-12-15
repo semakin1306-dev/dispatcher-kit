@@ -862,3 +862,59 @@ export function standChangedDuring(job = {}, dep = null) {
     const a = String((job && job.standSha) || ""), b = String(dep?.treeSha || dep?.sha || "");
     return !!(a && b && a !== b && (Number(dep.endedAt) || 0) > (Number(job.startedAt) || 0));
 }
+
+// Только явный единственный блок конкретной волны. Черновики и примеры без номера не исполняются.
+export function planBlock(text, kind, wave) {
+    if (!/^WV-\d{4}$/.test(wave) || !["dispatcher-checks", "checklist", "dispatcher-wave"].includes(kind)) return "";
+    const lines = String(text).replace(/\r\n/g, "\n").split("\n");
+    const headers = lines.filter(l => l.startsWith("```" + kind));
+    if (headers.length !== 1 || headers[0].trimEnd() !== "```" + kind + " " + wave) return "";
+    const start = lines.indexOf(headers[0]) + 1;
+    const end = lines.findIndex((l,i) => i >= start && l.startsWith("```"));
+    if (end < 0 || lines[end].trimEnd() !== "```") return "";
+    return lines.slice(start, end).join("\n").trim();
+}
+
+export function planChecks(text, wave, tasks, existing = []) {
+    const body = planBlock(text, "dispatcher-checks", wave);
+    if (!body) throw new Error("нет однозначного блока dispatcher-checks для " + wave);
+    const out = [...existing];
+    for (const raw of body.split("\n")) {
+        const m = /^([\w.-]+)(?:=(.+))?$/.exec(raw.trim());
+        const task = m?.[1], input = m?.[2]?.trim() || "";
+        if (!task || !Object.hasOwn(tasks, task) || !!input !== !!tasks[task].input || /[\r\n\0]/.test(input) || input.length > 8000)
+            throw new Error("проверьте задачу и фильтр в dispatcher-checks, строка " + raw.slice(0, 80));
+        if (!out.some(p => p.task === task && (p.input || "") === input)) out.push(input ? {task, input} : {task});
+    }
+    return out;
+}
+
+// Из одного действия строим проверку текста и, при явном visualExpect, связанное задание для визуальной модели.
+export function criteriaBody(text, wave) {
+    const body = planBlock(text, "checklist", wave);
+    if (!body) return "";
+    const blocks = [...text.matchAll(/^```accept-playwright[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm)];
+    if (!blocks.length) return body;
+    if (blocks.length !== 1) throw Error("Нужен один блок accept-playwright");
+    const rows = JSON.parse(blocks[0][1]);
+    const {items} = parseChecklist("```checklist\n" + body + "\n```");
+    const extra = [];
+    for (const r of rows) {
+        if (r.visualExpect === undefined) continue;
+        const c = items.find(x => x.id === r.id && x.how === "auto");
+        if (!c || !ITEM_ID_RE.test(r.visual) || typeof r.visualExpect !== "string" ||
+            !r.visualExpect.trim() || /[|\r\n`]/.test(r.visualExpect)) throw Error("Проверьте visualExpect для " + r.id);
+        extra.push([r.visual, c.where, "[визуал " + c.id + "] " + c.todo.slice(0, 100), r.visualExpect, "руками"].join(" | "));
+    }
+    return [body, ...extra].join("\n");
+}
+
+export function planChecklist(text, wave, specText = "") {
+    let body;
+    try { body = criteriaBody(text, wave); } catch { return ""; }
+    if (!body || body.split("\n").some(l => l.trim() && (l.split("|").length !== 5 || /^\s*#/.test(l)))) return "";
+    const raw = wave + "\n```checklist\n" + body + "\n```";
+    const {items, errors} = parseChecklist(raw);
+    if (errors.length || !items.length || items.some(i => !i.where || !i.todo || !i.expect || (i.how === "auto" && !specText.includes("[" + i.id + "]")))) return "";
+    return raw;
+}

@@ -101,7 +101,7 @@ export function noCodeText(t, ag) {
 }
 
 export function nextStep(t, st, ag, far) {
-    const cur = st[far + 1], presets = PRESETS[t.key] || [];
+    const cur = st[far + 1], presets = t.presets || PRESETS[t.key] || [];
     const tests = presets.length ? presets.map((p) => lastJobIn(t.key, p.task, p.input || "")) : gateIds().map((id) => lastJobIn(t.key, id, null));
     const adv = (j) => {
         try {

@@ -16,6 +16,7 @@
 // эпики другого репозитория (поле repo) — только для истории, команды к ним не применяются (noForeign);
 // имена слотов уникальны во всём реестре — папка слота <WT>/<слот> общая для всех эпиков.
 import "./select-project.mjs"; // первым: выбор проекта дома (--project) до загрузки slots.mjs
+import { waveBlock, waveChecks } from "./dashboard/wave-manifest.mjs";
 import fs from "node:fs";
 import { allowWagonRepair } from "./hooks/commit-msg.mjs";
 import path from "node:path";
@@ -62,6 +63,7 @@ const USAGE = `node ${fwd(path.join(path.dirname(fileURLToPath(import.meta.url))
   repair-wagon ТN WV-NNNN --epic E [--dry-run] [--revoke]   допуск до влива доделки
   trains [--epic E]                            поезда эпика и очередь вагонов по git
   after ПN ПM[,ПK]|-                          порядок влива слотов
+  presets ПN|WV-NNNN --plan файл [--dry-run]          добавить проверки из плана волны
   presets ПN|WV-NNNN [задача=фильтр …|-]      тесты волны (задачи из конфига проекта)
   allow-edit ПN /путь/** …|-                  снять общий запрет правки путей для слота
   move-slot ПN --to E [--from E] [--dry-run] | remove-slot ПN [--epic E] [--dry-run] [--force]
@@ -184,7 +186,7 @@ function nextWave(reg) {
 
 // Заготовка плана волны: разделы, которые ждут навык wave-plan и агент слота. Подсказки в скобках — метки заготовки:
 // пока они в файле, сервер не запускает агента слота (slot-rules.mjs planIsStub). Файл не коммитится — его допишет оркестратор.
-const planTemplate = (num, title, epicId, area, who) => {
+const planTemplate = (num, title, epicId, area, who, info) => {
     const d = new Date().toISOString().slice(0, 10);
     return [
         "---",
@@ -225,6 +227,12 @@ const planTemplate = (num, title, epicId, area, who) => {
         "## Манифест слота",
         "",
         "Область: " + area + ". Границы записаны в запретах слота; общие файлы правит оркестратор.",
+        "",
+        waveBlock("WV-" + num, info.area, info.after, info.presets),
+        "",
+        "## Критерии приёмки",
+        "",
+        "<!-- Заполни блок checklist WV-" + num + " по навыку wave-plan. -->",
         "",
         "## Не делаем",
         "",
@@ -568,7 +576,7 @@ else if (cmd === "add-slot") {
     }
     if (!flag("--no-plan") && !exists(planFile)) {
         fs.mkdirSync(planDir, { recursive: true });
-        fs.writeFileSync(planFile, planTemplate(num, title, e.id, area, who));
+        fs.writeFileSync(planFile, planTemplate(num, title, e.id, area, who, slot));
         console.log("✓ план волны:", planFile, "(не закоммичен; допишите источник и решения)");
     }
     e.slots.push(slot);
@@ -673,7 +681,7 @@ else if (cmd === "add-wagon") {
     if (!flag("--no-plan") && !exists(planFile)) {
         fs.mkdirSync(planDir, { recursive: true });
         const probes = val("--quarantine-jobs");
-        let plan = planTemplate(num, title, e.id, base + " · поезд " + r.train.tag + " (" + r.train.title + ")", who);
+        let plan = planTemplate(num, title, e.id, base + " · поезд " + r.train.tag + " (" + r.train.title + ")", who, { ...r.wagon, area: r.train.trainArea });
         const repair = /^j[0-9]+,j[0-9]+$/.test(probes || "");
         if (repair) {
             plan = plan.replace("(кто и что запросил, когда; ссылки на переписку и замеры)", "Карантин, прогоны " + probes)
@@ -807,6 +815,22 @@ else if (cmd === "presets") {
     if (!wagonOf && (s0.kind === "train" || Array.isArray(s0.wagons)))
         die(s0.tag + " — поезд: тесты задаются вагону (presets WV-NNNN задача=фильтр …)");
     const show = (l) => (l && l.length ? l.map((p) => p.task + (p.input ? "=" + p.input : "")).join("  ") : "—");
+    if (flag("--plan")) {
+        const wave = wv || (waveOf(s0) && "WV-" + waveOf(s0));
+        if (!wave || !val("--plan")) die("нужны номер волны и путь --plan");
+        try {
+            const source = fs.readFileSync(val("--plan"), "utf8");
+            if (!/^```dispatcher-(wave|checks)/m.test(source)) die("нет блока проверок волны");
+            const list = waveChecks(source, wave, PROJECT.tasks, s0.presets || [],
+                wagonOf ? wagonOf.z.trainArea : s0.area, wagonOf ? wagonOf.w.after : s0.after, true);
+            if (!flag("--dry-run")) {
+                s0.presets = list;
+                saveEpics(reg);
+            }
+            console.log(wave + (flag("--dry-run") ? " · проверка без записи " : " · проверки ") + show(list));
+        } catch (e) { die(e.message); }
+        process.exit(0);
+    }
     const items = argv.slice(2).filter((x) => !x.startsWith("--") && x !== val("--epic"));
     if (!items.length) {
         console.log(s0.tag + " тесты волны: " + show(s0.presets));

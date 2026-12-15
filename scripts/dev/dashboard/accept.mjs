@@ -1,3 +1,4 @@
+import { enabledSaving } from "./economy-switches.mjs";
 import { visualAttachments, loginRecording, frameNames, recordingBusy, recordingKey } from "./recording-view.mjs";
 import { compareFrames, routes, addUsage, visualComplete, visualCriteria } from "./accept-automation.mjs";
 import { pauseRefusalFor } from "./epic-pause.mjs";
@@ -61,6 +62,7 @@ import {
     itemsGrep,
     parseAcceptOutput,
     parseChecklist,
+    planChecklist,
     rateLimitedItems,
     remApplyRan,
     remClose,
@@ -349,8 +351,21 @@ const askLive = (t) => jobList().some((j) => (j.accFor || j.tree) === t.key && j
 /** Замок на время постановки: два вызова acceptAsk подряд успевали пройти askLive до появления задачи в очереди. */
 const askPending = new Set();
 
+function plannedItems(t, specs) {
+    try {
+        const { planFileOf, wagonPlanFile } = late("stations.mjs", ["planFileOf", "wagonPlanFile"]);
+        const file = t.wagonOf ? wagonPlanFile(treeByKey(t.wagonOf), t.wave) : planFileOf(t);
+        if (!file) return "";
+        const plan = fs.readFileSync(file, "utf8");
+        const wave = normWave(t.wave || t.branch || t.key);
+        if (!enabledSaving("criteria") || !plan.includes("```checklist " + wave)) return "";
+        const source = PROJECT.accept.run ? specs.map(f => fs.readFileSync(path.join(MAIN, f), "utf8")).join("\n") : "";
+        return planChecklist(plan, wave, source);
+    } catch { return ""; }
+}
+
 /** Попросить чек-листы: keys — волны (null — все, у кого его ещё нет). Задача в очереди ждёт конца ответа агента. */
-export async function acceptAsk(keys) {
+export async function acceptAsk(keys, stats = {}) {
     if (!acceptEnabled())
         return [];
     await acceptAutoClose().catch((e) => console.error("приёмка: автозакрытие:", e.message));
@@ -360,6 +375,16 @@ export async function acceptAsk(keys) {
         const k = accKey(t);
         if (askPending.has(k) || askLive(t))
             continue;
+        // Повторный запрос с готовыми пунктами остаётся явным запросом к агенту.
+        const specs = specsOf(t);
+        const plan = !S.acc[k]?.items?.length && plannedItems(t, specs);
+        if (plan) {
+            accEnsure(t);
+            acceptGot({ tree: t.key, wave: t.wave, accKey: k }, plan);
+            stats.planned = (stats.planned || 0) + 1;
+            logEvent("accept.plan", { tree: t.wagonOf || t.key, wave: t.wave, items: S.acc[k].items.length });
+            continue;
+        }
         // Три «спросить чек-лист» на одном отпечатке кода — четвёртый не ставим (BL-0056).
         const cap = askCapReached(jobList(), { tree: t.key, fp: (t.fp || (t.verdict && t.verdict.fp)) || "" });
         if (cap.reached) {
@@ -374,7 +399,7 @@ export async function acceptAsk(keys) {
             saveAcc();
             continue;
         }
-        const specs = specsOf(t), e0 = accEnsure(t);
+        const e0 = accEnsure(t);
         // Спеки нет — это не «неприменимо»: у слота задача дописать её к сроку, автопрогон ждёт (BL-0205).
         if (PROJECT.accept.specGlob && !specs.length && !e0.specDueAt) {
             e0.specDueAt = acceptSpecDue();
@@ -413,7 +438,7 @@ export async function acceptAsk(keys) {
                                 startRev: a.rev,
                                 wave: t.wagonOf ? t.wave : "",
                             };
-                            deliver(a, text);
+                            deliver(a, text, "msg", { targetWave: t.wave, reason: "checklist", repeated: !!e0.items?.length });
                             await new Promise((r) => setTimeout(r, 3000));
                             const t0 = Date.now();
                             while (!a.dead && a.busy && Date.now() - t0 < 20 * 60000)
@@ -834,7 +859,7 @@ export function uiAuditWave(key, wave) {
     const task = accWaves().find(t => accKey(t) === key);
     const context = JSON.stringify({
         wave, title: task?.title, checks: (entry.items || []).filter(it => it.auto?.job === job || criteria.some(c => c.id === it.id))
-            .map(({id, todo, expect, auto}) => ({id, todo, expect, scenario: auto?.title})),
+            .map(({id, where, todo, expect, auto}) => ({id, where, todo, expect, scenario: auto?.title})),
     });
     const diff = compareFrames(shots, JSON.stringify([runtimeName, primary, UI_AUDIT_PROMPT, context, linked]), entry.ui || {});
     if (linked.length && entry.ui?.hashes?.length && diff.hashes.some((hash, i) => entry.ui.hashes[i] !== hash)) {
@@ -850,7 +875,7 @@ export function uiAuditWave(key, wave) {
     if (diff.changed.length > 12) return "Слишком много новых кадров, разбейте прогон";
     const metrics = entry.metrics ||= {};
     const onUsage = data => {
-        meter(slot, "accept-ui", wave)(data);
+        meter(slot, "accept-ui", wave, job, { repeated: !!entry.ui?.job || !!entry.ui?.hashes?.length })(data);
         addUsage(metrics, data, PROJECT.accept?.prices);
         saveAcc();
     };
@@ -1540,13 +1565,14 @@ export async function acceptOp(b, epic = "") {
     if (["item", "verdict", "comment", "reset", "send"].includes(op) && accSyncing())
         return { code: 409, body: { error: ACC_SYNCING_TEXT + ": отметки — после сведения" } };
     if (op === "ask") {
-        const js = await acceptAsk(keysOf());
+        const stats = {}, js = await acceptAsk(keysOf(), stats);
         return {
             code: 200,
             body: {
                 ok: true,
                 queued: js.length,
-                message: js.length
+                planned: stats.planned || 0,
+                message: stats.planned ? "Из планов получено " + stats.planned + " чек-листов, в очереди у агентов " + js.length : js.length
                     ? "Чек-листы спрошены у " + js.length + " агентов: задачи в очереди"
                     : "Спрашивать некого: у всех волн чек-лист уже есть (повторно — по кнопке у волны)",
             },

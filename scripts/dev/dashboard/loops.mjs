@@ -279,6 +279,13 @@ export function stallDigestDue({
     return { due: true, why: "эпик стоит: ни прогонов, ни ходов" };
 }
 
+// Перезапуск пульта, фоновые проверки staging и завершённые поезда не создают новую работу для оркестратора.
+export function nudgeSlots(trees, epic) {
+    return (trees || []).filter(t => t.epic === epic && t.kind === "slot" && !t.archived && !t.readOnly &&
+        (t.train ? t.current || t.head || t.ahead > 0 || t.dirtyTracked : !t.verdict?.merged || t.ahead > 0 || t.dirtyTracked))
+        .map(t => t.key);
+}
+
 export function orchNudgeDue({
     now,
     busy = false,
@@ -600,4 +607,19 @@ export function resetSlotPlan(f) {
         "  здесь: " + short(pc.head) + " → " + short(T) + (lost.length ? "; снимаются коммиты (" + lost.length + "): " + list(lost) : ""),
         "  страховка: " + (plan.tags.length ? plan.tags.map((t) => t.name + " → " + short(t.sha) + " (" + t.what + ")").join("; ") : "не нужна — ничего не снимается")].join("\n");
     return plan;
+}
+
+// Свободный текст не считаем квитанцией, даже при пометке «ответ не нужен».
+// Только явно помеченное сведение своей волны. Неоднозначный текст доставляется обычным ходом.
+export function noticeKind(text, wave) {
+    if (!/^WV-\d{4}$/.test(wave)) return "";
+    const head = "СВЕДЕНИЕ " + wave + " · ";
+    if (!text.startsWith(head)) return "";
+    const body = text.slice(head.length);
+    if (["ОТЧЁТ ПОЛУЧЕН", "ИТОГ ЗАПИСАН"].includes(body)) return "receipt";
+    if (/^(?:ПРОГОН j\d+ ЗЕЛЁНЫЙ|ВЛИТО WV-\d{4}|СТЕНД ОБНОВЛЁН [0-9a-f]{7,40})$/.test(body)) return "info";
+    return "";
+}
+export function isSlotNotice(text, wave) {
+    return !!noticeKind(text, wave);
 }

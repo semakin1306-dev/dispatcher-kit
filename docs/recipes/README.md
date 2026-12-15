@@ -17,6 +17,7 @@
 | [Стенд как воспроизводимый продукт](stand-reproducible.md) | `stand:up`/`stand:reset`, факты стенда, `tools/readiness-passport.mjs` |
 | [Выкат стенда и прода, проверка после выката](release.md) | `release.stand`, `release.prod`, папка `_main` |
 | [Агент на удалённой машине](remote-agent.md) | — (не входит в ядро) |
+| [Как проверить экономию токенов на эпике](token-economy.md) | Ход эпика и изолированный опыт |
 | [Граф знаний и разведка перед волной](knowledge-graph.md) | — (идея) |
 | [Телеграм-бот](telegram.md) | `modules.tg`, `scripts/dev/tg-setup.mjs` |
 | [Codex вместо Claude Code](codex.md) | `agent.runtime`, `agent.network`, `agent.bin` |

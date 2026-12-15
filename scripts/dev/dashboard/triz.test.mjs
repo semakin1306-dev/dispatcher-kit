@@ -88,3 +88,9 @@ test("если агент не поднялся, повод не потерян"
     await scan();await scan();await scan();
     assert.equal(sent,1);
 });
+
+test("пропуск показаний не превращается в экономию, кейс с кешем виден отдельно",()=>{
+    const list=[turn(1,1000,{cr:900}),turn(2,30),turn(3,40)];
+    assert.match(overBudget(trees,list,now)[0].text,/Вне кеша с ответами 100/);
+    assert.deepEqual(overBudget(trees,[...list,turn(2,0)],now),[]);
+});

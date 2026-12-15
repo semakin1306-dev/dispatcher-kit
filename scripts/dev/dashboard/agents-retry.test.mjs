@@ -75,7 +75,7 @@ test("блок «Попутно» не разрастается: последн�
     assert.ok(lines[0].length < 320, "строка обрезана: " + lines[0].length);
 });
 
-test("ротация сессии слота: по порогу и не чаще получаса, включена по умолчанию", () => {
+test("ротация сессии слота: по порогу и не чаще получаса, только при явном включении", () => {
     const base = { ctxTok: 150000, on: true, now: 10 * 3600e3 };
     assert.equal(A.rotateSlotDue(base), true, "контекст перерос порог — меняем сессию");
     assert.equal(A.rotateSlotDue({ ...base, on: false }), false, "выключенную ротацию не трогаем");
@@ -86,7 +86,7 @@ test("ротация сессии слота: по порогу и не чаще
     assert.equal(A.rotateSlotDue({ ...base, rotatedAt: base.now - 31 * 60e3 }), true, "через полчаса — снова можно");
     assert.equal(A.SLOT_ROTATE_TOKENS, 120000, "порог по умолчанию — 120 тыс. токенов");
     assert.equal(process.env.DASH_SLOT_ROTATE, undefined, "тест идёт с настройкой по умолчанию");
-    assert.equal(A.slotRotateOn(), true, "ротация слотов включена по умолчанию: без неё ход перечитывает весь транскрипт");
+    assert.equal(A.slotRotateOn(), false, "измерение не должно сбрасывать контекст");
 });
 
 test("два запроса запуска делят одну попытку, после ошибки можно повторить", async () => {

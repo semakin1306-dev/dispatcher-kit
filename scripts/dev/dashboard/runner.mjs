@@ -1095,7 +1095,7 @@ export async function runJob(job) {
                 setTimeout(() => autoChain(job.tree, "повтор ревью без вердикта").catch((e) => console.error("повтор ревью:", e.message)), 2000);
             }
             reviewToChat(job);
-            try { importReviewFindings(job.tree, (job.review && job.review.findings) || []); } catch (e) { console.error("ревью → разметка:", e.message); }
+            try { importReviewFindings(job.tree, [...(job.review?.rechecked || []), ...(job.review?.findings || [])]); } catch (e) { console.error("ревью → разметка:", e.message); }
             if (job.review && job.review.verdict) {
                 const rr = recordRelay("reviewer", job.tree, String(job.review.text || "").length, "review");
                 rr.verdict = job.review.verdict;

@@ -1,3 +1,5 @@
+import { belongsToWave, reviewScope, wagonParent } from "./review-scope.mjs";
+import { enabledSaving } from "./economy-switches.mjs";
 import { reviewDocs, sameDocs } from "./review-docs.mjs";
 import { fragments, followup, reviewRound, sessionKey } from "./review-session.mjs";
 import { earlyState } from "./early-checks.mjs";
@@ -25,7 +27,7 @@ import { exists, git, waveOf } from "./git.mjs";
 import { addCard, ibId, inboxCards, saveInbox } from "./inbox.mjs";
 import { late, lateObject } from "./late.mjs";
 import { autoRelay, sendBatch } from "./relay.mjs";
-import { planFileOf } from "./stations.mjs";
+import { planFileOf, wagonPlanFile } from "./stations.mjs";
 
 const { enqueue, killTree } = late("runner.mjs", ["enqueue", "killTree"]);
 const { epicAgentOf } = late("agents.mjs", ["epicAgentOf"]);
@@ -35,7 +37,7 @@ import { reviewPrompt } from "./prompt.mjs";
 import { changedRoutes, runVisual, shotsDir, shotsSummary, shortVisualError, takeShots, visualPrompt } from "./visual.mjs";
 import { fallbackModel, runWithFallback } from "./balancer.mjs";
 import { reviewBudget, reviewRisky, reviewVerdict, secondOpinion, visualNeeded } from "./review-plan-rules.mjs";
-import { parseReviewFindings } from "./review-findings.mjs";
+import { findingCards, evidenceFor, cardText } from "./review-findings.mjs";
 
 /** Обрыв по связи (код 255, ssh) — не вердикт: такой прогон ревьюера повторяем один раз, а не красим слот. */
 export const retryableSsh = (code, err) => code === 255 || /kex_exchange_identification|Connection reset by peer|ssh: connect|Broken pipe|banner exchange/i.test(String(err || ""));
@@ -140,9 +142,7 @@ export async function reviewDiff(cwd, { max = REVIEW_DIFF_MAX, wave = "" } = {})
     if (!common) return null;
     let base = common, what = "ветки против staging", imported = [];
     if (wave) {
-        const log = await git(cwd, ["log", "--first-parent", "--format=%P", "--fixed-strings", "--grep=" + wave, "staging..HEAD"]);
-        if (!log.ok) throw new Error("Не удалось определить начало вагона");
-        const parent = log.out.trim().split("\n").at(-1).split(" ")[0];
+        const parent = await wagonParent(cwd, wave);
         if (parent) {
             what = "вагона " + wave + " без подтянутых изменений staging";
             if ((await git(cwd, ["merge-base", "--is-ancestor", common, parent])).ok) base = parent;
@@ -152,22 +152,26 @@ export async function reviewDiff(cwd, { max = REVIEW_DIFF_MAX, wave = "" } = {})
                     if (!merged.ok) throw new Error("Не удалось отделить изменения staging от предыдущих вагонов");
                     base = merged.out.trim();
                 }
-                const names = await git(cwd, ["diff", "--name-only", parent, base]);
+                const names = await git(cwd, ["diff", "--no-renames", "--name-only", parent, base]);
                 if (names.ok) imported = names.out.split("\n").filter(Boolean);
             }
         }
     }
     const [stats, patchResult, untracked] = await Promise.all([
         git(cwd, ["diff", "--stat", base]),
-        git(cwd, ["diff", "-U2", base], 20000, true),
-        git(cwd, ["ls-files", "--others", "--exclude-standard"]),
+        git(cwd, ["diff", "--no-renames", "-U2", base], 20000, true),
+        git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], 20000, true),
     ]);
     if (!patchResult.ok || !stats.ok || !untracked.ok) return null;
-    const loose = untracked.out ? "Новые файлы, проверь точечно по месту\n" + untracked.out : "";
+    const names = untracked.out.split("\0").filter(Boolean);
+    const loose = names.length ? "Новые файлы, проверь точечно по месту\n" + names.join("\n") : "";
     const patch = patchResult.out, parts = fragments(patch);
     const truncated = patch.length > max;
-    const foreign = imported.filter(f => !parts.some(p => p.file.endsWith(" b/" + f)) && !untracked.out.split("\n").includes(f));
-    return { what, parts, loose, foreign, stat: [stats.out, loose].filter(Boolean).join("\n"),
+    const foreign = imported.filter(f => !parts.some(p => p.file.endsWith(" b/" + f)) && !names.includes(f));
+    // Сокращаем только запрос. Неизвестное содержимое и двоичные файлы требуют независимой проверки.
+    const risky = names.length > 0 || !patch || reviewRisky(patch) || /^Binary files |^GIT binary patch/m.test(patch);
+    const routes = changedRoutes(patch + "\n" + names.filter(f => !/[\r\n]/.test(f)).map(f => "diff --git a/" + f + " b/" + f).join("\n"));
+    return { common, base, what, parts, loose, foreign, risky, routes, size: patch.length, untracked: names.length, stat: [stats.out, loose].filter(Boolean).join("\n"),
         patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
 }
 
@@ -182,29 +186,21 @@ export function unchecked(ids, votes) {
 
 export function reviewContext(t, branch = t.branch || t.plannedBranch, foreign = []) {
     let plan = "";
-    const pf = planFileOf({ ...t, wave: t.wave || waveOf(branch) });
+    const pf = t.train ? wagonPlanFile(t, t.wagon) : planFileOf({ ...t, wave: t.wave || waveOf(branch) });
     if (pf) {
         plan = planBody(pf);
         if (plan.length > 4000)
             plan = plan.slice(0, 4000) + "\n… (план обрезан)";
     }
     let prev = "";
-    const last = [...jobList()]
-        .reverse()
-        .find(
-            (j) =>
-                j.tree === t.key &&
-                j.task === "review" &&
-                j.review &&
-                j.review.verdict &&
-
-                (!t.train || ((j.wagons || {}).waves || []).includes(t.wagon)),
-        );
+    const last = jobList().findLast(j => belongsToWave(j, t) && j.review?.verdict);
     const all = blocking(last?.review);
-    const findings = all.filter(f => !foreign.includes(f.file));
+    const cached = snapCache.get(t.path);
+    const current = { ...(cached?.fp && cached.fp === t.fp ? cached : {}), wagon: t.wagon };
+    const findings = all.filter(f => !foreign.includes(f.file)).map(f => evidenceFor(f, last, current, jobList()));
     if (findings.length) {
         prev = "Проверь каждое замечание по текущему коду. Для устранённых после вердикта напиши отдельную строку ПРОВЕРЕНО <id> <доказательство по коду>. Иначе не голосуй ЗА.\n" +
-            findings.map(f => [f.id, f.file, f.line, short(f.body, 450)].join(" ")).join("\n");
+            findings.map(cardText).join("\n");
     } else if (!all.length && last && last.review.verdict !== "ЗА") {
         const { said, reply } = authorReply(t);
         prev =
@@ -220,7 +216,7 @@ export function reviewContext(t, branch = t.branch || t.plannedBranch, foreign =
                   ? "\n— Ответ автора без блока доклада — его ход сюда не передаётся, суди по коду."
                   : "\n— Ответа автора дашборд не видит (агент перезапускался) — суди по коду.");
     }
-    return { plan, prev, ids: findings.map(f => f.id) };
+    return { plan, prev, findings, ids: findings.map(f => f.id) };
 }
 
 export const reviewInflight = new Map();
@@ -251,7 +247,7 @@ export function reviewDelay(jobs, route, now = Date.now()) {
 
 export async function startReviewNow(key, force) {
     const slotTree = treeByKey(key);
-    const t = slotTree?.train ? { ...slotTree, wagon: trainWaveOf(key) } : slotTree;
+    const t = slotTree?.train ? { ...slotTree, wagon: trainWaveOf(key) } : slotTree && { ...slotTree, wave: waveOf(slotTree.plannedBranch || "") };
     if (!reviewEnabled())
         throw new Error("модуль ревью выключен в конфиге проекта (modules.review)");
     if (!t || t.kind !== "slot" || !exists(t.path))
@@ -278,9 +274,11 @@ export async function startReviewNow(key, force) {
         if (ag && !ag.dead && ag.busy && !ag.pinging)
             throw new Error(t.tag + ": агент сейчас правит код — ревью на меняющемся коде бесполезно, оно запустится автопоездом после его хода");
     }
+    const planPath = () => t.train ? wagonPlanFile(t, t.wagon) : planFileOf(t);
+    const scope = await reviewScope(t, planPath());
     if (!force) {
-        const fp = await codeFp(t.path, true), last = [...jobList()].reverse().find((j) => j.tree === key && j.task === "review" && ["ok", "fail"].includes(j.status) && j.review);
-        if (last && last.review?.verdict && sameDocs(last, docs) && last.fpStart === last.fpEnd && last.fpEnd === fp)
+        const fp = await codeFp(t.path, true), last = [...jobList()].reverse().find((j) => belongsToWave(j, t) && ["ok", "fail"].includes(j.status) && j.review);
+        if (last && last.reviewScope === scope && last.review?.verdict && sameDocs(last, docs) && last.fpStart === last.fpEnd && last.fpEnd === fp)
             throw new Error(
                 t.tag +
                     ": ревью на этом коде уже есть (вердикт " +
@@ -296,12 +294,12 @@ export async function startReviewNow(key, force) {
     }
     const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out;
     const diff = await reviewDiff(t.path, { wave: t.wagon || "" });
-    if (t.wagon && !diff) throw new Error("Не удалось собрать дифф вагона для ревью");
-    const ctx = reviewContext(t, br, diff?.foreign);
+    if (!diff) throw new Error("Не удалось собрать дифф для ревью");
+    const ctx = reviewContext({ ...t, fp: reviewedFp }, br, diff.foreign);
     const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
     const parts = diff?.parts || [];
     const report = short(authorReply(t).reply || "", 1200);
-    const prior = jobList().findLast(j => j.tree === key && j.task === "review" && j.review?.verdict && !j.cancelled);
+    const prior = jobList().findLast(j => belongsToWave(j, t) && j.review?.verdict && !j.cancelled);
     const who = "ревьюер" + (reviewers.length > 1 ? "ы (" + reviewers.map((r) => r.name + " " + r.model).join(", ") + ")" : reviewers[0] && reviewers[0].model ? " " + reviewers[0].model : "");
     logEvent("review.start", { tree: key, force: !!force });
     // Ревьюер — разовый запуск рантайма: дерево только на чтение, из оболочки — только просмотр истории git.
@@ -312,15 +310,19 @@ export async function startReviewNow(key, force) {
             if (reviewedFp && (job.fpStart !== reviewedFp || (t.train && t.wagon !== trainWaveOf(key)))) throw new Error("Код изменился в очереди ревью, повторите проверки");
             if ((await git(t.path, ["branch", "--show-current"])).out !== br) throw new Error("Сменилась ветка ревью");
             if (await reviewDocs(t.path) !== docs) throw new Error("Документы изменились в очереди ревью");
+            if (await reviewScope(t, planPath()) !== scope) throw Error("План или база изменились в очереди ревью");
             job.recheckIds = ctx.ids;
+            job.reviewCards = ctx.findings;
+            job.reviewWave = t.wagon || t.wave;
+            job.reviewScope = scope;
             const list = reviewers.length ? reviewers : [{ name: "A", model: "", rt: runtimeFor("review") }];
             const answers = [], stderrNotes = [];
-            const budget = reviewBudget(diff && diff.patch ? diff.patch.length : 0);
-            const risky = reviewRisky((diff && diff.patch) || "");
-            const routes = changedRoutes(String((diff && diff.patch) || ""));
+            const { size = 0, risky = true, routes = [], truncated = false, untracked = 0 } = diff || {};
+            const budget = reviewBudget(size);
             let firstVerdict = "";
-            job.reviewPlan = { size: (diff && diff.patch ? diff.patch.length : 0), tier: budget.tier, risky, routes: routes.length };
-            logEvent("review.plan", { tree: key, size: job.reviewPlan.size, tier: budget.tier, risky, routes: routes.length });
+            job.reviewPlan = { size, sentSize: diff?.patch.length || 0, truncated, untracked, tier: budget.tier, risky, routes: routes.length };
+            if (list.length > 1 && (risky || ctx.ids.length)) job.reviewPlan.required = list.map(rv => rv.name);
+            logEvent("review.plan", { tree: key, id: job.id, wave: t.wagon || t.wave, ...job.reviewPlan });
             // Промежуточный статус: на 5-й минуте карточка говорит, что ревью идёт, а не молчит до таймаута.
             const tick = setInterval(() => {
                 if (job.status !== "running" || Date.now() - t0 > budget.timeoutMs + 60e3) {
@@ -369,8 +371,7 @@ export async function startReviewNow(key, force) {
                     logEvent("review.probe.fail", { tree: key, reviewer: rv.name, model: rv.model, why: pr.why });
                 }
             }
-            // Кворум: A и B идут параллельно — второй голос не должен ждать первого. Если A сразу «ЗА» и риска нет,
-            // B гасим: его ответ уже не нужен, а время и токены сэкономлены (раньше B запускался только после A).
+            // На риске и при перепроверке запускаем оба голоса. Для простого изменения сначала получаем ответ A.
             const reviewerJob = (rv) => runWithFallback({
                 role: rv.name === "B" ? "reviewB" : "review",
                 primary: rv.model,
@@ -378,14 +379,14 @@ export async function startReviewNow(key, force) {
                 epic: epicAgent,
                 run: async (m) => {
                     const slot = rv.name === "A" ? job.id : job.id + ":" + rv.name;
-                    const identity = sessionKey(t, br, ctx.plan, rv, m);
+                    const identity = sessionKey(t, br, scope, rv, m);
                     const candidate = prior?.reviewSessions?.[rv.name];
                     const mixed = diff?.foreign?.length && candidate?.files?.some(p => diff.foreign.some(f => p.file.endsWith(" b/" + f)));
                     const previous = !mixed && candidate?.key === identity && br && br !== "HEAD" && diff && reviewedFp ? candidate : null;
-                    const next = previous && followup(previous, parts, report, ctx.prev, REVIEW_DIFF_MAX, diff.loose);
+                    const next = previous && enabledSaving("delta") && followup(previous, parts, report, ctx.prev, REVIEW_DIFF_MAX, diff.loose);
                     const run = (prompt, resume) => runOnce({
                         resume, captureSession: true,
-                        onUsage: meter(key, "review-" + rv.name, t.wagon || t.wave),
+                        onUsage: meter(key, "review-" + rv.name, t.wagon || t.wave, job.id, { findingIds: ctx.ids, continued: !!resume }),
                         prompt,
                         cwd: t.path,
                         model: m,
@@ -397,13 +398,13 @@ export async function startReviewNow(key, force) {
                         onProc: (c) => procs.set(slot, c),
                     }).finally(() => procs.delete(slot));
                     const once = async () => {
-                        const r = await reviewRound({ previous, full: prompt, next, run, cancelled: () => job.cancelled || job.status !== "running" });
+                        const r = await reviewRound({ previous, full: prompt, next: next || prompt, run, cancelled: () => job.cancelled || job.status !== "running" });
                         if (r.ok && r.sessionId && reviewVerdict(r.text) && !job.cancelled) {
                             job.reviewSessions ??= {};
-                            job.reviewSessions[rv.name] = { key: identity, id: r.sessionId, files: parts.map(({ file, hash }) => ({ file, hash })) };
+                            job.reviewSessions[rv.name] = { key: identity, id: r.sessionId, files: parts.map(({ file, hash, hunks }) => ({ file, hash, hunks })) };
                         }
                         if (previous) logEvent("review.resume", { tree:key, id:job.id, reviewer:rv.name, continued:!!r.continued, reset:!!r.reset,
-                            fullChars:prompt.length, sentChars:r.continued ? next.length : prompt.length });
+                            fullChars:prompt.length, sentChars:r.continued && next ? next.length : prompt.length });
                         return r;
                     };
                     const r = await once();
@@ -426,19 +427,14 @@ export async function startReviewNow(key, force) {
                 return started.get(rv.name);
             };
             const stopReviewer = (name) => {
-                const slot = job.id + ":" + name, c = procs.get(slot);
-                if (!c)
-                    return;
-                try { killTree(c); } catch { /* процесс уже завершился */ }
-                try { procs.delete(slot); } catch { /* нет карты — не беда */ }
                 // Отдельный блок в журнале: парсер отличит «голос не понадобился» от «голос не дал вердикта».
                 write("── ревьюер " + name + " — не понадобился: A дал «ЗА», риска нет ──\n");
                 logEvent("review.second.stop", { tree: key, id: job.id, reviewer: name });
             };
             for (const rv of list) {
 
-                // A запускает остальные голоса сразу, не дожидаясь своего вердикта.
-                if (rv.name === "A") for (const other of list) if (other !== rv) startReviewer(other);
+                // При риске и перепроверке оба голоса независимы и параллельны. В остальных случаях ждём решения A.
+                if (rv.name === "A" && (risky || ctx.ids.length)) for (const other of list) if (other !== rv) startReviewer(other);
                 const picked = await startReviewer(rv);
 
                 const r = picked.result;
@@ -448,7 +444,7 @@ export async function startReviewNow(key, force) {
                 if (rv.name === "A")
                     firstVerdict = reviewVerdict(r.text);
                 if (rv.name === "A" && !ctx.ids.length && !secondOpinion({ firstVerdict, risky })) {
-                    write("второй голос не нужен: A=ЗА, риск не найден, дифф " + (diff && diff.patch ? diff.patch.length : 0) + " знаков\n");
+                    write("второй голос не нужен: A=ЗА, риск не найден, дифф " + size + " знаков\n");
 
                     for (const other of list) if (other.name !== "A") stopReviewer(other.name);
 
@@ -474,7 +470,7 @@ export async function startReviewNow(key, force) {
                         role: "visual",
                         primary: vModel,
                         epic: epicAgent,
-                        run: (m) => runVisual({ onUsage: meter(key, "visual", t.wagon || t.wave), runtimeName, model: m, cwd: t.path, prompt: vPrompt, shots })
+                        run: (m) => runVisual({ onUsage: meter(key, "visual", t.wagon || t.wave, job.id), runtimeName, model: m, cwd: t.path, prompt: vPrompt, shots })
                         .catch((e) => ({ ok: false, text: "", err: e.message })),
                     });
                     vr = picked.result;
@@ -525,7 +521,7 @@ export function reviewCapped(key, jobs = jobList(), t = {}) {
 export function reviewEscalate(t) {
     if (jobList().some((j) => j.tree === t.key && j.task === "review" && !FINAL.includes(j.status)))
         return;
-    const last = [...jobList()].reverse().find((j) => j.tree === t.key && j.task === "review" && j.review && (!t.train || j.wagons?.waves?.includes(t.wagon)));
+    const last = [...jobList()].reverse().find((j) => belongsToWave(j, t) && j.review);
     // Текст пишет диспетчерская, а не слот: так и подписано. Доводы автора — его доклад, а не «в его последнем ответе»:
     // чат слота оркестратор не видит.
     const { reply } = authorReply(t);
@@ -626,17 +622,18 @@ export function parseReview(job) {
             model: (head.match(/·\s*(.+?)\s*$/)?.[1] || "").trim(),
             verdict: m ? m[1] : "",
             ...(skipped ? { skipped: true, why: "A=ЗА, риска нет" } : {}),
-            text: m ? b.slice(m.index).split(/\n── (ok|fail)/)[0].trim().slice(0, 4000) : "",
+            text: m ? b.slice(m.index).split(/\n── (ok|fail)/)[0].trim() : "",
         });
     }
     const q = blocks.length ? votes : (() => {
         const ms = [...log.matchAll(/ВЕРДИКТ:\s*\**\s*(ЗА|ВОПРОСЫ|ПРОТИВ)/g)], m = ms.pop();
-        return m ? [{ name: "", model: "", verdict: m[1], text: log.slice(m.index).split(/\n── (ok|fail)/)[0].trim().slice(0, 6000) }] : [];
+        return m ? [{ name: "", model: "", verdict: m[1], text: log.slice(m.index).split(/\n── (ok|fail)/)[0].trim() }] : [];
     })();
     const ms = [...q].filter((v) => v.verdict), uniq = [...new Set(ms.map((v) => v.verdict))];
-    if (!ms.length || uniq.length === 0) {
+    const absent = (job.reviewPlan?.required || []).filter(name => !ms.some(v => v.name === name));
+    if (!ms.length || (absent.length && uniq.length === 1 && uniq[0] === "ЗА")) {
         job.status = job.cancelled ? "cancelled" : "fail";
-        job.summary = "ревьюер не дал вердикта: " + (job.summary || "");
+        job.summary = "ревьюер не дал вердикта: " + (absent.join(", ") || job.summary || "");
         logEvent("review.verdict", { tree: job.tree, id: job.id, verdict: "" });
         return;
     }
@@ -658,7 +655,8 @@ export function parseReview(job) {
     job.review = {
         verdict, text, votes: q.map((v) => ({ name: v.name, model: v.model, verdict: v.verdict, ...(v.skipped ? { skipped: true } : {}) })),
 
-        findings: parseReviewFindings(text, { jobId: job.id, verdict }),
+        findings: [...(job.reviewCards || []).filter(f => pending.includes(f.id)), ...findingCards(q, job)],
+        rechecked: (job.reviewCards || []).map(f => ({ ...f, confirmed: !pending.includes(f.id) })),
         // R1: замер по каждому ревью — модель, размер, время, воздержавшиеся. По нему считается ETA и доля без вердикта.
         durationMs: job.startedAt ? Math.max(0, Date.now() - job.startedAt) : 0,
         abstain: missing.map((v) => v.name),
@@ -670,7 +668,8 @@ export function parseReview(job) {
         risky: !!(job.reviewPlan && job.reviewPlan.risky),
     };
     job.status = verdict === "ЗА" ? "ok" : "fail";
-    logEvent("review.verdict", { tree: job.tree, id: job.id, verdict, votes: job.review.votes });
+    logEvent("review.verdict", { tree: job.tree, id: job.id, verdict, wave: job.reviewWave, checked: job.recheckIds || [],
+        resolved: (job.recheckIds || []).filter(id => !pending.includes(id)), votes: job.review.votes });
     const skipLine = skipped.length ? " · не понадобились: " + skipped.map((v) => v.name).join(", ") : "";
     const votesLine = q.length > 1 ? " (кворум: " + q.map((v) => v.name + "=" + (v.verdict || "—")).join(", ") + abstain + skipLine + ")" : "";
     const firstItem = (text.split("\n").find((l) => /^\s*-/.test(l)) || "").replace(/^\s*-\s*/, " · ").slice(0, 200);

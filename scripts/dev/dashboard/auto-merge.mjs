@@ -207,7 +207,7 @@ export async function autoSyncConflicts() {
     syncRun = true;
     try {
         // Все открытые эпики, а не только открытый на странице: ночью вид стоял на другом эпике, и конфликт Т1 не видел никто.
-        const staging = (snapNow().pl && snapNow().pl.staging) || "", eps = new Set(openEpics().map((e) => e.id));
+        const staging = (snapNow().pl && snapNow().pl.staging) || "", eps = new Set(openEpics().filter(e => !epicPaused(e.id)).map(e => e.id));
         for (const t0 of snapNow().trees.filter((x) => eps.has(x.epic))) {
             const sig = staging + "|" + t0.fp;
             const tell = conflictTellAct({ on: autoSyncOn(), t: t0, busy: busyOf(t0.key), told: conflictTold.get(t0.key) === sig });

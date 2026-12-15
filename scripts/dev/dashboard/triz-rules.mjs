@@ -1,4 +1,4 @@
-import { tokenParts } from "./token-stats.mjs";
+import { economyOf, tokenParts } from "./token-stats.mjs";
 // ТРИЗ в действующем эпике. В модель уходят только номера волн и прогонов, без текста из логов.
 import { normWave } from "./train-rules.mjs";
 
@@ -80,6 +80,7 @@ export function repeated(trees, jobs, checks, now) {
 // Сравниваем волны внутри одного эпика. У Codex чтение кэша уже включено во вход.
 export function overBudget(trees, events, now) {
     const slots = new Map(trees.map(t => [t.key, t])), totals = new Map(), runtime = new Map(), issued = new Map();
+    const fresh = new Map(), missing = new Set(), largest = new Map();
     for (const e of events) {
         if (e.at < now - WEEK) continue;
         if (e.type === "agent.start") runtime.set(e.key, e.runtime);
@@ -89,17 +90,29 @@ export function overBudget(trees, events, now) {
         const w = normWave(e.wave || (t.train ? issued.get(e.key) : wave(t)));
         const rt = e.runtime || runtime.get(e.key);
         if (!w || !rt) continue;
-        const n = tokenParts({ ...e, runtime: rt }).tokens;
+        const p = tokenParts({ ...e, runtime: rt }), n = p.tokens;
+        if (!n || e.measured === false) missing.add(w);
+        fresh.set(w, (fresh.get(w) || 0) + p.in + p.out);
+        if (p.in + p.out > (largest.get(w)?.n || 0)) largest.set(w, { n: p.in + p.out, kind: e.purpose || e.reason || "ход" });
         if (n > 0) totals.set(w, (totals.get(w) || 0) + n);
     }
+    for (const w of missing) totals.delete(w);
     if (totals.size < 3) return [];
     const sum = [...totals.values()].reduce((a,b) => a+b, 0), found = [];
     for (const t of trees.filter(active)) {
         const w = wave(t), n = totals.get(w);
         if (!n) continue;
         const mean = (sum - n) / (totals.size - 1);
-        if (n > mean) found.push(signal("tokens", w, w + " за 7 дней " + n + " учтённых токенов слота, среднее других волн " +
-            Math.round(mean) + " (волн " + (totals.size - 1) + "). Проверь сопоставимость и повторы контекста. Сохрани обязательные проверки."));
+        const avg = [...totals.keys()].filter(k => k !== w).reduce((a,k) => a + fresh.get(k), 0) / (totals.size - 1);
+        const ev = events.filter(e => e.at >= now-WEEK && normWave(e.wave) === w && (e.tree || e.key) === t.key);
+        const stats = economyOf(ev);
+        const extra = " Больше всего вне кеша — " + (stats.decisions[0]?.name || "нет разбивки") + " " + (stats.decisions[0]?.fresh || 0) +
+            ". Повторных чтений " + stats.rereads + ", ходов без заметного действия " + stats.idle.calls + ", повторная приёмка " + stats.repeated.fresh +
+            ", самая дорогая перепроверка замечания " + Math.round(stats.findings[0]?.fresh || 0) + ".";
+        const hot = stats.observed && fresh.get(w) > 1.5 * avg && fresh.get(w) > 50000;
+        if (n > mean || hot) found.push(signal("tokens", w, w + " за 7 дней " + n + " учтённых токенов слота, среднее других волн " +
+            Math.round(mean) + " (волн " + (totals.size - 1) + "). Вне кеша с ответами " + fresh.get(w) +
+            ", максимум за вызов " + (largest.get(w)?.n || 0) + " (" + (largest.get(w)?.kind || "ход") + ")." + extra + " Проверь повторы контекста. Сохрани обязательные проверки."));
     }
     return found;
 }

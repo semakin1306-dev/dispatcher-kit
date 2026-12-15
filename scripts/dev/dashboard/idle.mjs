@@ -21,11 +21,21 @@ export const syncMemo = (r) => (r.skip && /работает|прогоны/.test
 
 // Сбой без вердикта не закрывает станцию. Новый id сбоя отделяет повтор от первой попытки на том же коде.
 export const reviewStep = t => (t.review?.jobId && !t.review.verdict ? "review-retry-" + t.review.jobId : "review") +
-    (t.reviewDocs ? "|docs|" + t.reviewDocs : "");
+    (t.reviewDocs ? "|docs|" + t.reviewDocs : "") + (t.reviewScope ? "|scope|" + t.reviewScope : "");
 export const reviewAnswered = t => !!(t.review?.fresh && t.review.verdict);
 
+// Постановка и сторож используют один ключ. Прогресс и подписи не меняют состав проверок.
+export function presetSig(t, stage) {
+    if (stage === "tests") return "|" + JSON.stringify(t?.presets || []);
+    if (stage === "regress") return "|" + JSON.stringify((t?.regress || []).map(x => [x.task, x.input || ""]).sort());
+    return "";
+}
+
 export function untriedSteps(t, need, ran, { presets = 0, commitTried = false } = {}) {
-    const was = (id) => ran.has(t.key + "|chain|" + t.fp + "|" + id);
+    const was = (id) => {
+        const key = t.key + "|chain|" + t.fp + "|" + id;
+        return ran.has(key) || ran.has(key + presetSig(t, id));
+    };
     return need.filter((id) => {
         if (id === "review")
             return !was(reviewStep(t)) && !was("review-cap") && !reviewAnswered(t);

@@ -232,7 +232,7 @@ function regressBlk(t) {
     const W = { inherited: "≈ красное унаследовано от staging, ветке не вменяется", ok: "✓ зелёный на этом коде", fail: "✗ упал", run: "… идёт", none: "не прогонялся", stale: "был на другом коде", nobuild: "без свежей сборки", unknown: "неизвестно" };
     const rows = items.map((x) => `<div class="sub" style="font-size:12px">${esc(x.label)}${x.input ? " · <span class=mono>" + esc(x.input) + "</span>" : ""} — ${W[x.status] || x.status} <span class="mute">(${esc(x.why)})</span>${x.jobId ? ` <a href="#" data-act="log" data-id="${x.jobId}">лог</a>` : ""}${x.base ? `<div class="mute" style="font-size:11px;margin-left:12px">${esc(x.base)}</div>` : ""}${x.inherited ? `<div class="mute" style="font-size:11px;margin-left:12px">упало и на staging: ${esc(x.inherited.join(", "))}</div>` : ""}${suitesHTML(t, "regress", x.task, x.input)}</div>`).join("");
     if (!items.length)
-        return '<div class="blk"><h4>Регресс по тронутым путям</h4><div class="sub">Тронутые пути не задевают соседей: станция не нужна.</div></div>';
+        return '<div class="blk"><h4>Регресс по тронутым путям</h4><div class="sub">По правилам проекта дополнительные тесты не назначены.</div></div>';
     const n = (st) => items.filter((x) => x.status === st).length, ok = n("ok") + n("inherited"), bad = n("fail"), run = n("run");
     const sum = run ? "идёт " + run : bad ? "✗ упало " + bad + " из " + items.length : ok === items.length ? "✓ все " + items.length + " зелёные" : ok + " из " + items.length + " зелёные";
     const op = OPEN.has("reg|" + t.key);

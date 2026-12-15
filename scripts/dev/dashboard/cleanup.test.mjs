@@ -93,7 +93,7 @@ describe("задачи областей из конфига проекта (де
         assert.deepEqual(plan.map((x) => x.task), ["api-test"]);
         assert.match(plan[0].input, /orders/);
         assert.doesNotMatch(plan[0].input, /users/);
-        assert.deepEqual(regressPlan(["apps/web/src/cart.vue"], dir), [], "vitest не принимает список спек вводом — регресс по именам выключен сам");
+        assert.deepEqual(regressPlan(["apps/web/src/cart.vue"], dir).map(x => x.input), ["cart.spec.ts"], "для vitest один фильтр на задачу");
         assert.deepEqual(regressPlan(["docs/a.md"], dir), [], "вне областей — регресса нет");
     });
 });

@@ -69,3 +69,90 @@ export const shortTokens = (n) => {
         return (v / 1e3).toFixed(1).replace(".", ",") + " тыс.";
     return String(Math.round(v));
 };
+
+// Только наблюдение. Для замера длинного контекста сессии не сбрасываются.
+export function economyOf(events) {
+    const row = () => ({ calls: 0, missing: 0, tokens: 0, fresh: 0, output: 0, cached: 0 });
+    const total = row(), reasons = new Map(), waves = new Map(), contexts = new Map();
+    const actions = new Map(), resolved = new Set();
+    const decisions = new Map(), sessions = new Map(), findings = new Map(), wakes = new Map(), calls = [];
+    const repeated = row(), idle = row();
+    let reads = 0, rereads = 0, observed = 0;
+    for (const e of events) {
+        if (e.type === "review.verdict") for (const id of e.resolved || []) resolved.add(id);
+        if (e.turnId && e.type === "orch.command") {
+            if (!actions.has(e.turnId)) actions.set(e.turnId, new Set());
+            actions.get(e.turnId).add(e.cmd);
+        }
+    }
+    const continued = new Set(events.filter(e => e.type === "review.resume" && e.continued).map(e => e.id + ":" + e.reviewer));
+    const counts = { notices: 0, plans: 0, checks: 0, toolFree: 0, resumed: 0, reset: 0 };
+    for (const e of events) {
+        if (e.type === "relay.notice") counts.notices++;
+        if (e.type === "accept.plan") counts.plans++;
+        if (e.type === "regress.auto") counts.checks++;
+        if (e.type === "review.resume") {
+            if (e.continued) counts.resumed++;
+            if (e.reset) counts.reset++;
+        }
+        if (!["agent.turn","agent.service"].includes(e.type)) continue;
+        const service = e.type === "agent.service";
+        if (!service && e.tools === 0) counts.toolFree++;
+        const role = String(e.key).startsWith("orchestrator@") ? "orch" : "slot";
+        const resumed = service && (e.continued ?? continued.has(e.jobId + ":" + String(e.purpose).replace(/^review-/, "")));
+        const reason = service ? (e.purpose || "service") + (resumed ? "/resume" : "") : role + "/" + (e.reason || "unknown");
+        const p = tokenParts(e);
+        const add = r => {
+            r.calls++;
+            if (e.measured === false || !p.tokens) r.missing++;
+            r.tokens += p.tokens;
+            r.fresh += p.in + p.out;
+            r.output += p.out;
+            r.cached += p.cr + p.cw;
+        };
+        function bump(map, key) {
+            if (!map.has(key)) map.set(key, row());
+            add(map.get(key));
+        }
+        add(total);
+        bump(reasons, reason);
+        if (e.wave) bump(waves, e.wave.toUpperCase());
+        const fresh = p.in + p.out, measured = e.measured !== false && !!p.tokens;
+        const cmds = actions.get(e.turnId);
+        const decision = cmds?.size ? [...cmds].sort().join(" + ") : e.decision || (e.edits ? "Изменение файлов" : e.action ? "Действие" : reason);
+        bump(decisions, decision);
+        if (measured) calls.push({ fresh, reason, decision, at: e.at, key: e.key, wave: e.wave, job: e.jobId, id: e.callId || e.turnId });
+        if (e.repeated && ["accept-ui", "checklist", "acceptance"].includes(e.purpose || e.reason)) add(repeated);
+        if (!service) {
+            if (role === "orch") bump(wakes, e.reason || "нет данных");
+            if (e.session) bump(sessions, role + " " + e.session);
+            if (typeof e.edits === "number") {
+                observed++;
+                reads += e.reads || 0;
+                rereads += e.rereads || 0;
+                if (!e.edits && !cmds?.size && !e.action && (!e.decision || ["ПРИНЯЛ","ЖДУ"].includes(e.decision))) add(idle);
+            }
+        }
+        // Одна перепроверка может касаться нескольких карточек. Делим поровну, не умножаем расход.
+        const ids = [...new Set(e.findingIds || [])];
+        for (const id of ids) {
+            const item = findings.get(id) || { id, calls: 0, fresh: 0, repair: 0, review: 0, missing: 0, resolved: resolved.has(id) };
+            item.calls++;
+            if (measured) {
+                item.fresh += fresh / ids.length;
+                item[service ? "review" : "repair"] += fresh / ids.length;
+            }
+            else item.missing++;
+            findings.set(id, item);
+        }
+        if (!service && typeof e.rotationCandidate === "boolean") bump(contexts, role + (e.rotationCandidate ? "/long" : "/regular"));
+    }
+    const sorted = m => [...m].map(([name,value]) => ({name,...value})).sort((a,b) => b.fresh - a.fresh);
+    calls.sort((a,b) => b.fresh - a.fresh);
+    let half = 0, sum = 0;
+    while (half < calls.length && sum < total.fresh / 2) sum += calls[half++].fresh;
+    return { total, counts, half, top: calls.slice(0, 10), reads, rereads, observed, idle, repeated,
+        decisions: sorted(decisions), wakes: sorted(wakes), sessions: sorted(sessions),
+        findings: [...findings.values()].sort((a,b) => b.fresh - a.fresh),
+        reasons: sorted(reasons), waves: sorted(waves), contexts: sorted(contexts) };
+}

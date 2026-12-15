@@ -49,6 +49,21 @@ export function progressHTML(p) {
     const reasons = (c.topReasons || []).length ? c.topReasons.map((x) => `<div style="font-size:12.5px">${x.n}× <span class="sub">${esc(x.why)}</span></div>`).join("") : '<div class="sub">отказов нет</div>';
     const cmds = Object.entries(c.byCmd || {}).map(([k, v]) => `${esc(k)} ${v.n}${v.fail ? ` <span style="color:var(--bad)">(отказ ${v.fail})</span>` : ""}${v.partial ? ` <span style="color:var(--warn)">(«не понял» ${v.partial})</span>` : ""}`).join(" · ") || "—";
     const starts = (r.starts || []).map((s) => `<div style="font-size:12.5px"><span class="mono">${hm(s.at)}</span> <span class="mono mute">${esc(s.sha)}</span> ${esc(s.reason || "без причины")}${s.silentS != null ? ` <span class="sub">(без сервера ${s.silentS} с)</span>` : ""}</div>`).join("") || '<div class="sub">перезапусков нет</div>';
+    const ec = p.economy;
+    const costRows = rows => rows.map(x => `<div>${esc(x.name)} · ${x.calls} выз. · ${kt(x.fresh)} вне кеша · ${kt(x.tokens)} всего</div>`).join("");
+    const economy = ec ? `<div class="sub">Вход вне кеша и ответы ${kt(ec.total.fresh)} · всего ${kt(ec.total.tokens)} · без показаний ${ec.total.missing} из ${ec.total.calls}</div>
+        <details><summary>Расход по назначению и волнам</summary>
+        <p>Продолжений ревью ${ec.counts.resumed} · сбросов ${ec.counts.reset} · квитанций ${ec.counts.notices} · чек-листов из плана ${ec.counts.plans} · назначений регресса ${ec.counts.checks}</p>
+        <p>Половина расхода вне кеша — ${ec.half} из ${ec.total.calls} вызовов. Самые дорогие вызовы</p>
+        ${ec.top.map(x => `<div>${esc(x.wave || x.key || "")} · ${esc(x.decision)} · ${kt(x.fresh)} ${esc(x.job || "")}</div>`).join("")}
+        <p>Повторные чтения — ${ec.rereads} из ${ec.reads}. Без замеченного действия — ${ec.idle.calls} из ${ec.observed} ходов (${kt(ec.idle.fresh)}).</p>
+        <p>Повторная приёмка — ${ec.repeated.calls} выз. · ${kt(ec.repeated.fresh)} вне кеша</p>
+        <details><summary>Решения</summary>${costRows(ec.decisions)}</details>
+        <details><summary>Причины вызова оркестратора</summary>${costRows(ec.wakes)}</details>
+        <details><summary>Сессии</summary>${costRows(ec.sessions)}</details>
+        <details><summary>Расход на замечания · поровну между карточками хода</summary>
+        ${ec.findings.map(x => `<div>${esc(x.id)} · правка ${kt(x.repair)} · ревью ${kt(x.review)} ${x.resolved ? "✓" : ""}${x.missing ? " · неполные данные" : ""}</div>`).join("")}</details>
+        ${costRows(ec.reasons)}<hr>${costRows(ec.waves)}<hr>${costRows(ec.contexts)}</details>` : "";
     const tok = (p.tokens || []).length ? p.tokens.map((t) => `<div class="stf" style="grid-template-columns:60px 1fr 1fr 1fr 70px;font-size:12.5px"><b>${esc(t.tag)}</b><span>ходов ${t.turns}</span><span>контекст ${kt(t.in + t.cr + t.cw)}</span><span>ответ ${kt(t.out)}</span><span>$${t.cost}</span></div>`).join("") : '<div class="sub">ходов агентов за окно не записано</div>';
     const k = p.counters;
     const base = k ? sec("Счётчики эпика", `<div style="display:flex;gap:8px;flex-wrap:wrap">` +
@@ -67,7 +82,7 @@ export function progressHTML(p) {
         sec("Команды оркестратора", `<div style="font-size:12.5px">${cmds}; блоков ворот ${c.gateBlocked || 0}</div>${reasons}`, "частые причины отказа") +
         sec("Перезапуски диспетчерской", starts + `<div class="sub" style="font-size:11px">прерванных прогонов эпика: ${r.interrupted || 0}; команд, оборванных перезапуском: ${r.cutCommands || 0}</div>`) +
         sec("Касания владельца", `<div style="font-size:12.5px">сообщений владельца ${o.messages || 0} · ответов на вопросы ${o.answers || 0}${o.questions != null ? " · открытых вопросов сейчас " + o.questions : ""} · толчков сторожа простоя ${o.nudges || 0}${o.orchTurns ? ` · ходов оркестратора ${o.orchTurns}, без действия ${o.emptyTurns} (${kt(o.emptyTok)} токенов)` : ""}</div>`) +
-        sec("Токены агентов", tok, "из итогов ходов агентов");
+        sec("Токены агентов", economy + tok, "из итогов ходов агентов");
 }
 
 const RETRO_WORD = { running: "идёт", ok: "готово", fail: "не удалось", collected: "вход собран (сухой режим)" };

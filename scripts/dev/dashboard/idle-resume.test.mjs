@@ -9,7 +9,7 @@ process.env.DASH_DRY = "1";
 after(() => fs.rmSync(process.env.DASH_DATA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 const A = await import("./agents.mjs");
 const { promptSource } = await import("../prompts.mjs");
-const { orchNudgeDue } = await import("./loops.mjs");
+const { nudgeSlots, orchNudgeDue } = await import("./loops.mjs");
 const MIN = 60e3, now = 10000 * MIN;
 const base = {
     now,
@@ -118,4 +118,13 @@ describe("просьбы о тестах — не висят после влив
         assert.equal(S.testReqs.wvA, undefined, "влитая — удалена");
         assert.ok(S.testReqs.wvC, "вне снимка — хранится, но не показывается");
     });
+});
+
+test("сторож не будит оркестратора для влитых поездов, чужих задач и простого перезапуска", () => {
+    const done = {key:"a",epic:"demo",kind:"slot",train:true,head:"",current:"",ahead:0,verdict:{merged:true}};
+    const slots = [done, {...done,train:false}, {...done,epic:"other",head:"WV-0001"}];
+    assert.deepEqual(nudgeSlots(slots,"demo"),[]);
+    assert.deepEqual(nudgeSlots([...slots,{...done,key:"b",current:"WV-0002"}],"demo"),["b"]);
+    assert.deepEqual(nudgeSlots([{...done,ahead:1}],"demo"),["a"]);
+    assert.equal(due({lastWork:0}),false);
 });

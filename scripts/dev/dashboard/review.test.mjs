@@ -143,7 +143,7 @@ test("дифф ревьюеру сужается до вагона: чужие �
     g("branch", "staging");                       // база — как staging в папке слота
     g("checkout", "-q", "-b", "dev/wv-0001-x");   // работа идёт в ветке волны
     fs.writeFileSync(path.join(repo, "w1.txt"), "первый вагон\n");
-    g("add", "-A"); g("commit", "-q", "-m", "feat: первый\n\nWave: WV-0001");
+    g("add", "-A"); g("commit", "-q", "-m", "feat: первый, подготовка к WV-0002\n\nWave: WV-0001");
     fs.writeFileSync(path.join(repo, "w2.txt"), "второй вагон\n");
     g("add", "-A"); g("commit", "-q", "-m", "feat: второй\n\nWave: WV-0002");
 
@@ -163,6 +163,16 @@ test("дифф ревьюеру сужается до вагона: чужие �
     assert.match(after.patch,/w2\.txt/);
     assert.doesNotMatch(after.patch,/neighbor|w1\.txt/);
     assert.deepEqual(after.foreign, ["neighbor.txt"]);
+    fs.writeFileSync(path.join(repo,"w2.txt"), "a".repeat(9000));
+    fs.writeFileSync(path.join(repo,"z.sql"), "select 1");
+    g("add","z.sql");
+    const large = await R.reviewDiff(repo,{ wave:"WV-0002" });
+    assert.ok(large.size > 9000 && large.truncated && large.risky && !large.patch.includes("z.sql"));
+    fs.mkdirSync(path.join(repo,"apps/support/src/pages"),{recursive:true});
+    fs.writeFileSync(path.join(repo,"apps/support/src/pages/news.astro"),"test");
+    const loose = await R.reviewDiff(repo,{ wave:"WV-0002" });
+    assert.deepEqual(loose.routes,["/news"]);
+    assert.equal(loose.untracked,1);
     fs.rmSync(repo, { recursive: true, force: true });
 });
 
@@ -383,4 +393,33 @@ test("правка документа меняет ревью, но не про�
     assert.notEqual(await reviewDocs(repo),second);
     assert.equal(await codeFp(repo,true),fp);
     assert.equal(sameDocs({},null),false);
+});
+
+test("повторное ревью передаёт новые участки, при исчезновении старого — весь файл",async()=>{
+    const {followup, fragments} = await import("./review-session.mjs");
+    const head = "diff --git a/a b/a\n", old = "@@ -1 +1 @@\n+старое\n", add = "@@ -50 +50 @@\n+новое\n";
+    const prev = {files:fragments(head + old)};
+    const msg = followup(prev,fragments(head + old + add),"","rc-1",8000);
+    assert.match(msg,/новое/);
+    assert.doesNotMatch(msg,/старое/);
+    assert.match(followup({files:fragments(head+old+add)},fragments(head+old),"","",8000), /старое/);
+});
+
+test("обязательный второй голос нельзя заменить молчанием", () => {
+    writeLog("j9201", ["── ревьюер A · один ──", "ВЕРДИКТ: ЗА", "── ревьюер B · два ──", "нет ответа"]);
+    const job = {id:"j9201", tree:"t", reviewPlan:{required:["A","B"]}};
+    R.parseReview(job);
+    assert.equal(job.status, "fail");
+    assert.match(job.summary, /B/);
+    assert.ok(!job.review);
+});
+
+test("конец длинного ответа второго ревьюера становится отдельной карточкой", () => {
+    writeLog("j9202", ["── ревьюер A · один ──", "ВЕРДИКТ: ЗА", "я".repeat(9000),
+        "── ревьюер B · два ──", "ВЕРДИКТ: ПРОТИВ", "- a.ts:3 — ошибка ¦ открыть ¦ test=one"]);
+    const job = {id:"j9202", tree:"t", reviewWave:"WV-0001", snap:{"a.ts":"hash"}};
+    R.parseReview(job);
+    assert.equal(job.review.verdict, "ВОПРОСЫ");
+    const [card] = job.review.findings;
+    assert.deepEqual([card.author.name, card.before, card.check, card.reproduce], ["B","hash","test=one","открыть"]);
 });

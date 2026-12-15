@@ -1,3 +1,4 @@
+import { cardText } from "./review-findings.mjs";
 // annot.mjs — разметка документов и правок человеком: замечания к плану волны, к диффу слота и к карточке бэклога уходят
 // агенту одним сообщением; одобрение плана ставит отметку станции; ответ на вопрос агента (со страницы или из бота) идёт
 // в его сессию.
@@ -136,15 +137,22 @@ export function importReviewFindings(key, findings = []) {
     if (!t)
         return { added: 0, key: "" };
     const dk = "diff|" + key + "|" + (t.branch || ""), list = A.notes[dk] || (A.notes[dk] = []);
-    let added = 0;
+    let added = 0, updated = false;
     for (const f of findings || []) {
         if (!f || !f.file || !f.line)
             continue;
-        const id = "rv-" + String(f.jobId || "review") + "-" + f.file + ":" + f.line + ":" + String((f.author || {}).name || "");
-        if (list.some((x) => x.id === id))
+        const id = f.defect && f.id ? "rv-" + f.id : "rv-" + String(f.jobId || "review") + "-" + f.file + ":" + f.line + ":" + String((f.author || {}).name || "");
+        const old = list.find(x => x.id === id);
+        if (old) {
+            if (f.change && typeof f.confirmed === "boolean" && old.text === old.importedText) {
+                old.text = old.importedText = cardText(f) + (f.confirmed ? "\nПодтверждено на ревью" : "\nТребует перепроверки");
+                updated = true;
+            }
             continue;
+        }
+        const text = (f.defect ? cardText(f) : String(f.body || "")).slice(0, 3000);
         list.push({
-            id, kind: "note", text: String(f.body || "").slice(0, 3000), path: f.file,
+            id, kind: "note", text, ...(f.defect ? {importedText: text} : {}), path: f.file,
             line: Number(f.line) || 1, lineEnd: Number(f.lineEnd) || Number(f.line) || 1,
             side: f.side === "old" ? "old" : "new", code: String(f.code || "").slice(0, 1500),
             at: Date.now(), author: f.author || { kind: "reviewer", name: "" },
@@ -152,7 +160,7 @@ export function importReviewFindings(key, findings = []) {
         });
         added++;
     }
-    if (added)
+    if (added || updated)
         saveA();
     return { added, key: dk };
 }

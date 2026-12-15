@@ -1,3 +1,4 @@
+import { decisionOf } from "./protocol.mjs";
 // agents.mjs — агенты диспетчерской: оркестраторы эпиков, исполнители слотов и агент бэклога. Запуск и остановка процесса агента
 // через адаптер рантайма, лента событий для страницы, решения по запросам разрешений, системная подсказка роли, сессии и их
 // продолжение, возобновление после перезапуска, копилка сведений оркестратору, ротация его контекста. Протокол конкретного
@@ -14,6 +15,7 @@
 // busy ставит отправка и снимает только итог хода (turn.end) или выход процесса; отметка mid в agents.json снимается
 // итогом хода и остановкой человеком — после перезапуска сервера по ней агент продолжает прерванный ход.
 import fs from "node:fs";
+import { createHash, randomUUID } from "node:crypto"
 import { agentState } from "./agent-state.mjs"
 import os from "node:os"
 import path from "node:path"
@@ -150,7 +152,7 @@ export function genSlotPrompt(key) {
   let scenario = ""
   if (planPath && PROJECT.accept?.specGlob) {
     try {
-      const code = scenarioSource(fs.readFileSync(planPath, "utf8"))
+      const code = scenarioSource(fs.readFileSync(planPath, "utf8"), "WV-" + num)
       if (code) scenario = "Сверь с кодом и включи сценарии в спеку волны " + PROJECT.accept.specGlob + " до ревью.\n" + code
     } catch { scenario = "Проверь блок accept-playwright в плане и подготовь исполняемые тесты до ревью." }
   }
@@ -532,6 +534,16 @@ export function onAgentMsg(a, ev) {
     }
     case "tool.start":
       if (itemById(a, ev.id)) return
+      a.turnTools = (a.turnTools || 0) + 1
+      // Наблюдаемые повторные чтения. В журнал не пишем пути, команды и содержимое.
+      if (ev.kind === "read" || (ev.kind === "bash" && /(?:^|[\s'"])(?:cat|head|tail|sed|rg|grep|less)\s/.test(ev.input?.command || ""))) {
+        const cache = a.recentReads ||= new Set()
+        const key = fingerprint(JSON.stringify([a.sessionId, a.turnWave, ev.kind, ev.input]))
+        a.reads = (a.reads || 0) + 1
+        if (cache.has(key)) a.rereads = (a.rereads || 0) + 1
+        if (cache.size >= 300) cache.delete(cache.values().next().value)
+        cache.add(key)
+      } else if (["edit","write"].includes(ev.kind)) a.recentReads?.clear()
       push(a, { id: ev.id, t: "tool", name: ev.name, ...toolSummary(ev.kind, ev.input), status: "run" })
       try { noteFetch(a.key, ev.kind, ev.input) } catch { /* учёт выжимок не должен ронять агента */ }
       try { if (ev.kind === "bash") noteSelfRun(a, ev) } catch { /* замечание не должно ронять агента */ }
@@ -765,8 +777,11 @@ function turnEnded(a, ev) {
     let text = ""; for (let i = a.items.length - 1; i >= 0; i--) { const x = a.items[i]; if (x.t === "user") break; if (x.t === "assistant" && x.text) { text = x.text; break } }
     const u = ev.usage || {}
     logEvent("agent.turn", {
-      key: a.key, runtime: a.runtimeName, wave: a.turnWave || undefined,
-      sec,
+      key: a.key, runtime: a.runtimeName, wave: a.targetWave || a.turnWave || undefined,
+      activeWave: a.turnWave || undefined, turnId: a.turnId, reason: a.turnReason, tools: a.turnTools, measured: !!ev.usage,
+      session: a.sessionId ? fingerprint(a.sessionId) : undefined, reads: a.reads, rereads: a.rereads, repeated: a.turnRepeated,
+      edits: turnEdits(a), findingIds: a.turnFindingIds, decision: decisionOf(text)?.word, action: turnAct(text),
+      sec, contextBefore: a.contextBefore, rotationCandidate: a.contextBefore > SLOT_ROTATE_TOKENS,
       ok: !!ev.ok,
       in: u.in || 0,
       out: u.out || 0,
@@ -781,7 +796,7 @@ function turnEnded(a, ev) {
     })
   } catch { /* журнал не должен ронять агента */ }
   try { captureReply(a) } catch { /* перехват не должен ронять агента */ }
-  if (isOrch(a.key) && !a.rotateDue && settings.orchRotate !== false && rotateDue(a.ctxTok)) {
+  if (isOrch(a.key) && !a.rotateDue && settings.orchRotate === true && rotateDue(a.ctxTok)) {
     a.rotateDue = true
     push(a, {
       id: "rot-" + a.rev,
@@ -1173,9 +1188,8 @@ export const SLOT_ROTATE_TOKENS = Number(process.env.DASH_SLOT_ROTATE_K || 120) 
 
 /**
  * Пора ли слоту начать новую сессию: контекст перерос порог, агент свободен, и с прошлой ротации прошло не меньше
- * получаса. Правило чистое — отдельно от агента, чтобы было чем проверить. Включено по умолчанию: каждый ход
- * перечитывает весь контекст, и на волне в 40 ходов это дороже, чем один раз прочитать план заново.
- * Выключить — `DASH_SLOT_ROTATE=0` или `settings.slotRotate: false`.
+ * получаса. Правило чистое — отдельно от агента, чтобы было чем проверить. По умолчанию только измеряем.
+ * Включить — `DASH_SLOT_ROTATE=1` или `settings.slotRotate: true`.
  */
 export function rotateSlotDue({ isOrchKey = false, ctxTok = 0, busy = false, on = false, rotatedAt = 0, now = Date.now(), tokens = SLOT_ROTATE_TOKENS, minGapMs = 30 * 60e3 } = {}) {
   if (!on || isOrchKey || busy)
@@ -1185,9 +1199,9 @@ export function rotateSlotDue({ isOrchKey = false, ctxTok = 0, busy = false, on 
   return now - rotatedAt > minGapMs;
 }
 
-/** Включена ли ротация сессий слотов: переменная окружения или переключатель настроек. По умолчанию — да. */
+/** Включена ли ротация сессий слотов: переменная окружения или переключатель настроек. По умолчанию выключено. */
 export const slotRotateOn = () =>
-  process.env.DASH_SLOT_ROTATE === "1" ? true : process.env.DASH_SLOT_ROTATE === "0" ? false : settings.slotRotate !== false;
+  process.env.DASH_SLOT_ROTATE === "1" ? true : process.env.DASH_SLOT_ROTATE === "0" ? false : settings.slotRotate === true;
 
 /**
  * Перед сообщением слоту: контекст перерос порог — закрываем сессию и начинаем новую. Память новой — файлы (план волны,
@@ -1275,6 +1289,13 @@ export async function rotateOrchIfDue(a) {
 /** Сообщение с вводной сессии и (у оркестратора) накопленными сведениями. slotOf — для тестов (см. takeHeld).
  *  В новой сессии первым идёт само сообщение владельца/доклад, а справка — после: иначе «делай сид» теряется
  *  в конце 4 тыс. знаков контекста, и агент начинает с чтения планов вместо действия. */
+// Только типизированные сведения. Храним отдельно от очереди поручений до рабочего хода той же волны.
+export function holdSlotNotice(key, wave, text) {
+  S.orchHeld ||= {}
+  const k = "notice/" + key
+  S.orchHeld[k] = heldPut(S.orchHeld[k], { at: Date.now(), text, wave }, HELD_MAX)
+  saveHeld()
+}
 export const withPrimer = (a, msg, slotOf = heldSlotOf) => {
   const held = isOrch(a.key) ? takeHeld(a.key, slotOf) : "", p = a.primer || ""; a.primer = null
   if (p)
@@ -1285,9 +1306,21 @@ export const withPrimer = (a, msg, slotOf = heldSlotOf) => {
 /** Сообщение диспетчерской агенту: в ленту, в журнал эпика и ходом агенту. opt.owner — от имени владельца (по умолчанию — автоответ). */
 /** Метка слова владельца для агента слота (см. «СОБЕСЕДНИК» в slot-system.md). */
 export const OWNER_TAG = "[Владелец пишет тебе в чат слота — ответь ему, не оркестратору]\n"
+const fingerprint = text => createHash("sha256").update(String(text)).digest("hex").slice(0, 20);
+export function wakeReason(key, msg, kind, opt) {
+  if (opt.reason) return opt.reason;
+  if (opt.owner || opt.by || kind === "user") return opt.by || "owner";
+  if (opt.relay) return "relay";
+  if (kind !== "msg") return kind;
+  if (/приёмк/i.test(msg)) return "acceptance";
+  if (/ревью/i.test(msg)) return "review";
+  return isOrch(key) ? orchWake(msg).kind : "message";
+}
 export function deliver(a, msg, kind = "msg", opt = {}) {
   // 04.12: пауза эпика — сообщение не уходит и не появляется в ленте: «ход» и есть работа эпика
   const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
+  a.turnFindingIds = opt.findingIds
+  a.turnReason = wakeReason(a.key, msg, kind, opt)
   if (kind !== "triz") msg = withPrimer(a, msg)
   a.turnWave = slotAgentKey(a.key) ? waveOfAgent(a.key) : ""
   // В уже открытой сессии старый системный текст. Передаём правило при ближайшем рабочем ходе без отдельного вызова.
@@ -1295,14 +1328,29 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
     a.autonomyWave = a.turnWave
     msg += "\n\n" + prompt("slot-autonomy")
   }
+  a.targetWave = opt.targetWave || a.turnWave
+  a.turnId = randomUUID()
+  a.turnRepeated = !!opt.repeated
+  a.reads = 0
+  a.rereads = 0
+  a.turnTools = 0
+  a.contextBefore = a.ctxTok || 0
+  const nk = "notice/" + a.key
+  const notes = a.turnWave && a.targetWave === a.turnWave && !opt.owner && !["commit-plan", "triz", "checklist"].includes(a.turnReason) && S.orchHeld?.[nk]
+  if (notes?.length) {
+    const current = notes.filter(n => n.wave === a.turnWave)
+    if (current.length) msg += "\n\n" + current.map(n => n.text).join("\n")
+  }
   const by = opt.by !== undefined ? opt.by : opt.owner ? "auto-owner" : ""
-  logEvent("agent.message", { key: a.key, kind, chars: msg.length, brief: brief(msg), ...(by ? { by } : {}) })
+  logEvent("agent.message", { key: a.key, kind, turnId: a.turnId, reason: a.turnReason, wave: a.targetWave || undefined,
+    chars: msg.length, brief: brief(msg), ...(by ? { by } : {}) })
   push(a, { id: "u-" + a.rev, t: "user", text: msg, ...(opt.owner ? { owner: true } : {}), ...(by ? { by } : {}) })
   a.turnKind = kind; a.busy = true
   // Агент слота должен знать, КТО с ним говорит: слово владельца из чата слота помечаем явно (оркестратор и диспетчерская
   // приходят со своими шапками), иначе он отвечает на любой вопрос докладом оркестратору. В чате показываем без метки.
   const toAgent = kind === "owner" && opt.owner && !isOrch(a.key) && !/^\[(Владелец|Диспетчерская)/.test(msg) ? OWNER_TAG + msg : msg
   try { agentSend(a, toAgent) } catch (e) { a.busy = false; throw e }
+  if (notes?.length) { delete S.orchHeld[nk]; saveHeld() }
 }
 
 /**
@@ -1313,13 +1361,13 @@ export function sendWhenFree(key, text, about = null) {
   // 04.12: пауза эпика — сведение не копится и не уходит: после снятия паузы эпик должен получить свежее, а не стопку старого
   if (pauseRefusalFor(key, "ход агента")) return
   if (isOrch(key) && !orchWake(text).wake) return holdForOrch(key, text, about || {})
-  deliverWhenFree(key, text)
+  deliverWhenFree(key, text, 0, about?.reason)
 }
 // Ждём освобождения опросом раз в 15 с, не дольше 480 попыток (~2 ч): занятый агент не теряет сообщение, а зависший
 // не копит таймеры бесконечно.
-function deliverWhenFree(key, text, tries = 0) {
+function deliverWhenFree(key, text, tries = 0, reason) {
   if (pauseRefusalFor(key, "ход агента")) return // 04.12: пауза эпика — не копим таймеры на возобновление
   const a = agents.get(key)
-  if (a && !a.dead && a.busy) { if (tries < 480) setTimeout(() => deliverWhenFree(key, text, tries + 1), 15000); return }
-  ensureAgent(key).then((ag) => deliver(ag, text)).catch((e) => console.error("сообщение → " + key + ":", e.message))
+  if (a && !a.dead && a.busy) { if (tries < 480) setTimeout(() => deliverWhenFree(key, text, tries + 1, reason), 15000); return }
+  ensureAgent(key).then((ag) => deliver(ag, text, "msg", {reason})).catch((e) => console.error("сообщение → " + key + ":", e.message))
 }

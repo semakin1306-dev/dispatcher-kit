@@ -79,7 +79,7 @@ import {
     testReqsPublic,
 } from "./relay.mjs"
 import { TASKS as TASK_DEFS } from "./tasks.mjs"
-import { orchNudgeDue } from "./loops.mjs"
+import { nudgeSlots, orchNudgeDue } from "./loops.mjs"
 import { autoSyncConflicts } from "./auto-merge.mjs"
 import { loadMergeWait } from "./merge-wait.mjs"
 import { loadOrchLog } from "./orchlog.mjs"
@@ -356,7 +356,9 @@ setInterval(() => {
   try {
     if (DRY || settings.idleWatch === false || drainState()) return
     const keys = epicAgentKeys(), orch = keys.find((k) => TREES.find((t) => t.key === k && t.kind === "orch")); if (!orch || !agentSession(orch)) return
-    const as = keys.map((k) => agents.get(k)).filter(Boolean), slots = keys.filter((k) => k !== orch)
+    const ep = viewEpic()
+    if (!ep || pausedEpicIds().has(ep.id)) return
+    const as = keys.map((k) => agents.get(k)).filter(Boolean)
     const cards = inboxCards(), now = Date.now()
     // передача оркестратору, которая висит больше 10 мин и сама не ушла, — сначала в очередь; толчок — не в этот проход
     let requeued = 0
@@ -367,11 +369,14 @@ setInterval(() => {
             requeued++
         }
     if (requeued) { saveInbox(); logEvent("idle.requeue", { key: orch, n: requeued }); return }
-    const ep = viewEpic(), oa = agents.get(orch), slotAg = slots.map((k) => agents.get(k)).filter(Boolean)
+    const slots = nudgeSlots(snapNow()?.trees, ep.id)
+    if (!slots.length || now - BOOT_AT < IDLE_NUDGE_MIN * 60e3 || cards.some(x => x.kind === "ownerq" && x.tree === orch)) return
+    const oa = agents.get(orch), slotAg = slots.map((k) => agents.get(k)).filter(Boolean)
     const ejobs = jobList().filter((j) => keys.includes(j.tree) || (ep && j.epic === ep.id))
     const due = orchNudgeDue({ now, busy: as.some((a) => !a.dead && a.busy), queued: cards.some((x) => x.kind === "relay" && x.queued && keys.includes(x.tree)),
       liveJobs: ejobs.filter((j) => ["queued", "waiting", "running"].includes(j.status)).length,
-      lastWork: Math.max(BOOT_AT, ...slotAg.map((a) => a.realEndAt || 0), ...ejobs.map((j) => j.endedAt || 0)), orchSawAt: (oa && oa.realEndAt) || 0, lastNudge: idleNudgeAt,
+      lastWork: Math.max(0, ...slotAg.map(a => a.realEndAt || 0), ...ejobs.filter(j => slots.includes(j.tree) && j.endedAt > BOOT_AT).map(j => j.endedAt)),
+      orchSawAt: (oa && oa.realEndAt) || 0, lastNudge: idleNudgeAt,
       slotsWithSession: slots.filter((k) => agentSession(k)).length, slotsWaitingOwner: new Set(cards.filter((x) => x.kind === "ownerq" && slots.includes(x.tree)).map((x) => x.tree)).size,
       idleMs: IDLE_NUDGE_MIN * 60e3, everyMs: IDLE_NUDGE_EVERY_MIN * 60e3 })
     if (!due.due) return
@@ -379,7 +384,7 @@ setInterval(() => {
     idleNudgeAt = now
     ensureAgent(orch)
         .then((a) => {
-            if (!a.busy) {
+            if (!a.busy && !drainState() && !pausedEpicIds().has(ep.id) && nudgeSlots(snapNow()?.trees, ep.id).length) {
                 deliver(a, IDLE_NUDGE_TEXT, "nudge")
                 logEvent("idle.nudge", { key: orch, why: due.why })
             }

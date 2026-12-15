@@ -65,6 +65,10 @@ const hm = (min) => (min >= 60 ? Math.floor(min / 60) + " ч " + pad(min % 60) +
 export function progressBrief(p) {
     const k = p.counters || {}, c = p.commands || {}, o = p.owner || {}, r = p.restarts || {}, i = p.idle || {};
     const L = [
+        p.economy?.top ? "Половина расхода — " + p.economy.half + " вызовов. Повторные чтения " + p.economy.rereads + " из " + p.economy.reads +
+            ". Без наблюдаемого действия " + p.economy.idle.calls + ". Повторная приёмка " + p.economy.repeated.fresh + " токенов вне кеша с ответами." : "",
+        p.economy ? "Вне кеша с выходом " + p.economy.total.fresh + ", с кешем " + p.economy.total.tokens + ", без показаний " + p.economy.total.missing : "",
+        p.economy ? "Основные расходы вне кеша " + p.economy.reasons.slice(0, 5).map(x => x.name + " " + x.fresh).join(", ") : "",
         "прогонов слотов: " + (k.runs || 0) + " (" + hm(k.runMin || 0) + " машинного времени)",
         k.regress
             ? "регресс: " +

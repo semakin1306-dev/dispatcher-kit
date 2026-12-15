@@ -1,3 +1,5 @@
+import { waveChecks } from "./wave-manifest.mjs";
+import { belongsToWave, reviewScope } from "./review-scope.mjs";
 import { reviewDocs, sameDocs } from "./review-docs.mjs";
 // stations.mjs — станции волны: авто-отметки по git и истории прогонов, содержимое станции по клику, улики красного
 // теста. Набор тестов и гардов — из PROJECT.stations; гард нужен только при правке продуктового кода (пути областей
@@ -53,7 +55,7 @@ import {
     inheritedRed,
     jobCovers,
     onlyStagingRed,
-    regressPlan,
+    regressForTree,
     specsPassedSince,
     stagingBase,
     stagingSpecSets,
@@ -505,7 +507,16 @@ export async function withStages(t, merges) {
         console.error("пресеты без спек:", e.message);
     }
     // Тесты волны: пресеты слота, иначе тесты по умолчанию из конфига (без ввода), иначе первый гард — чтобы станции было что ждать.
-    const entries0 = (PRESETS[t.key] || []).length ? PRESETS[t.key] : TEST_DEFAULT.length ? TEST_DEFAULT : GUARDS.slice(0, 1).map((task) => ({ task, input: "" }));
+    const planFile = t.train ? wagonPlanFile(t, t.wagon) : planFileOf(t);
+    t.presets = PRESETS[t.key] || [];
+    if (!t.readOnly && t.kind === "slot" && planFile) {
+        try {
+            const after = t.train ? t.wagons?.find(w => w.wave === t.wagon)?.after : t.after;
+            t.presets = waveChecks(fs.readFileSync(planFile, "utf8"), t.wagon || t.wave, PROJECT.tasks, t.presets,
+                t.train ? t.trainArea : t.area, after);
+        } catch (e) { t.planError = "План волны — " + e.message.slice(0, 170); }
+    }
+    const entries0 = t.presets.length ? t.presets : TEST_DEFAULT.length ? TEST_DEFAULT : GUARDS.slice(0, 1).map((task) => ({ task, input: "" }));
     const taskIds = entries0.map((p) => p.task);
     const last = (id) => [...jobList()].reverse().find((j) => j.tree === t.key && j.task === id && ["ok", "fail"].includes(j.status));
     // Прогон-ответ по задаче: падение по признакам сбоя окружения (ENV_FAIL_RE) не считается — это не ответ о коде.
@@ -616,7 +627,7 @@ export async function withStages(t, merges) {
     {
         // Регресс — соседи по тронутым путям. Красное, которое есть и на самом staging (сверка прогоном staging), унаследовано и
         // ветке не вменяется; упавшие спеки, прошедшие позже на этом же коде, — зелёные.
-        const plan = t.readOnly ? [] : regressPlan(touched, t.path);
+        const plan = t.readOnly || specOnlyOf(touched, hasCode) ? [] : await regressForTree(touched, t.path, t.fp);
         const stgSets = plan.some((it) => BASE_TASKS.has(it.task)) ? await stagingSpecSets().catch(() => null) : null;
         const calc = (it) => {
             const j = [...jobList()].reverse().find((k) => k.tree === t.key && jobCovers(k, it) && ["ok", "fail", "running", "queued", "waiting"].includes(k.status));
@@ -698,14 +709,17 @@ export async function withStages(t, merges) {
     {
         // Ревью: последний прогон ревьюера; если у него нет вердикта (оборвался), берётся последний с вердиктом на том же коде.
         t.reviewDocs = hasCode && !t.readOnly ? await reviewDocs(t.path) : "";
-        const rAll = [...jobList()].reverse().filter((j) => j.tree === t.key && j.task === "review" && ["ok", "fail"].includes(j.status));
+        const rAll = [...jobList()].reverse().filter((j) => belongsToWave(j, t) && ["ok", "fail"].includes(j.status));
         const last = rAll[0], withVerdict = rAll.find((j) => j.review && j.review.verdict);
         const rj = last && !(last.review && last.review.verdict) && withVerdict && withVerdict.fpEnd === last.fpEnd && sameDocs(withVerdict, t.reviewDocs) ? withVerdict : last;
         const rv = rj && rj.review;
-        let rf = !!rv?.verdict && sameDocs(rj, t.reviewDocs) && !!t.fp && rj.fpStart === rj.fpEnd && rj.fpEnd === t.fp;
+        if (hasCode && t.kind === "slot" && !t.readOnly && (!t.train || t.wagon))
+            t.reviewScope = await reviewScope(t, planFile);
+        const sameSubject = !t.reviewScope || rj?.reviewScope === t.reviewScope;
+        let rf = sameSubject && !!rv?.verdict && sameDocs(rj, t.reviewDocs) && !!t.fp && rj.fpStart === rj.fpEnd && rj.fpEnd === t.fp;
         let carried = [];
         // «ЗА» переживает правки только тестов и документов: смысл кода, который смотрел ревьюер, не менялся.
-        if (!rf && rv && rv.verdict === "ЗА" && sameDocs(rj, t.reviewDocs) && rj.fpStart === rj.fpEnd && rj.snap && cur) {
+        if (sameSubject && !rf && rv && rv.verdict === "ЗА" && sameDocs(rj, t.reviewDocs) && rj.fpStart === rj.fpEnd && rj.snap && cur) {
             const moved = changedBetween(rj.snap, cur);
             if (moved.every((f) => SPEC_RE.test(f) || DOC_RE.test(f))) {
                 rf = true;
@@ -747,7 +761,7 @@ export async function withStages(t, merges) {
         }
         auto.build = auto.build || "быстрый путь: правка только спек — сборка не нужна";
         if (t.reviewDocs === "") auto.review = auto.review || "быстрый путь: правка только спек — ревью не нужно";
-        if (touched.every((f) => ACC_SPEC_RE.test(f) || DOC_RE.test(f))) {
+        if (!t.presets.length && touched.every((f) => ACC_SPEC_RE.test(f) || DOC_RE.test(f))) {
             t.verdict.tests = "notneeded";
             t.verdict.note = "";
             auto.tests = "быстрый путь: спеки приёмки идут на стенде, а не здесь";
@@ -790,7 +804,7 @@ export async function withStages(t, merges) {
         auto.tests = "слоту разведки тесты не нужны: кода он не пишет";
     }
     // У вагона без своих тестов станция «Тесты» не нужна; гарды поезда — отдельная станция.
-    if (t.train && !(PRESETS[t.key] || []).length && t.verdict) {
+    if (t.train && !t.presets.length && t.verdict) {
         t.verdict.tests = "notneeded";
         t.verdict.note = "";
         auto.tests = "у вагона " + (t.wagon || "") + " нет своих тестов — станция не нужна (гарды — своя станция)";
@@ -837,6 +851,12 @@ export async function withStages(t, merges) {
     const mk = S.manual[manualKeyOf(`${t.key}|${t.branch}`)] || {};
     dropEmptyChecks(t, auto, mk);
     t.stages = stagesOf(t, auto, mk);
+    if (t.planError && !landed) {
+        t.verdict.tests = "fail";
+        t.verdict.note = t.planError;
+        const stage = t.stages.find(s => s.id === "tests");
+        if (stage) Object.assign(stage, { done: false, note: t.planError });
+    }
     return t;
 }
 
@@ -1093,7 +1113,7 @@ export const redCache = new Map();
 export async function redEvidence(t) {
     if (!t.exists || isOrch(t.key) || t.readOnly)
         return { applies: false };
-    const tasks = new Set((PRESETS[t.key] || []).map((p) => p.task));
+    const tasks = new Set((t.presets || PRESETS[t.key] || []).map((p) => p.task));
     const runs = jobList().filter((j) => j.tree === t.key && tasks.has(j.task) && ["ok", "fail"].includes(j.status)).sort((a, b) => a.queuedAt - b.queuedAt);
     const key = [t.key, t.tree, t.dirtyTracked, t.dirtyUntracked, t.ahead, runs.map((j) => j.id + j.status).join(",")].join("|");
     const hit = redCache.get(t.key);
@@ -1354,7 +1374,7 @@ export async function buildFor(t) {
 }
 
 export function testsFor(t) {
-    const presets = PRESETS[t.key] || [], ids = presets.length ? presets.map((p) => ({ task: p.task, input: p.input })) : [];
+    const presets = t.presets || PRESETS[t.key] || [], ids = presets.length ? presets.map((p) => ({ task: p.task, input: p.input })) : [];
     for (const g of GUARDS)
         ids.push({ task: g });
     const blocks = [];

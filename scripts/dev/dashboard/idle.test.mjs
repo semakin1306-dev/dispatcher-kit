@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { SYNC_RETRY_MS, WAIT_STUCK_MS, mergedBranches, stuckMark, stuckSteps, syncMemo, syncTargets, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
+import { SYNC_RETRY_MS, WAIT_STUCK_MS, mergedBranches, presetSig, stuckMark, stuckSteps, syncMemo, syncTargets, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
 
 const WB = "epic-a", RP = "epic-b", STG = "2cb6848a05", STG2 = "a2dfd7f787";
 const tree = (key, o = {}) => ({ key, kind: "slot", epic: WB, exists: true, behind: 2, ahead: 0, dirtyTracked: 0, dirtyUntracked: 0, ...o });
@@ -72,6 +72,15 @@ describe("stuckSteps — о каком тупике уже сказали", () =
 describe("untriedSteps — толкать ли поезд", () => {
     const t = { key: "wv0970", fp: "6ba8276c1c0ee27e", regress: [{ task: "be-jest" }] };
     const ran = (...ids) => new Set(ids.map((id) => t.key + "|chain|" + t.fp + "|" + id));
+    test("сторож узнаёт уже назначенный регресс и не будит слот при обновлении статусов", () => {
+        const prev = { ...t, presets: [{ task: "lint" }] };
+        const marked = ran("regress" + presetSig(prev, "regress"), "tests" + presetSig(prev, "tests"));
+        const next = { ...prev, regress: [{ ...prev.regress[0], status: "ok" }] };
+        const check = tree => untriedSteps(tree, ["tests", "regress"], marked, { presets: 1 });
+        assert.deepEqual(check(next), []);
+        assert.deepEqual(check({ ...next, regress: [{ task: "api-test", input: "extra" }] }), ["regress"]);
+        assert.deepEqual(check({ ...next, presets: [{ task: "web-test" }] }), ["tests"]);
+    });
     test("ничего не ставилось — толкать", () => {
         assert.deepEqual(untriedSteps(t, ["guards", "tests"], ran(), { presets: 1 }), ["guards", "tests"]);
     });

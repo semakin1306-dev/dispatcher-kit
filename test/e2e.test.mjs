@@ -72,12 +72,17 @@ test("сквозной прогон: настройка → сервер → э�
     const known = Object.fromEntries(r.known.map((k) => [k.id, k.value]))
     assert.equal(known["git.integration"], "develop")
     assert.equal(known["git.production"], "main")
-    assert.equal(known["agent.runtime"], "claude")
+    assert.ok(r.facts.runtimes.claude)
+    if (r.facts.runtimes.codex) {
+      assert.equal(known["agent.runtime"], undefined)
+      assert.ok(r.ask.some(q => q.id === "agent.runtime"))
+    } else assert.equal(known["agent.runtime"], "claude")
     assert.ok(r.ask.some((q) => q.id === "areas") && r.ask.some((q) => q.id === "autonomy"))
   })
 
   await t.test("setup.mjs apply с ответами и --branches пишет конфиг, ветки-роли и навыки; doctor зелёный", () => {
     const answers = {
+      "agent.runtime": "claude",
       "git.pushDeploys": false,
       areas: { api: { title: "API", paths: ["apps/api/**"], tasks: ["api-test"] }, web: { title: "Витрина", paths: ["apps/web/**"], tasks: ["web-test"] } },
       tasks: {

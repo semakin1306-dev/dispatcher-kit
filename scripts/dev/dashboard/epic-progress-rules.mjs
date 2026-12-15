@@ -1,4 +1,4 @@
-import { tokenParts } from "./token-stats.mjs";
+import { tokenParts, economyOf } from "./token-stats.mjs";
 // epic-progress-rules.mjs — панель «Ход эпика»: чистые функции над журналом событий, прогонами и реестром эпика —
 // сколько волн готово и не влито и сколько ждут, простои без работы, ходы агентов без действия, причины задержек.
 import { PROJECT } from "../slots.mjs";
@@ -511,7 +511,8 @@ export function epicProgress({ epic, events, runs, now = Date.now(), windowMs = 
     const restarts = { starts, interrupted: myRuns.filter((r) => r.bootInterrupted && inWin(r.endedAt || r.queuedAt || 0)).length,
         cutCommands: cmds.filter((c) => /прервано перезапуском/i.test(c.detail || "")).length };
     const turns = [], runtimes = new Map();
-    for (const e of evs) {
+    const tokenEvents = evs.filter(e => (!e.epic || e.epic === epic.id) && keys.has(e.key || e.tree));
+    for (const e of tokenEvents) {
         if (e.type === "agent.start") runtimes.set(e.key, e.runtime);
         if (e.type === "agent.turn" && inWin(e.at) && keys.has(e.key))
             turns.push(e.runtime ? e : { ...e, runtime: runtimes.get(e.key) });
@@ -526,7 +527,7 @@ export function epicProgress({ epic, events, runs, now = Date.now(), windowMs = 
         emptyTok: empty.reduce((s, t) => s + tokenParts(t).tokens, 0),
     };
     const tok = new Map();
-    const services = evs.filter(e => e.type === "agent.service" && inWin(e.at) && keys.has(e.key));
+    const services = tokenEvents.filter(e => e.type === "agent.service" && inWin(e.at) && keys.has(e.key));
     for (const t of [...turns, ...services]) {
         const r = tok.get(t.key) || { key: t.key, tag: t.key === orch ? "ОРК" : ((epic.slots || []).find((x) => x.slot === t.key) || {}).tag || t.key, turns: 0, in: 0, out: 0, cr: 0, cw: 0, cost: 0 };
         if (t.type === "agent.turn") r.turns++;
@@ -550,6 +551,8 @@ export function epicProgress({ epic, events, runs, now = Date.now(), windowMs = 
         cycle: { n: cycles.length, medianMin: Math.round(median(cycles) || 0), p90Min: Math.round(percentile(cycles, 0.9) || 0) },
         idle: { min: idleMin, openMin: Math.round(openMs / 60000), share: openMs ? Math.round(idleMin * 60000 / openMs * 100) : 0, spans: idle.slice(-12) },
         commands, restarts, owner, tokens,
+        economy: economyOf([...turns, ...services, ...tokenEvents.filter(e => inWin(e.at) &&
+            ["review.resume","relay.notice","accept.plan","regress.auto","review.verdict","orch.command"].includes(e.type))]),
         counters: epicCounters({ epic, events: evs, runs, from, to }),
         turnsTracked: turns.length > 0,
     };

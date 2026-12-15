@@ -920,7 +920,8 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const running = new Set(jobList().filter((j) => j.status === "running").map((j) => j.tree));
         const jobsNow = jobsForState(), ctx = { inbox: inboxPublic(), reqs: testReqsPublic() };
         const tokens = await tokenStatsCached();
-        const views = trees.map((t) => ({ ...t, ...treeView(t, ctx), running: running.has(t.key), presets: PRESETS[t.key] || [], defaultWave: t.wave, tokens: tokens.byKey[t.key] || null }));
+        const views = trees.map((t) => ({ ...t, ...treeView(t, ctx), running: running.has(t.key),
+            presets: t.presets || PRESETS[t.key] || [], defaultWave: t.wave, tokens: tokens.byKey[t.key] || null }));
         return send(res, 200, {
             ...projectPublic(),
             now: Date.now(),

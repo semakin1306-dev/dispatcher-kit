@@ -86,3 +86,33 @@ export function findingsSummary(comments = []) {
     }
     return { total: comments.length, blocking, byAuthor, files };
 }
+
+// Связываем только подтверждённые запуски на этом коде. Заявка ревьюера сама по себе ничего не закрывает.
+export function findingCards(votes, job) {
+    const cards = [];
+    for (const vote of votes.filter(v => v.verdict)) {
+        const author = { name: vote.name, model: vote.model };
+        for (const f of parseReviewFindings(vote.text, {jobId: job.id, verdict: vote.verdict, author})) {
+            const [defect, reproduce = "", check = ""] = f.body.split(/\s+¦\s+/, 3);
+            cards.push({ ...f, defect, reproduce, check, at: job.endedAt || job.startedAt, before: job.snap?.[f.file] || "", wave: job.reviewWave || "" });
+        }
+    }
+    return numbered(cards);
+}
+
+export function evidenceFor(f, prev, current, jobs) {
+    const before = f.before || prev.snap?.[f.file], now = current.snap?.[f.file];
+    const change = !before || !now ? "нет сопоставимого снимка" : before === now ? "без изменений" : now === "deleted" ? "удалён" : "изменён";
+    const proof = jobs.findLast(j => j.tree === prev.tree && j.task !== "review" && j.endedAt > (f.at || prev.endedAt) &&
+        !!current.fp && j.fpStart === current.fp && j.fpEnd === current.fp &&
+        ["ok","fail"].includes(j.status) && (!current.wagon || j.wagons?.waves?.includes(current.wagon)) &&
+        j.task + (j.input ? "=" + j.input : "") === f.check);
+    return { ...f, change, evidence: proof ? proof.id + " " + proof.status : "нет подтверждённого запуска" };
+}
+
+export const cardText = f => [
+    f.id + " " + f.file + ":" + f.line + " " + (f.defect || f.body || "").slice(0, 450),
+    "Воспроизведение — " + (f.reproduce || "не указано").slice(0, 250),
+    "Проверка — " + (f.check || "не указана").slice(0, 250),
+    f.change && "Файл — " + f.change + ". Результат — " + f.evidence,
+].filter(Boolean).join("\n");

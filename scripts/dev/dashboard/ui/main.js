@@ -1232,6 +1232,8 @@ document.addEventListener("click", async (e) => {
                 press("sync|" + k, () => call("/api/slot-sync", { tree: k }), (r) => r.message);
             }
         }
+        else if (a === "accstandopen")
+            press("accstandopen|" + el.dataset.to, () => call("/api/accept-stand-open", { to: el.dataset.to }), (r) => r.message);
         else if (a === "accui")
             press("accui|" + el.dataset.key, () => call("/api/accept", { op: "uiaudit", key: el.dataset.key }), (r) => r.message);
         else if (a === "accresetall") {

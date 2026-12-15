@@ -52,3 +52,12 @@ export function routes(rows, slot, orch, retry) {
     }
     return [...groups];
 }
+
+// Автоматический вердикт возможен только по полному прогону с привязанными визуальными пунктами.
+export function visualComplete(entry, job) {
+    return !entry.verdict && !entry.incomplete && !entry.reopened && !entry.comment && !entry.autoStray?.length &&
+        entry.lastRun?.job === job && !entry.lastRun.bad && !entry.lastRun.skip && !entry.lastRun.incomplete &&
+        entry.items?.some(i => i.visualJob === job) && entry.items.some(i => i.how === "auto") &&
+        entry.items.every(i => i.role !== "owner" && !i.before && i.state !== "bad" &&
+            (i.how === "auto" ? i.auto?.job === job && i.auto.st === "ok" : i.state === "ok" && i.visualJob === job));
+}

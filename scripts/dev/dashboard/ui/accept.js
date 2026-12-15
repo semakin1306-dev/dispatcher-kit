@@ -9,7 +9,7 @@ import { PENDING, S, TOKEN } from "./state.js";
 import { esc, ls, SPIN } from "./core.js";
 import { loadAccept, treeOf } from "./data.js";
 import { renderSide } from "./side.js";
-import { FILTERS, acceptTotals, acceptView, itemShown, isManual, quickVerdict, videoReady, waveNo } from "./accept-view.js";
+import { standRoute, standLink, FILTERS, acceptTotals, acceptView, itemShown, isManual, quickVerdict, waveNo } from "./accept-view.js";
 import { progBar } from "./tasks.js";
 
 // Свитчер «с записью»: включён — все прогоны приёмки пишут видео/скриншоты/трассы, выключен — обычный прогон.
@@ -24,13 +24,8 @@ export const accRec = () => {
 
 // Адрес стенда — из конфига приёмки (accept.standUrl); путь в пункте чек-листа открывается на нём.
 const standBase = () => String((S && S.accept && S.accept.standUrl) || "").replace(/\/+$/, "");
-const accHref = (w) => {
-    const m = /(https?:\/\/\S+|\/[\w\-./:?=&%#]+)/.exec(w || "");
-    return m ? (m[1].startsWith("/") ? (standBase() ? standBase() + m[1] : "") : m[1]) : "";
-};
+const accHref = w => standLink(w, standBase());
 const fmt = (t) => (t ? new Date(t).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
-// Видео открываем в плеере с чек-листом волны сверху/слева; картинки и трассы — как файл.
-const recHref = (rel) => `/api/accept-rec?t=${encodeURIComponent(TOKEN)}&p=${encodeURIComponent(rel)}`;
 const videoHref = (rel) => `/api/accept-video?t=${encodeURIComponent(TOKEN)}&p=${encodeURIComponent(rel)}`;
 const live = (j) => j && ["queued", "waiting", "running"].includes(j.status);
 
@@ -94,37 +89,13 @@ const shortTitle = (w) => {
 const waveLabel = (w) => waveNo(w) || w.tag || w.key;
 
 // ── инструменты приёмки: строки со статусом и кнопками ──
-/** Полоса приёмки в образе полного прогона: доли зелёного/красного/идущего и машины с текущим тестом. */
 function accBar(p) {
-    // В тулбаре — только машины: сколько прошло, сколько упало, сколько идёт. Текущий тест показывается
-    // колёсиком у своей волны ниже, а не пилюлями здесь.
-    // Машины берём и из среза прогресса, и из живых задач: пакет шардов мог смениться, а «кто идёт сейчас» важно.
-    const live = ((S && S.jobs) || []).filter((j) => (j.task === "accept-shard" || j.task === "accept-run") && ["queued", "waiting", "running"].includes(j.status));
-    const mm = {};
-    for (const [k, m] of Object.entries(p.machines || {})) mm[k] = { ...m };
-    for (const j of live) {
-        const k = j.runOn || "local", m = (mm[k] = mm[k] || { label: k === "local" ? "эта машина" : k, done: 0, fail: 0, running: 0 });
-        if (j.status === "running") m.running = (m.running || 0) + 1;
-    }
-    const chips = Object.entries(mm)
-        .map(([, m]) => `<span class="chip ${m.fail ? "fail" : m.running ? "queued" : "ok"}">${esc(m.label)}: ✓ ${m.done || 0}${m.fail ? " ✗ " + m.fail : ""}${m.running ? " · идёт " + m.running : ""}</span>`)
-        .join(" ");
-    const runNow = Math.max(p.running || 0, live.filter((j) => j.status === "running").length);
-    const pct = (n, total) => (total ? (n * 100) / total : 0).toFixed(2) + "%";
-    const wt = p.wavesTotal || 0, wa = p.wavesAccepted || 0, wr = p.wavesRejected || 0, ww = Math.max(0, wt - wa - wr);
-    const acc = wt
-        ? `<div class="acc-bar2 acc-bar-acc" title="Принятые руками волны: зелёное — принято, красное — не принято, штриховка — ещё ждут решения"><i style="width:${pct(wa, wt)};background:var(--good)"></i><i style="width:${pct(wr, wt)};background:var(--bad)"></i><i class="nr" style="flex:1"></i></div>` +
-          `<div class="sub" style="font-size:11px">волн: ✓ принято ${wa} · ✗ не принято ${wr} · ждут ${ww} · всего ${wt}</div>`
-        : "";
-    const man = p.manualTotal
-        ? `<div class="acc-bar2 acc-bar-man" title="Ручные пункты чек-листов: отмечено / всего"><i style="width:${pct(p.manualDone, p.manualTotal)};background:var(--accent)"></i><i class="nr" style="flex:1"></i></div>` +
-          `<div class="sub" style="font-size:11px">руками: ${p.manualDone} из ${p.manualTotal} · осталось ${p.manualTotal - p.manualDone}</div>`
-        : "";
-    const auto = p.total
-        ? `<div class="acc-bar2"><i style="width:${pct(p.ok, p.total)};background:var(--good)"></i><i style="width:${pct(p.fail, p.total)};background:var(--bad)"></i><i style="width:${pct(p.running, p.total)};background:var(--run)"></i><i style="width:${pct(p.skipped, p.total)};background:var(--rail)"></i><i class="nr" style="flex:1"></i></div>` +
-          `<div class="sub" style="font-size:11px">авто: ✓ ${p.ok} · ✗ ${p.fail} · идёт ${runNow} · пропущено ${p.skipped} · всего ${p.total}</div>`
-        : "";
-    return `<div class="acc-prog">${acc}${man}${auto}<div class="chips acc-currow acc-machrow">${chips}</div></div>`;
+    const progress = ["Принято " + p.wavesAccepted + "/" + p.wavesTotal];
+    if (p.total) progress.push("Авто " + p.ok + "/" + p.total);
+    if (p.manualTotal) progress.push("Вручную " + p.manualDone + "/" + p.manualTotal);
+    if (p.running) progress.push("Идёт " + p.running);
+    if (p.fail) progress.push("Ошибок " + p.fail);
+    return `<span class="sub">${esc(progress.join(" · "))}</span>`;
 }
 
 function toolsHTML(A) {
@@ -141,43 +112,21 @@ function toolsHTML(A) {
     const stale = st && st.stale
         ? `<div class="acc-tl"><span class="chip bad" title="сначала выкатите стенд: приёмка на нём проверит не тот код">⚠ стенд отстал: после выката влито ${st.merges}</span></div>`
         : "";
-    return `<div class="acc-tools">${stand}${stale}${auto}${bar}</div>`;
+    return `<div class="acc-tools">${stale}<details><summary>${bar} · Управление</summary>${stand}${auto}</details></div>`;
 }
 
-/** Запись приёмки волны: первое видео прогона (владелец смотрит одно видео, а не список файлов). */
-function waveVideo(w) {
-    const all = (S.accept && S.accept.records) || {};
-    const list = all[waveLabel(w)] || all[String(waveLabel(w)).replace(/[^\w.-]+/g, "_")] || [];
-    return (list || []).find((r) => r.kind === "video") || null;
+function playerLink(list) {
+    const rec = list.find(r => r.kind === "video") || list.find(r => r.kind === "screenshot") || list.find(r => r.kind === "trace");
+    return rec ? `<a class="sm acc-recall" target="_blank" rel="noopener" href="${videoHref(rec.rel)}">▶ Плеер</a>` : "";
 }
 
-/**
- * Карточки «приёмка пройдена · видео»: волна прошла автоприёмку (авто зелёные, красного нет) и у неё есть запись.
- * Владелец нажимает видео, смотрит прогон и принимает волну кнопкой — без раскрытия чек-листа.
- */
-function readyCardsHTML(ws) {
-    const ready = videoReady(ws, (w) => !!waveVideo(w));
-    if (!ready.length)
-        return "";
-    const cards = ready
-        .map(({ w, c }) => {
-            const v = waveVideo(w), href = v.kind === "video" ? videoHref(v.rel) : recHref(v.rel);
-            return `<div class="acc-rc" style="--c:${esc(w.color || "var(--line)")}"><b class="acc-n">${esc(w.emoji ? w.emoji + " " : "")}${esc(waveLabel(w))}</b><span class="acc-rt" title="${esc(w.title || "")}">${w.tag ? esc(w.tag) + " · " : ""}${esc(shortTitle(w))}</span><span class="acc-rc-v">запись прогона · авто ✓${c.autoOk}</span><a class="sm primary" href="${href}" target="_blank" rel="noopener" title="Открыть видеозапись прохождения приёмки этой волны">▶ Видео</a><button class="sm good" data-act="accverdict" data-key="${esc(w.key)}" data-v="accepted" title="Принять волну по видео (авто-пункты зелёные, ручные — на ваш взгляд)">✓ Принять</button><button class="sm ghost" data-act="accverdict" data-key="${esc(w.key)}" data-v="rejected" title="Не принять волну">✗</button></div>`;
-        })
-        .join("");
-    return `<div class="acc-ready"><div class="acc-ready-h"><b>🎬 Приёмка пройдена</b><span class="sub">смотрите запись и принимайте одной кнопкой</span></div>${cards}</div>`;
-}
-
-/** Ссылка на запись приёмки по пункту: видео/скриншот, если прогон писал артефакты. */
 function recLink(w, x) {
     const all = (S.accept && S.accept.records) || {};
     const list = all[waveLabel(w)] || all[String(waveLabel(w)).replace(/[^\w.-]+/g, "_")] || [];
-    const hit = (list || []).filter((r) => r.id === x.id && (r.kind === "video" || r.kind === "screenshot"));
-    if (!hit.length) return "";
-    const v = hit.find((r) => r.kind === "video") || hit[0];
-    return `<a class="lnk acc-rec" target="_blank" rel="noopener" href="${v.kind === "video" ? videoHref(v.rel) : recHref(v.rel)}" title="Открыть запись приёмки этого пункта">▶ ${v.kind === "video" ? "видео" : "скриншот"}</a>`;
+    return playerLink(list.filter(r => r.id === x.id));
 }
 
+// Подробности и отклонение доступны после раскрытия волны.
 // ── липкая панель: фильтр, поиск, вид эпиков, группировка ──
 function barHTML(ws) {
     const o = viewOpts(), T = acceptTotals(ws, { scope: o.scope, epic: o.epic }), n = { all: T.waves - T.empty, me: T.need, red: T.red, accepted: T.accepted };
@@ -209,7 +158,7 @@ function accAuto(a, w, x) {
 }
 function itemHTML(w, x) {
     const h = accHref(x.where), ck = w.key + "|" + x.id, cmOpen = !!x.comment || CM_OPEN.has(ck);
-    const where = h ? `<a href="${esc(h)}" target="_blank" rel="noopener">${esc(x.where)}</a>` : esc(x.where || "");
+    const where = standRoute(h, S.accept?.standRoutes) ? `<button class="lnk" data-act="accstandopen" data-to="${esc(h)}">Открыть на стенде ↗</button>` : h ? `<a href="${esc(h)}" target="_blank" rel="noreferrer" title="${esc(x.where)}">Открыть на стенде ↗</a>` : esc(x.where || "");
     return `<div class="acc-it ${x.state}"><div class="acc-btns"><button class="sm ${x.state === "ok" ? "good" : ""}" data-act="accitem" data-key="${esc(w.key)}" data-id="${x.id}" data-st="${x.state === "ok" ? "todo" : "ok"}" title="Работает">✓</button><button class="sm ${x.state === "bad" ? "badb" : ""}" data-act="accitem" data-key="${esc(w.key)}" data-id="${x.id}" data-st="${x.state === "bad" ? "todo" : "bad"}" title="Не работает">✗</button></div>
     <div class="acc-tx"><div class="acc-ih"><span class="accid" title="номер пункта чек-листа">${esc(x.id || "")}</span>${x.before && x.state !== "todo" ? `<span class="chip" title="Отмечено до влива ${esc(String(x.before).slice(0, 10))} с новым кодом продукта: проверьте заново и отметьте">до нового кода</span>` : ""}${x.role ? `<span class="chip">${esc(x.role)}</span>` : ""}<span class="acc-wh2">${where}</span>${cmOpen ? "" : `<button class="lnk acc-cmb" data-act="acccmo" data-k="${esc(ck)}" title="Комментарий к пункту">💬</button>`}</div>
       <div>${esc(x.todo || "")}</div><div class="mute">→ ${esc(x.expect || "")}</div>${x.how === "auto" && !(w.specs || []).length ? '<div class="sub"><span class="chip fail" title="Пункт помечен «авто», но спеки приёмки у волны нет — тест его не проверит. Нужна спека с меткой [' + esc(x.id) + '] или пункт «руками»">⚠ авто без спеки</span></div>' : ""}${accAuto(x.auto, w, x)}
@@ -238,46 +187,31 @@ function waveBody(A, w, c) {
     const cost = !m?.calls || m.unknown ? "нет оценки цены" : "~$" + (m.usd || 0).toFixed(4);
     const elapsed = Math.round(((m?.ms || 0) + (m?.visualMs || 0)) / 1000);
     const usage = m ? `<div class="sub">Прогоны ${elapsed} с${m.shared ? " (общий запуск)" : ""} · UI ${m.calls ? (m.tokens || 0) + " ток." : "нет замера"} · ${cost}</div>` : "";
-    return `<div class="acc-wb">${usage}${w.reopened ? `<div class="sub">⚠ ${esc(accReopenText(w.reopened))}</div>` : ""}${w.incomplete ? `<div class="sub">⚠ прогон неполный: ${esc(w.incomplete.why || "пропущенные пункты не проверены")} — вердикт не ставится, пока они не прогнаны</div>` : ""}${w.triage && w.triage.total ? `<div class="sub">🔎 красный: ${esc(triageText(w.triage))}</div>` : ""}${w.redStreak >= 2 ? `<div class="sub">⚠ красных прогонов подряд: ${w.redStreak}${w.redStreak >= 3 ? " — перепрогон остановлен, ждём правку слота" : ""}</div>` : ""}<div class="mute" style="font-size:11px">${esc(w.epicTitle || w.epic || "")}${w.tag ? " · " + esc(w.tag) : ""} · влив ${esc(w.mergeSha || "")}${w.merges > 1 ? " · вливов волны: " + w.merges + " (приёмка одна на волну)" : ""}${w.onStand ? " · на стенде" : " · ещё НЕ выкачено на стенд"}${w.archived ? " · слот в архиве" : ""}${w.gotAt ? " · чек-лист " + fmt(w.gotAt) : ""}</div>
-    ${w.autoClosed ? `<div class="sub">🤖 ${esc(w.autoClosed)}</div>` : ""}${spec}${stray}${wait}
+    return `<div class="acc-wb">${w.reopened ? `<div class="sub">⚠ ${esc(accReopenText(w.reopened))}</div>` : ""}${w.incomplete ? `<div class="sub">⚠ прогон неполный: ${esc(w.incomplete.why || "пропущенные пункты не проверены")} — вердикт не ставится, пока они не прогнаны</div>` : ""}${w.triage && w.triage.total ? `<div class="sub">🔎 красный: ${esc(triageText(w.triage))}</div>` : ""}${w.redStreak >= 2 ? `<div class="sub">⚠ красных прогонов подряд: ${w.redStreak}${w.redStreak >= 3 ? " — перепрогон остановлен, ждём правку слота" : ""}</div>` : ""}<details><summary>Прогон и спеки</summary>${usage}<div class="mute" style="font-size:11px">${esc(w.epicTitle || w.epic || "")}${w.tag ? " · " + esc(w.tag) : ""} · влив ${esc(w.mergeSha || "")}${w.merges > 1 ? " · вливов волны: " + w.merges + " (приёмка одна на волну)" : ""}${w.onStand ? " · на стенде" : " · ещё НЕ выкачено на стенд"}${w.archived ? " · слот в архиве" : ""}${w.gotAt ? " · чек-лист " + fmt(w.gotAt) : ""}</div>
+    ${w.autoClosed ? `<div class="sub">🤖 ${esc(w.autoClosed)}</div>` : ""}${spec}${stray}</details>${wait}
     ${man.length ? `<div class="acc-sec">✋ Ручные · ${c.manualDone}/${c.manual} отмечено</div>` + man.map((x) => itemHTML(w, x)).join("") : ""}${autoLine}
     ${w.ui || (w.specs || []).length ? `<div class="acc-auto"><span class="mute">UI-аудит${w.ui ? ": " + esc(w.ui.verdict) + " · скриншотов " + (w.ui.shots || 0) + " · " + esc(w.ui.model || "") + (w.ui.sent == null ? "" : " · новых кадров " + w.ui.sent) : " — скриншоты смотрит vision-модель"}</span><button class="sm" data-act="accui" data-key="${esc(w.key)}" title="Прогнать UI-аудит скриншотов этой волны: наложения, кривые таблицы, обрезанный текст">👁 ${w.ui ? "проверить снова" : "UI-аудит"}</button>${w.ui && w.ui.text ? `<div class="sub" style="white-space:pre-wrap;font-size:11.5px;margin-top:4px">${esc(w.ui.text.slice(0, 1200))}</div>` : ""}</div>` : ""}
     ${vcOpen ? `<textarea class="acc-vc" data-accvc="${esc(w.key)}" rows="2" placeholder="Общий комментарий по волне">${esc(w.comment || "")}</textarea>` : ""}
     <div class="acc-acts">${items.length ? `<button class="sm" data-annot="checklist" data-tree="${esc(w.key)}" title="Разметить чек-лист по пунктам: замечания агенту волны одним сообщением">✎ Разметить</button>` : ""}<button class="sm ${w.verdict === "accepted" ? "good" : ""}" data-act="accverdict" data-key="${esc(w.key)}" data-v="accepted">✓ Принято</button><button class="sm ${w.verdict === "rejected" ? "badb" : ""}" data-act="accverdict" data-key="${esc(w.key)}" data-v="rejected">✗ Не принято</button>${vcOpen ? "" : `<button class="sm ghost" data-act="acccmo" data-k="${esc(w.key + "|__vc")}" title="Общий комментарий по волне">💬</button>`}${items.length ? `<button class="sm ghost" data-act="accaskone" data-key="${esc(w.key)}" title="Спросить чек-лист заново (отметки сбросятся)">↻ чек-лист заново</button>` : ""}${w.sendNote ? `<span class="sub">${esc(w.sendNote)}</span>` : ""}</div></div>`;
 }
-/** Сумма авто-пунктов по группе волн: ✓/✗/? — одна строка на поезд/эпик. */
-function sumOf(list) {
-    let ok = 0, bad = 0, none = 0;
-    for (const x of list) for (const it of x.items || []) {
-        if (it.how !== "auto") continue;
-        const st = (it.auto || {}).st;
-        if (st === "ok" || st === "flaky") ok++;
-        else if (st === "bad") bad++;
-        else if (!st) none++;
-    }
-    return { ok, bad, none };
-}
-
 function waveHTML(A, w, c) {
     const open = ACC_OPEN.has(w.key);
-    const vchip = w.verdict === "accepted" ? `<span class="chip ok" ${w.autoClosed ? `title="${esc(w.autoClosed)}"` : ""}>${w.autoClosed ? "🤖 принято" : "принято"}</span>` : w.verdict === "rejected" ? '<span class="chip fail">не принято</span>' : w.reopened ? `<span class="chip queued" title="${esc(accReopenText(w.reopened))}">на разборе</span>` : "";
-    const sent = w.autoClosed ? "" : w.sentAt ? '<span class="chip" title="итог отправлен агенту">📨</span>' : w.verdict ? '<span class="chip queued" title="итог ещё не отправлен агенту — «Итоги» сверху">📨?</span>' : "";
-    // Построчно и раздельно: сколько зелёных, сколько красных, сколько не проверено — без склейки в одну цифру.
-    const auto = c.auto
-        ? `<span class="acc-auto-sum">🤖<span class="acc-c ok" title="авто-пунктов зелёных">✓${c.autoOk}</span>${c.autoBad ? `<span class="acc-c bad" title="авто-пунктов красных">✗${c.autoBad}</span>` : ""}${c.autoNone ? `<span class="acc-c" title="авто-пункты, которых прогон не проверил (нет метки [iN] в выводе)">?${c.autoNone}</span>` : ""}</span>`
-        : "";
-    const man = c.manual ? `<span class="acc-c ${c.manualDone === c.manual ? "ok" : "todo"}" title="ручных пунктов: отмечено / всего">✋${c.manualDone}/${c.manual}</span>` : "";
-    // вердикт прямо из строки, когда раскрывать незачем: красного нет, авто зелёные (ручные владелец смотрит на стенде сам)
-    const quick = !w.verdict && quickVerdict(w, c) ? `<span class="acc-q"><button class="sm" data-act="accverdict" data-key="${esc(w.key)}" data-v="accepted" title="Принять волну (авто зелёные${c.manual ? ", ручные " + c.manualDone + "/" + c.manual : ""})">✓</button><button class="sm" data-act="accverdict" data-key="${esc(w.key)}" data-v="rejected" title="Не принять волну">✗</button></span>` : "";
-    const tag = waveNo(w) && w.tag ? `<span class="chip" title="метка слота в эпике «${esc(w.epicTitle || w.epic || "")}»">${esc(w.tag)}</span>` : "";
-    // Колёсико — только у волны, чей шард реально идёт на машине сейчас.
-    const spins = ((A.progress && A.progress.currents) || []).some((c) => String(c.wave || "").includes(waveLabel(w)));
-    const ui = w.ui || null;
-    const uichip = ui ? `<span class="chip ${ui.verdict === "ЗА" ? "ok" : ui.verdict === "ПРОТИВ" ? "fail" : "queued"}" title="${esc("UI-аудит по скриншотам: " + (ui.text || "").slice(0, 600))}">👁 ${esc(ui.verdict)}</span>` : "";
-    const recs = ((S.accept && S.accept.records) || {})[waveLabel(w)] || [];
-    const recLink = recs.length ? `<a class="lnk acc-recall" target="_blank" rel="noopener" href="/api/accept-rec?t=${encodeURIComponent(TOKEN)}&wave=${encodeURIComponent(waveLabel(w))}" title="Открыть записи этой волны: список видео, скриншотов и трасс, каждую можно посмотреть отдельно">▶ записи ${recs.length}</a>` : "";
+    const recs = A.records?.[waveLabel(w)] || [];
+    const busy = (A.progress?.currents || []).some(x => String(x.wave || "").includes(waveLabel(w)));
+    const bad = c.autoBad || c.marksBad || w.ui?.verdict === "ПРОТИВ" || w.verdict === "rejected";
+    const counts = [c.auto && `Авто ${c.autoOk}/${c.auto}`, c.manual && `Вручную ${c.manualDone}/${c.manual}`].filter(Boolean).join(" · ");
+    const status = busy ? "Идёт" : bad ? "Проверить" : w.verdict === "accepted" ? "✓ ОК" : !w.onStand ? "Не на стенде" : counts || "Ждёт";
+    const canAccept = !busy && w.onStand && !w.verdict && quickVerdict(w, c);
+    const accept = canAccept ? `<button class="sm" data-act="accverdict" data-key="${esc(w.key)}" data-v="accepted">Принять</button>` : "";
     return `<div class="acc-w ${open ? "open" : ""}" data-acckey="${esc(w.key)}" style="--c:${esc(w.color || "var(--line)")}">
-    <div class="acc-wh" data-act="accfold" data-key="${esc(w.key)}"><span class="acc-car">${open ? "▾" : "▸"}</span>${spins ? SPIN : ""}<b class="acc-n">${w.emoji ? esc(w.emoji) + " " : ""}${esc(waveLabel(w))}</b>${tag}<span class="acc-t" title="${esc(w.title || "")}">${esc(shortTitle(w))}</span>${recLink}<span class="sp"></span>${auto}${man}${w.onStand ? "" : '<span class="chip queued" title="ещё не выкачено на стенд">не на стенде</span>'}${uichip}${vchip}${sent}${quick}</div>
+    <div class="acc-wh">
+      <button class="lnk acc-fold" data-act="accfold" aria-expanded="${open}" data-key="${esc(w.key)}">
+        <span class="acc-car">${open ? "▾" : "▸"}</span><b class="acc-n">${esc(waveLabel(w))}</b>
+        <span class="acc-t" title="${esc(w.title || "")}">${esc(shortTitle(w))}</span>
+      </button>
+      <span class="sub" style="color:${bad ? "var(--bad)" : status === "✓ ОК" ? "var(--good)" : "inherit"}" title="${esc(counts)}">${esc(status)}</span>
+      ${playerLink(recs)}${accept}
+    </div>
     ${open ? waveBody(A, w, c) : ""}</div>`;
 }
 function emptyHTML(list) {
@@ -304,9 +238,7 @@ export function accListHTML() {
             lastEpic = g.epic;
             // подзаголовок — у поезда (его метка и название; эпик уже в заголовке выше); волны слотов эпика — без подзаголовка
             const tr = g.train ? trainOf(g.waves[0].w) : null;
-            const gs = sumOf(g.waves.map((x) => x.w));
-            const gsum = `<span class="acc-c ok" title="зелёных авто-пунктов в группе">✓${gs.ok}</span>${gs.bad ? `<span class="acc-c bad" title="красных авто-пунктов в группе">✗${gs.bad}</span>` : ""}${gs.none ? `<span class="acc-c" title="не проверено в группе">?${gs.none}</span>` : ""}`;
-            const sub = tr ? `<div class="acc-g" style="--c:${esc(g.color || "var(--line)")}"><span class="dotc" style="background:${esc(g.color || "var(--line)")}"></span><b>${esc(tr.tag + (tr.title ? " · " + tr.title : ""))}</b><span class="sub">${g.waves.length}${g.need ? " · ждут " + g.need : ""}</span>${gsum}</div>` : "";
+            const sub = tr ? `<div class="acc-g" style="--c:${esc(g.color || "var(--line)")}"><span class="dotc" style="background:${esc(g.color || "var(--line)")}"></span><b>${esc(tr.tag + (tr.title ? " · " + tr.title : ""))}</b><span class="sub">${g.waves.length}${g.need ? " · ждут " + g.need : ""}</span></div>` : "";
             return epHead + sub + g.waves.map(({ w, c }) => waveHTML(A, w, c)).join("");
         })
         .join("");
@@ -325,7 +257,7 @@ export function acceptPanel() {
     if (A.syncing)
         return `<div class="calm acc-sync">${SPIN} Сводятся записи приёмки… После запуска сервера git считает файлы вливов волн (обычно 1–3 мин): до этого чек-листы и вердикты не показываются, отметки ставить нельзя.</div>` + toolsHTML(A);
     if (!ws.length) return toolsHTML(A) + '<div class="sub" style="margin-top:8px">Волн, которые ждут приёмки, нет: всё, что в staging, уже в проде.</div>';
-    return toolsHTML(A) + readyCardsHTML(ws) + barHTML(ws) + `<div id="acclist">${accListHTML()}</div>`;
+    return toolsHTML(A) + barHTML(ws) + `<div id="acclist">${accListHTML()}</div>`;
 }
 // ── действия колонки (main.js) ──
 export const ACC_ACTS = new Set(["accf", "accgroup", "accscope", "accfold", "accopenk", "accall", "acccmo"]);

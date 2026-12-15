@@ -49,3 +49,14 @@ test("сценарии из плана содержат привязку, гот
     for (const fragment of ["[i1] [кадр i2]", "#ready","toHaveText","DISPATCHER_STAND_URL"]) assert.ok(source.includes(fragment));
     assert.throws(() => scenarioSource(plan("//example.org")));
 });
+
+test("Визуальная приёмка требует доказательств каждого пункта текущего прогона", async () => {
+    const { visualComplete } = await import("./accept-automation.mjs");
+    const a = { how: "auto", auto: { st: "ok", job: "j" } };
+    const b = { how: "manual", state: "ok", visualJob: "j" };
+    const entry = { items: [a,b], lastRun: { job: "j" } };
+    assert.ok(visualComplete(entry, "j"));
+    for (const patch of [{incomplete:true}, {verdict:"rejected"}, {items:[a,b,{how:"manual"}]}, {items:[a,{...b,role:"owner"}]}])
+        assert.ok(!visualComplete({...entry,...patch}, "j"));
+    assert.ok(!visualComplete(entry, "old"));
+});

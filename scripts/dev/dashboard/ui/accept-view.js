@@ -151,3 +151,22 @@ export function acceptTotals(waves, { scope = "all", epic = "" } = {}) {
     }
     return t;
 }
+// Обычная ссылка в этом браузере. Параметры группировки могут содержать запятые.
+export function standLink(where, base) {
+    const text = String(where || "");
+    if (!base || /\b(?:POST|PUT|PATCH|DELETE)\s+\//i.test(text)) return "";
+    const match = /(?:^|[\s(])(https?:\/\/[^\s)]+|\/(?!\/)[^\s)]*)/i.exec(text);
+    if (!match) return "";
+    try {
+        const url = new URL(match[1].replace(/[,;.]$/, ""), base);
+        return /^https?:$/.test(url.protocol) && url.origin === new URL(base).origin ? url.href : "";
+    } catch { return ""; }
+}
+
+// Самый конкретный префикс маршрута определяет тестовую роль.
+export function standRoute(href, prefixes) {
+    if (!href) return "";
+    const path = new URL(href).pathname;
+    return [...(prefixes || [])].filter(p => p.startsWith("/") && p.endsWith("/") && path.startsWith(p))
+        .sort((a,b) => b.length - a.length)[0] || "";
+}

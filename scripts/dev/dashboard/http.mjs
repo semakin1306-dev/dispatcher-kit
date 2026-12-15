@@ -1,4 +1,5 @@
-import { recordingBusy, videoCaption } from "./recording-view.mjs";
+import { standLink, standRoute } from "./ui/accept-view.js";
+import { loginRecording, frameNames, recordingBusy, videoCaption } from "./recording-view.mjs";
 // http.mjs — маршруты /api/*: состояние для страницы, прогоны, агенты, коммит, влив и выкат, карточки, настройки. В
 // начале — сторож модулей: маршрут выключенного модуля отвечает 404. Проверка Host и токена страницы на каждой мутации.
 //
@@ -23,7 +24,7 @@ import { corruptList, saveJson } from "./store.mjs";
 import path from "node:path";
 import { shardApi } from "./shard.mjs";
 import { jobList } from "./jobs.mjs";
-import { STAND_ASK, acceptBrief, acceptOp, acceptPublic, remindersOp, remindersPublic } from "./accept.mjs";
+import { standRoutes, STAND_ASK, acceptBrief, acceptOp, acceptPublic, remindersOp, remindersPublic } from "./accept.mjs";
 import { attachHttp } from "./attach.mjs";
 import {
     DEFAULT_MODEL,
@@ -183,6 +184,47 @@ export const readBody = (req) => new Promise((r) => {
  * разрешается в 127.0.0.1, пришлёт свой Host, и сервер её не обслужит.
  */
 export const okHost = (req) => [`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(req.headers.host || "");
+
+function frameUrl(z) {
+    return f => "/api/accept-frame?t=" + encodeURIComponent(TOKEN) + "&z=" + encodeURIComponent(z) + "&f=" + encodeURIComponent(f);
+}
+function traceFrames(zip) {
+    const frames = frameNames(zip);
+    const trace = spawnSync("unzip", ["-p", zip, "test.trace"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }).stdout || "";
+    const acts = [];
+    let wall0 = 0, mono0 = 0;
+    for (const line of trace.split("\n")) {
+        let j;
+        try {
+            j = JSON.parse(line);
+        }
+        catch {
+            continue;
+        }
+        if (j.type === "context-options" && j.wallTime && j.monotonicTime) {
+            wall0 = j.wallTime;
+            mono0 = j.monotonicTime;
+        }
+        if (j.type === "before" && typeof j.startTime === "number" && j.title && !/^(Before|After) Hooks|Fixture/.test(j.title))
+            acts.push({ at: wall0 + (j.startTime - mono0), title: j.title });
+    }
+    acts.sort((a, b) => a.at - b.at);
+    const first = acts.length ? acts[0].at : 0;
+    let prev = "";
+    const items = [];
+    for (const f of frames) {
+        const at = Number((f.match(/-(\d+)\.jpeg$/) || [])[1] || 0);
+        if (at < first) continue; // загрузка страницы — не показываем
+        let cap = "";
+        for (const a of acts) if (a.at <= at) cap = a.title;
+        if (cap && cap === prev) continue; // одна и та же сцена подряд — без повторов
+        prev = cap;
+        items.push({ f, cap: cap || "экран" });
+        if (items.length >= 120) break;
+    }
+    if (!items.length && frames.length) items.push({ f: frames.at(-1), cap: "Последний кадр" });
+    return items;
+}
 
 /** Токены по слотам за окно: журнал читается не чаще раза в минуту — страница опрашивает состояние часто. */
 let tokenCache = { at: 0, data: null };
@@ -588,24 +630,6 @@ export async function api(req, res, url) {
         const items = (w && w.items && w.items.length ? w.items : acc ? acc[1].items : []) || [];
         const h = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
         const standUrl = PROJECT.accept.standUrl || PROJECT.release.stand.url || "";
-        let personas = [];
-        try {
-            personas = fs.readdirSync(path.join(DATA, "secrets", "stand-sessions")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
-        }
-        catch { /* сессий ещё нет */ }
-        const personaOf = (text) => (/(?:персона|persona)[\s:]*([a-z0-9][a-z0-9-]*)/i.exec(String(text || "")) || [])[1] || "";
-        const urlOf = (text) => {
-            const s = String(text || "");
-            const m = /(https?:\/\/[^\s,]+)/i.exec(s);
-            if (m)
-                return m[1];
-            const p = /(^|[\s(])(\/[^\s,)]+)/.exec(s);
-            return p && standUrl ? new URL(p[2], standUrl).toString() : "";
-        };
-        const personaOpts = personas.map((p) => `<option value="${h(p)}">${h(p)}</option>`).join("");
-        const personaBar = personas.length
-            ? `<div class="persona">Открывать ссылки как <select id="persona">${personaOpts}</select><span>кнопка «🔑» откроет стенд в отдельном окне с сессией этой персоны</span></div>`
-            : `<div class="persona">Сессий персон нет: прогоните приёмку с записью, чтобы открывать стенд авторизованным.</div>`;
         const autoText = (st) => st === "ok" ? "✓ прошло" : st === "bad" || st === "fail" ? "✗ упало" : st === "run" ? "… идёт" : "";
         const autoCls = (st) => st === "ok" ? "ok" : st === "bad" || st === "fail" ? "bad" : st === "run" ? "run" : "";
         let captions = {};
@@ -614,23 +638,50 @@ export async function api(req, res, url) {
         const current = (recordings?.[waveId] || []).find(r => r.rel === rel)?.id;
         const itemHtml = (it) => {
             const st = it.auto && it.auto.st, cls = autoCls(st), where = String(it.where || "");
-            const whereUrl = urlOf(where), persona = personaOf(where);
-            const whereHtml = whereUrl
-                ? `<a href="${h(whereUrl)}" target="_blank" rel="noopener">${h(where)}</a>`
-                : h(where);
-            const openBtn = whereUrl && personas.length
-                ? `<button type="button" class="open" data-persona="${h(persona)}" data-to="${h(whereUrl)}" title="Открыть стенд в отдельном окне с сессией персоны">🔑 Открыть с сессией</button>`
-                : "";
-            return `<li id="${h(it.id)}" class="ai ${cls} ${current === it.id ? "current" : ""}"><details><summary>
+            const whereUrl = standLink(where, standUrl);
+            const link = standRoute(whereUrl, Object.keys(standRoutes()))
+                ? `<button class="open" data-to="${h(whereUrl)}">Открыть на стенде ↗</button>`
+                : whereUrl ? `<a class="ai-w" href="${h(whereUrl)}" target="_blank" rel="noreferrer">Открыть на стенде ↗</a>` : "";
+            const source = /^\[визуал (i\d+[a-z]?)\]/i.exec(it.todo || "")?.[1];
+            return `<li id="${h(it.id)}" data-source="${h(source)}" class="ai ${cls} ${current === it.id ? "current" : ""}"><details><summary>
                 <div class="ai-h"><b>${h(it.id)}</b><span class="chip">${it.how === "auto" ? "авто" : "руками"}</span>${autoText(st) ? `<span class="st ${cls}">${autoText(st)}</span>` : ""}</div>
                 <span class="caption">${h(videoCaption(it, captions[it.id]))}</span></summary>
-                ${where ? `<div class="ai-w">${whereHtml}${openBtn}</div>` : ""}
+                ${where && !link ? `<div class="ai-w">${h(where)}</div>` : ""}
                 ${it.todo ? `<div class="ai-t">${h(it.todo)}</div>` : ""}
                 ${it.expect ? `<div class="ai-e"><span>должно быть:</span> ${h(it.expect)}</div>` : ""}
                 ${it.auto && it.auto.title ? `<div class="ai-a">прогон: ${h(it.auto.title)}</div>` : ""}
-            </details></li>`;
+            </details>${link}</li>`;
         };
         const src = "/api/accept-rec?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(rel);
+        const records = recordings?.[waveId] || [];
+        if (loginRecording(path.dirname(full))) {
+            const other = records.find(r => r.rel !== rel);
+            if (other) {
+                res.writeHead(302, { location: "/api/accept-video?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(other.rel) });
+                return res.end();
+            }
+            return send(res, 200, "В записи только экран входа. Для проверки задачи нужен новый прогон.", "text/plain; charset=utf-8");
+        }
+        const picker = records.length ? '<div class="speed"><select aria-label="Запись" id="picker"><option disabled hidden value="">Нет записи</option>' + records.map((r, i) => {
+            const label = r.kind === "video" ? "Видео" : r.kind === "trace" ? "Кадры" : "Снимок";
+            const href = "/api/accept-video?t=" + encodeURIComponent(TOKEN) + "&p=" + encodeURIComponent(r.rel);
+            return `<option data-item="${h(r.id)}" data-kind="${h(r.kind)}" value="${h(href)}" ${r.rel === rel ? "selected" : ""}>${i+1} / ${records.length} · ${label} ${h(r.id)}</option>`;
+        }).join("") + "</select></div>" : "";
+        let media;
+        if (rel.endsWith("trace.zip")) {
+            const q = frameUrl(rel);
+            const options = traceFrames(full).map(({f, cap}, i) => `<option value="${h(q(f))}">${i+1}. ${h(cap)}</option>`);
+            media = options.length ? '<img id="still" alt="Кадр действия"><div class="speed"><button id="prev">←</button>' +
+                '<select id="strip" aria-label="Кадр">' + options.join("") + '</select><button id="next">→</button></div>' :
+                '<p class="hint">В этой записи нет кадров интерфейса.</p>';
+        } else if (/\.png$/i.test(rel)) {
+            media = `<img alt="Снимок экрана" src="${h(src)}">`;
+        } else {
+            media = "<video controls autoplay muted playsinline preload=\"metadata\" src=\"" + h(src) + "\"></video>" +
+            '<div class="speed"><label for="speed">Скорость</label><select id="speed">' +
+            '<option value="0.25">0,25×</option><option value="0.5" selected>0,5×</option><option value="0.75">0,75×</option><option value="1">1×</option></select>' +
+            '<button id="back3">↶ 3 с</button></div>';
+        }
         const style =
             "<style>body{margin:0;background:#0f1216;color:#e6e8eb;font:14px/1.45 system-ui,sans-serif}" +
             ".wrap{max-width:1500px;margin:0 auto;padding:18px}" +
@@ -647,7 +698,7 @@ export async function api(req, res, url) {
             ".ai-h{display:inline-flex!important}" +
             ".caption{display:block;margin:3px 0 0 16px}" +
             ".current{background:#203044}" +
-            ".current b:after{content:' · на видео';color:#99caff}" +
+            "#media{color:#cbd5e1;text-align:center;min-height:80px}#media:only-child{padding:10px}" +
             ".tools{margin-top:12px;color:#aab8ca}" +
             ".speed{display:flex;align-items:center;gap:8px;padding:8px 12px;color:#cfdae8;background:#171b21}" +
             ".speed select,.speed button{font:inherit;color:inherit;background:#262c35;border:1px solid #485363;border-radius:6px;padding:3px 6px}" +
@@ -659,10 +710,8 @@ export async function api(req, res, url) {
             ".st.ok{color:#3fcf7d}.st.bad{color:#ff6b6f}.st.run{color:#6ea0ff}" +
             ".ai-w{font-size:11.5px;color:#9aa3ad;margin-top:3px;overflow-wrap:anywhere}" +
             ".ai-w a{color:#8ab4ff}" +
-            ".persona{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px;font-size:12px;color:#9aa3ad}" +
-            ".persona select{background:#0f1216;color:#e6e8eb;border:1px solid #2a3038;border-radius:6px;padding:3px 6px}" +
-            ".open{margin-left:6px;background:#1c222a;color:#e6e8eb;border:1px solid #3a4350;border-radius:999px;padding:2px 8px;font-size:11px;cursor:pointer}" +
-            ".open:hover{border-color:#6ea0ff}.open:disabled{opacity:.6;cursor:wait}" +
+            ".open{color:#8ab4ff;background:none;cursor:pointer;padding:0;border:0;text-decoration:underline}" +
+            ".player img{display:block;width:100%;object-fit:contain;max-height:70vh}.speed{flex-wrap:wrap}.speed select{max-width:100%}a.ai-w{color:#8ab4ff}" +
             ".ai-t{font-size:13.5px;margin-top:4px}" +
             ".ai-e{font-size:12.5px;margin-top:5px;background:#1c222a;border-left:2px solid #3fcf7d;padding:6px 8px;border-radius:6px}" +
             ".ai.bad .ai-e{border-left-color:#ff6b6f}.ai.run .ai-e{border-left-color:#6ea0ff}" +
@@ -675,19 +724,9 @@ export async function api(req, res, url) {
             "@media(max-width:900px){.grid{grid-template-columns:1fr}.check{position:static;max-height:none}.player video{max-height:none}}</style>";
         const pageScript = `<script>
 const TOKEN = ${JSON.stringify(TOKEN)};
-const movie = document.querySelector("video");
-const speed = document.getElementById("speed");
-function applySpeed() { movie.defaultPlaybackRate = movie.playbackRate = Number(speed.value); }
-speed.onchange = applySpeed;
-applySpeed();
-movie.addEventListener("loadedmetadata", applySpeed);
-document.getElementById("back3").onclick = () => { movie.currentTime = Math.max(0, movie.currentTime - 3); };
 document.addEventListener("click", async (e) => {
     const b = e.target.closest(".open");
     if (!b) return;
-    const sel = document.getElementById("persona");
-    const persona = b.dataset.persona || (sel && sel.value) || "";
-    if (!persona) { alert("Выберите персону"); return; }
     const old = b.textContent;
     b.disabled = true;
     b.textContent = "… открываю";
@@ -695,11 +734,11 @@ document.addEventListener("click", async (e) => {
         const r = await fetch("/api/accept-stand-open", {
             method: "POST",
             headers: { "content-type": "application/json", "x-dash-token": TOKEN },
-            body: JSON.stringify({ persona, to: b.dataset.to }),
+            body: JSON.stringify({ to: b.dataset.to }),
         });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(j.error || "не открылось");
-        b.textContent = "✓ окно открыто";
+        b.textContent = "✓ запуск запрошен";
         setTimeout(() => { b.textContent = old; b.disabled = false; }, 2500);
     } catch (err) {
         b.textContent = old;
@@ -707,11 +746,85 @@ document.addEventListener("click", async (e) => {
         alert(err.message);
     }
 });
+let speedValue = "0.5";
+function bindMedia() {
+const movie = document.querySelector("video");
+if (movie) {
+const speed = document.getElementById("speed");
+speed.value = speedValue;
+function applySpeed() { speedValue = speed.value; movie.defaultPlaybackRate = movie.playbackRate = Number(speed.value); }
+speed.onchange = applySpeed;
+applySpeed();
+movie.addEventListener("loadedmetadata", applySpeed);
+document.getElementById("back3").onclick = () => { movie.currentTime = Math.max(0, movie.currentTime - 3); };
+ }
+
+const strip = document.getElementById("strip");
+if (strip) {
+    const frames = Array.from(strip.options);
+    const img = document.getElementById("still");
+    const show = () => {
+        img.src = strip.value;
+        document.getElementById("prev").disabled = strip.selectedIndex === 0;
+        document.getElementById("next").disabled = strip.selectedIndex === frames.length - 1;
+    };
+    strip.onchange = show;
+    for (const [id, delta] of [["prev",-1],["next",1]]) {
+        document.getElementById(id).onclick = () => { strip.selectedIndex += delta; show(); };
+    }
+    show();
+}
+ }
+bindMedia();
+const picker = document.getElementById("picker");
+const media = document.getElementById("media");
+const rows = Array.from(document.querySelectorAll("li.ai"));
+const choices = Array.from(picker?.options || []).filter(o => o.value);
+let request = 0;
+async function selectRecord(option, row) {
+    const seq = ++request;
+    for (const item of rows) {
+        item.classList.toggle("current", item === row);
+        item.querySelector("details").open = item === row;
+    }
+    row?.scrollIntoView({block:"nearest"});
+    if (picker) picker.value = option?.value || "";
+    if (media.dataset.record === option?.value && option) return;
+    media.dataset.record = "";
+    media.textContent = option ? "Загрузка…" : "Для этого пункта нет записи";
+    if (!option) return;
+    try {
+        const response = await fetch(option.value);
+        const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+        if (seq !== request) return;
+        const next = doc.getElementById("media");
+        if (!response.ok || !next) throw Error();
+        media.replaceChildren(...next.childNodes);
+        media.dataset.record = option.value;
+        history.replaceState(null, "", option.value);
+        bindMedia();
+    } catch {
+        if (seq === request) media.textContent = "Не удалось загрузить запись";
+    }
+}
+if (picker) {
+    media.dataset.record = picker.value;
+    picker.onchange = () => {
+        const option = picker.selectedOptions[0];
+        selectRecord(option, rows.find(r => r.id === option.dataset.item));
+    };
+}
+for (const row of rows) row.querySelector("summary").onclick = event => {
+    if (row.classList.contains("current")) return;
+    event.preventDefault();
+    const best = id => id && ["video","screenshot","trace"].map(kind => choices.find(o => o.dataset.item === id && o.dataset.kind === kind)).find(Boolean);
+    selectRecord(best(row.id) || best(row.dataset.source), row);
+};
 </script>`;
         const body = "<!doctype html><html lang=\"ru\"><meta charset=utf-8><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
             "<title>" + h(title) + "</title>" + style + "<div class=\"wrap\">" +
             "<div class=\"head\"><div><h1>" + h(title) + "</h1><div class=\"sub\">" +
-            (items.length ? "Проверьте по видео: " + items.length + " пунктов" : "Чек-лист не найден — смотрите видео и панель приёмки") +
+            (items.length ? "Чек-лист · " + items.length + " пунктов" : "Запись приёмки") +
             "</div></div><a class=\"back\" href=\"/\" target=\"_blank\" rel=\"noopener\">Диспетчерская ↗</a></div>" +
             "<div class=\"grid\"><section class=\"check\">" + "<h2>Что проверить</h2>" +
             (items.length
@@ -719,11 +832,7 @@ document.addEventListener("click", async (e) => {
                 : w && w.raw
                   ? "<pre class=\"raw\">" + h(w.raw) + "</pre>"
                   : "<p class=\"muted\">Пункты чек-листа не найдены. Откройте панель приёмки — там отметки и вердикт.</p>") +
-            '<details class="tools"><summary>Открыть стенд</summary>' + personaBar + '</details>' +
-            "</section><section class=\"player\"><video controls autoplay playsinline preload=\"metadata\" src=\"" + h(src) + "\"></video>" +
-            '<div class="speed"><label for="speed">Скорость</label><select id="speed">' +
-            '<option value="0.25">0,25×</option><option value="0.5" selected>0,5×</option><option value="0.75">0,75×</option><option value="1">1×</option></select>' +
-            '<button id="back3">↶ 3 с</button></div></section></div></div>' + pageScript + "</html>";
+            "</section><section class=player>" + picker + '<div id="media">' + media + "</div></section></div></div>" + pageScript + "</html>";
         return send(res, 200, body, "text/html; charset=utf-8");
     }
     // Кадр из трассы Playwright: без загрузки страницы, только экшены — видно клики и открытия.
@@ -747,44 +856,9 @@ document.addEventListener("click", async (e) => {
         const z = String(url.searchParams.get("p") || ""), base = path.resolve(DATA, "accept-rec"), zip = path.resolve(base, z);
         if (!zip.startsWith(base + path.sep) || !zip.endsWith("trace.zip") || !fs.existsSync(zip))
             return send(res, 404, { error: "нет трассы" });
-        const list = spawnSync("unzip", ["-l", zip], { encoding: "utf8" }).stdout || "";
-        const frames = [...list.matchAll(/resources\/(page@[\w-]+\.jpeg)/g)]
-            .map((m) => m[1])
-            .sort((a, b) => Number((a.match(/-(\d+)\.jpeg$/) || [])[1] || 0) - Number((b.match(/-(\d+)\.jpeg$/) || [])[1] || 0));
-        const trace = spawnSync("unzip", ["-p", zip, "test.trace"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }).stdout || "";
-        const acts = [];
-        let wall0 = 0, mono0 = 0;
-        for (const line of trace.split("\n")) {
-            let j;
-            try {
-                j = JSON.parse(line);
-            }
-            catch {
-                continue;
-            }
-            if (j.type === "context-options" && j.wallTime && j.monotonicTime) {
-                wall0 = j.wallTime;
-                mono0 = j.monotonicTime;
-            }
-            if (j.type === "before" && typeof j.startTime === "number" && j.title && !/^(Before|After) Hooks|Fixture/.test(j.title))
-                acts.push({ at: wall0 + (j.startTime - mono0), title: j.title });
-        }
-        acts.sort((a, b) => a.at - b.at);
-        const first = acts.length ? acts[0].at : 0;
-        let prev = "";
-        const items = [];
-        for (const f of frames) {
-            const at = Number((f.match(/-(\d+)\.jpeg$/) || [])[1] || 0);
-            if (at < first) continue; // загрузка страницы — не показываем
-            let cap = "";
-            for (const a of acts) if (a.at <= at) cap = a.title;
-            if (cap && cap === prev) continue; // одна и та же сцена подряд — без повторов
-            prev = cap;
-            items.push({ f, cap: cap || "экран" });
-            if (items.length >= 120) break;
-        }
+        const items = traceFrames(zip);
         const h = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-        const q = (f) => "/api/accept-frame?t=" + encodeURIComponent(TOKEN) + "&z=" + encodeURIComponent(z) + "&f=" + encodeURIComponent(f);
+        const q = frameUrl(z);
         const body = items.map((x, i) => {
             const cap = h(x.cap);
             return `<figure><figcaption>${i + 1}. ${cap}</figcaption><a href="${q(x.f)}" target="_blank"><img loading="lazy" src="${q(x.f)}"></a></figure>`;
@@ -2245,9 +2319,6 @@ document.addEventListener("click", async (e) => {
     // Открыть адрес стенда в браузере с сессией персоны приёмки. Сессию кладёт accept-run (storageState):
     // cookies HttpOnly для домена стенда; из 127.0.0.1 их не поставить, поэтому открываем отдельное окно Playwright.
     if (url.pathname === "/api/accept-stand-open") {
-        const persona = String(b.persona || "");
-        if (!/^[a-z0-9][a-z0-9-]{1,40}$/i.test(persona))
-            return send(res, 400, { error: "persona: имя персоны" });
         const standUrl = PROJECT.accept.standUrl || PROJECT.release.stand.url || "";
         if (!standUrl)
             return send(res, 400, { error: "не задан адрес стенда (accept.standUrl)" });
@@ -2261,6 +2332,10 @@ document.addEventListener("click", async (e) => {
         const stand = new URL(standUrl);
         if (target.host !== stand.host || target.protocol !== "https:")
             return send(res, 400, { error: "можно открывать только адреса стенда" });
+        const routes = standRoutes();
+        const persona = String(routes[standRoute(target.href, Object.keys(routes))] || b.persona || "");
+        if (!/^[a-z0-9][a-z0-9-]{1,40}$/i.test(persona))
+            return send(res, 400, { error: "Не задана тестовая роль для этого экрана" });
         const session = path.join(DATA, "secrets", "stand-sessions", persona + ".json");
         if (!fs.existsSync(session))
             return send(res, 404, { error: "нет сессии персоны " + persona + " — прогоните приёмку с записью" });

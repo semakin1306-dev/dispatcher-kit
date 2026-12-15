@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 
 // Playwright пишет черновики раньше, чем завершается обработка видео.
@@ -19,4 +21,49 @@ export function recordingKey(file, wave) {
     const parts = file.split(/[\\/]/);
     const index = parts.lastIndexOf(wave);
     return parts.slice(index >= 0 ? index + 1 : 0).join("/");
+}
+
+// У теста API может быть трасса без единого кадра. При опросе панели повторно архив не читаем.
+const indexes = new Map();
+export function frameNames(zip) {
+    try {
+        const { mtimeMs, size } = fs.statSync(zip);
+        const cached = indexes.get(zip);
+        if (cached?.mtimeMs === mtimeMs && cached.size === size) return cached.frames;
+        const result = spawnSync("unzip", ["-l", zip], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 5000 });
+        if (result.status !== 0) return [];
+        const time = name => Number(name.match(/-(\d+)\.jpeg$/)?.[1] || 0);
+        const frames = (result.stdout.match(/resources\/page@[\w-]+\.jpeg/g) || []).sort((a, b) => time(a) - time(b));
+        if (indexes.size >= 256) indexes.delete(indexes.keys().next().value);
+        indexes.set(zip, { mtimeMs, size, frames });
+        return frames;
+    } catch { return []; }
+}
+
+// Из трассы сохраняем только признак входа, без адресов и содержимого страницы.
+export function loginScreen(trace) {
+    let last = "";
+    for (const line of trace.split("\n")) {
+        if (!line.includes("frameUrl")) continue;
+        try {
+            const snap = JSON.parse(line).snapshot;
+            if (snap?.isMainFrame && /^https?:/.test(snap.frameUrl)) last = new URL(snap.frameUrl).pathname;
+        } catch { /* неполная строка трассы */ }
+    }
+    return /\/(?:auth|login|sign-in|signin)(?:\/|$)/i.test(last);
+}
+
+const loginCache = new Map();
+export function loginRecording(dir) {
+    const zip = path.join(dir, "trace.zip");
+    try {
+        const { mtimeMs, size } = fs.statSync(zip);
+        const cached = loginCache.get(zip);
+        if (cached?.mtimeMs === mtimeMs && cached.size === size) return cached.login;
+        const trace = spawnSync("unzip", ["-p", zip, "*.trace"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, timeout: 5000 });
+        const login = trace.status === 0 && loginScreen(trace.stdout);
+        if (loginCache.size >= 512) loginCache.delete(loginCache.keys().next().value);
+        loginCache.set(zip, { mtimeMs, size, login });
+        return login;
+    } catch { return false; }
 }

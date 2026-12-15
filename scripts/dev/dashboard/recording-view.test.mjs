@@ -18,3 +18,10 @@ test("До завершения обрезки скрывается только
     jobs[0].status="ok";
     assert.ok(!recordingBusy(jobs,"/tmp/A"));
 });
+
+test("Итоговый экран входа исключён, переход через него к задаче допустим", async () => {
+    const { loginScreen } = await import("./recording-view.mjs");
+    const line = route => JSON.stringify({snapshot:{isMainFrame:true, frameUrl:"https://example.org/" + route}});
+    assert.ok(loginScreen(line("auth")));
+    assert.ok(!loginScreen(line("auth") + "\n" + line("report")));
+});

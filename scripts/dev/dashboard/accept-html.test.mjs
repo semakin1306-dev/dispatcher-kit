@@ -92,6 +92,7 @@ test("/api/accept-trace: требует токен, отдаёт text/html; char
         assert.ok(r.body.includes("<title>Кадры wave&amp;&#39;1/trace.zip</title>"), "z в <title> должен экранироваться")
         assert.ok(!r.body.includes("wave&'1"), "сырое z не должно попадать в HTML")
         if (canFakeUnzip) {
+            assert.ok(r.body.includes("f=resources%2Fpage%401-1020.jpeg"), "Кадр должен открываться по пути внутри архива")
             assert.ok(!r.body.includes("<img src=x onerror=1>"), "сырой cap не должен попадать в HTML")
             assert.ok(
                 r.body.includes("<figcaption>1. клик &lt;img src=x onerror=1&gt; &amp; &quot;q&quot; &#39;s&#39;</figcaption>"),
@@ -102,4 +103,19 @@ test("/api/accept-trace: требует токен, отдаёт text/html; char
     finally {
         process.env.PATH = prevPath
     }
+})
+
+test("Прямая ссылка на стенд сохраняет фильтры и исключает команды API", async () => {
+    const { standLink } = await import("./ui/accept-view.js")
+    const base = "https://stand.example.org"
+    assert.equal(standLink("Стенд /report?group=a,b,c", base), base + "/report?group=a,b,c")
+    assert.equal(standLink("POST /api/data", base), "")
+    assert.equal(standLink("//outside.example.org", base), "")
+})
+
+test("Маршрут стенда выбирает только подходящую роль", async () => {
+    const { standRoute } = await import("./ui/accept-view.js")
+    const paths = ["/space/", "/space/team/"]
+    assert.equal(standRoute("https://example.org/space/team/report", paths), "/space/team/")
+    assert.equal(standRoute("https://example.org/spaces/report", paths), "")
 })

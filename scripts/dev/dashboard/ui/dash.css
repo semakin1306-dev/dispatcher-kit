@@ -1238,3 +1238,76 @@ body.desk-mode .logo .lamp{background:var(--warn);box-shadow:0 0 0 4px color-mix
 .acc-bar-acc{margin-top:2px}
 .acc-bar-man{margin-top:2px}
 .acc-bar-acc i,.acc-bar-man i{transition:width .25s ease}
+
+.relay-options{margin:0 0 6px;font-size:12px;color:var(--muted)}
+.relay-options summary{cursor:pointer;width:fit-content}
+.relay-options .rlbtn{margin:6px 0 0;white-space:normal;height:auto;padding:5px 8px}
+
+/* Слот: одна строка управления. Узкую линию прокручиваем внутри карточки вместе с вагоном. */
+.ln .compact-slot{flex-flow:row nowrap;gap:8px;width:100%;container-type:inline-size}
+.ln .compact-slot .ttl{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:7px}
+.compact-slot .ttl span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.compact-slot .ttl svg,.compact-slot>button,.compact-slot>.chip{flex:none}
+.compact-slot>.chip{background:none;border:0;color:var(--text-2);font-variant-numeric:tabular-nums}
+.ln .lrail{padding:0 0 3px;overflow-x:auto;scrollbar-width:thin}
+.ln .lrail .track{box-sizing:border-box;padding:61px 0 7px;overflow:visible;min-width:max-content;grid-auto-columns:minmax(64px,1fr)}
+.ln .lrail .st{align-content:start;grid-template-rows:24px auto}
+.ln .lrail .st.run .d{background:var(--card);border-color:#397ad966;box-shadow:0 0 0 4px #398bff1f}
+.ln .lrail .st.run .d::after{content:"";position:absolute;inset:-3px;border:3px solid transparent;border-top-color:#4897ff;border-right-color:#4897ff;border-radius:50%;animation:slot-spin .85s linear infinite}
+.ln .lrail .st.run{color:#438df1;font-weight:600}
+.ln .lrail .st.qd .d{border-color:var(--warn);color:var(--warn);background:var(--card)}
+.ln .slot-tools{overflow-wrap:anywhere}
+@keyframes slot-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.ln .lrail .st.run .d::after{animation:none}}
+@container(max-width:480px){.compact-slot .sm{font-size:11px;padding:0 4px}.compact-slot .chip{padding:0;font-size:10px}}
+header:not(.open) :is(#mem.good,#healthPill:not(.bad):not(.warn),#upd:not(.bad):not(.warn),#net:not(.on)){display:none}
+header:not(.open) .pill:not(.bad):not(.warn){background:transparent;padding-inline:4px}
+header:not(.open) #queue:not(.bad){color:var(--text-2);background:transparent}
+header:not(.open) button[data-act="collapseall"] .lbl{display:none}
+#ggsec[hidden],#alerts[hidden]{display:none}
+#alerts{min-width:0;margin-bottom:9px}
+#alerts summary{color:var(--text-2);display:flex;align-items:center;gap:9px;cursor:pointer;min-width:0;font-size:12px;padding:7px 10px;border-radius:8px;background:var(--card)}
+#alerts summary::before{content:"▸"}
+#alerts details[open] summary::before{content:"▾"}
+#alertCount{font-weight:bold;color:var(--warn)}
+.urgent #alertCount,.urgent #alertLead{color:var(--bad)}
+#alertLead{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#alerts summary b{flex:none}
+#alerts .att{max-height:32vh;overflow:auto;margin-top:6px}
+.compact-main{container-type:inline-size}
+.main-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.main-head .sp{flex:1}
+.ln.compact-main .stgtrain{margin:0}
+.ln.compact-main .stgtrain .maintrack{margin:0;padding:52px 0 6px;grid-auto-columns:minmax(0,1fr)}
+.compact-main .stgtrain .tcars{max-width:30cqw;overflow:hidden}
+.ln .lrail{container-type:inline-size}
+.ln .lrail .track{min-width:0;grid-auto-columns:minmax(0,1fr)}
+.ln .lrail .st>span:last-child{max-width:100%;font-size:11px}
+.ln .maintrack .st.run .d{border-color:#4285ef #4285ef #4285ef33 #4285ef33;animation:slot-spin .85s linear infinite;background:var(--card)}
+.ln .maintrack .st.qd .d{border-color:var(--warn)}
+@container(max-width:890px){
+ .ln .lrail .st>span:last-child{max-width:calc(190% - 3px);width:max-content;font-size:10px}
+ .ln .lrail .st:nth-child(even)>span:last-child{margin-top:24px}
+ .ln .lrail .st:first-child>span:last-child{justify-self:start}
+ .ln .lrail .st:last-child>span:last-child{justify-self:end}
+}
+@container(max-width:565px){
+ .ln .lrail .st .d{width:16px;height:16px;border-width:2px;align-self:center;font-size:9px}
+ .ln .lrail .st:not(.cur)>span:last-child{display:none}
+ .ln .lrail .st.cur>span:last-child{width:max-content;max-width:100px;margin-top:0;white-space:nowrap}
+ .compact-slot .atsw{font-size:0;gap:0}
+ .main-head .sub{display:none}
+ .ln.compact-main .maintrack .st{font-size:10px}
+ .ln.compact-main .tcars{display:none}
+}
+.ln .lrail .st{grid-template-columns:minmax(0,1fr)}
+.ln.compact-main{padding:10px 16px 8px}
+.ln.compact-main .top{padding:10px 0}
+.ln .lrail .st>span:last-child{white-space:normal;overflow-wrap:normal}
+@container(max-width:890px){.ln .lrail .st>span:last-child{font-size:10px;max-width:185%}}
+@container(max-width:565px){.ln .lrail .st.cur>span:last-child{max-width:88px}}
+.ln .lrail .st.guard-fail .d{color:var(--bad);border-color:var(--bad);box-shadow:none;background:var(--card)}
+.compact-slot .launch-guards{display:inline-block;flex:none}
+@container(max-width:565px){.compact-slot .launch-guards span{display:none}}
+.compact-slot .guard-reason{color:var(--bad);max-width:28%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+@container(max-width:730px){.compact-slot .guard-reason{display:none}}

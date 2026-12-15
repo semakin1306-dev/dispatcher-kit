@@ -31,7 +31,7 @@ import { codeFp, jobFresh } from "./fingerprint.mjs";
 import { lastFreshOk } from "./loops.mjs";
 import { git, pipelineState, stagingTreeSha, treeState, withGitPriority } from "./git.mjs";
 import { late, lateObject } from "./late.mjs";
-import { SAFE_GIT, failingSpecs, knownRed } from "./regress.mjs";
+import { SAFE_GIT, failingSpecs, inheritedRed } from "./regress.mjs";
 import { TASKS, stepOfTask } from "./tasks.mjs";
 import { trainMergeNote } from "./trains.mjs";
 import { waveFinalOf } from "./slot-done.mjs";
@@ -320,11 +320,12 @@ async function preflightRun(action, slotKey, opt = {}) {
                 const current = st && st.fp === await codeFp(t.path, true);
                 for (const id of PROJECT.stations.beforeBuild) {
                     const station = st?.stages?.find(x => x.id === id);
-                    c.push(chk(id, !!(current && station?.done), TASKS[id].label, station?.hint || "нужна проверка"));
+                    c.push(chk(id, !!(current && station?.done), TASKS[id].label, current ? station?.hint || "нужна проверка" : "Код изменился после снимка. Дождитесь обновления проверок"));
                 }
                 for (const id of ["build", "tests"]) {
                     const station = st?.stages?.find(x => x.id === id);
-                    c.push(chk(id, !!current && stageSatisfied(st.stages, id), id === "tests" ? "актуальные тесты слота" : "актуальная сборка слота", station?.hint || "обновите проверки"));
+                    c.push(chk(id, !!current && stageSatisfied(st.stages, id), id === "tests" ? "актуальные тесты слота" : "актуальная сборка слота",
+                        current ? station?.hint || "обновите проверки" : "Код изменился после снимка. Дождитесь обновления проверок"));
                 }
             }
             // Станции нет в списке — значит, она снята как «проверять нечего» (stagesOf отбрасывает optional).
@@ -1006,7 +1007,7 @@ export async function startTrainRun(keys, why) {
         input: keys.join(","),
         lane: placed ? TASKS[checks[0].task].lane : "ops",
         steps,
-        extra: { train: true, auto: true, by: "поезд влива", services: true },
+        extra: { train: true, affectedPlans: trainTasks(keys), auto: true, by: "поезд влива", services: true },
     });
     S.train.runs.push({ id: job.id, keys, why, fps, staging: stagingTreeSha(), at: Date.now() });
     S.train.status = "run";
@@ -1035,9 +1036,9 @@ export function trainFinished(job) {
     const run = S.train.runs.find((r) => r.id === job.id);
     if (!run)
         return;
-    // Падение только известных красных спек staging (knownRed) — не вина состава. Красный без упавших спек — состав
+    // Падение только известных незатронутых спек staging — не вина состава. Красный без упавших спек — состав
     // не слился или не собрался.
-    const fails = failingSpecs(job.id).filter((f) => !knownRed(f)), mergeFail = job.status === "fail" && !failingSpecs(job.id).length;
+    const fails = failingSpecs(job.id).filter((f) => !inheritedRed(job, f)), mergeFail = job.status === "fail" && !failingSpecs(job.id).length;
     run.status = job.status === "ok" || (job.status === "fail" && !mergeFail && !fails.length) ? "ok" : job.cancelled ? "cancelled" : "fail";
     run.fails = fails;
     if (run.status === "cancelled") {

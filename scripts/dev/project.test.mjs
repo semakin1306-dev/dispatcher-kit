@@ -450,3 +450,16 @@ test("release.reminders: prodRe — регулярка, checkSec — 1…3600 с
   const p = paths(validateProject(bad).errors)
   assert.ok(p.includes("release.reminders.prodRe") && p.includes("release.reminders.checkSec"), String(p))
 })
+
+test("пороги машин сохраняются после нормализации проекта", () => {
+  const p = normalizeProject({ ...demo(), localRule: { rampMs: 3000 }, remoteRule: { rampMs: 5000 } })
+  assert.equal(p.localRule.rampMs, 3000)
+  assert.equal(p.remoteRule.rampMs, 5000)
+})
+
+test("службы и настройки машин распознаются валидатором", () => {
+  const valid = validateProject({ ...demo(), serviceChecks: [{ name: "Git", check: "git --version" }], localRule: {}, remoteRule: {} })
+  assert.deepEqual(valid.errors, [])
+  assert.ok(!valid.warnings.some(w => /^(serviceChecks|localRule|remoteRule)/.test(w.path)))
+  assert.ok(validateProject({ ...demo(), serviceChecks: [{}] }).errors.some(e => e.path === "serviceChecks[0]"))
+})

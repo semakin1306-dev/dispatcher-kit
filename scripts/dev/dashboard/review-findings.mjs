@@ -57,7 +57,7 @@ export function parseReviewFindings(text = "", { jobId = "", author = {}, verdic
         for (const line of src.split(/\r?\n/))
             if (/^\s*[-*]\s+/.test(line))
                 out.push(...parseFindingLine(line, { verdict: v, author, jobId }));
-        return out;
+        return numbered(out);
     }
     const out = [];
     blocks.forEach((b, i) => {
@@ -67,8 +67,11 @@ export function parseReviewFindings(text = "", { jobId = "", author = {}, verdic
             if (/^\s*[-*]\s+/.test(line))
                 out.push(...parseFindingLine(line, { verdict: v, author: { name: b.name, model: b.model }, jobId }));
     });
-    return out;
+    return numbered(out);
 }
+
+// Нумерация сквозная для всех строк и обоих голосов одного ревью.
+const numbered = rows => rows.map((r, i) => ({ ...r, id: r.id.replace(/-\d+$/, "-" + i) }));
 
 /** Сводка по находкам: сколько, у кого, какие файлы, сколько блокирующих. */
 export function findingsSummary(comments = []) {

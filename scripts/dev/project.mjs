@@ -32,7 +32,8 @@ export const PROJECT_MODES = ["full", "light"]
 
 export const ID_RE = /^[a-z][a-z0-9-]{0,39}$/
 const REMOTE_RE = /^[A-Za-z0-9._-]+$/
-const TOP_KEYS = ["schema", "name", "mode", "repo", "agent", "areas", "deny", "protected", "slotPrepare", "tasks", "stations", "machines", "release", "accept", "fullRun", "ci", "modules", "limits"]
+const TOP_KEYS = ["schema", "name", "mode", "repo", "agent", "areas", "deny", "protected", "slotPrepare", "tasks", "stations", "machines",
+  "serviceChecks", "localRule", "remoteRule", "release", "accept", "fullRun", "ci", "modules", "limits"]
 
 /**
  * Запреты для агента слота, которые действуют в любом проекте: история и ветки меняются только диспетчерской,
@@ -253,6 +254,13 @@ export function validateProject(raw) {
     }
   }
 
+  for (const key of ["localRule", "remoteRule"]) optObj(key)
+  if (raw.serviceChecks !== undefined) {
+    if (!Array.isArray(raw.serviceChecks)) E("serviceChecks", "ожидается список проверок")
+    else raw.serviceChecks.forEach((s, i) => {
+      if (!isObj(s) || !isStr(s.name) || !isStr(s.check)) E("serviceChecks[" + i + "]", "нужны название name и команда check")
+    })
+  }
   // machines
   const machines = optObj("machines")
   const { servedLanes, anyServesAll } = validateMachines(machines, "machines", E)
@@ -607,6 +615,9 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       afterMerge: (Array.isArray(st.afterMerge) ? st.afterMerge : []).map((x) => ({ task: x.task, input: x.input || "", paths: (x.paths || []).map(fwd) })),
     },
     machines,
+    serviceChecks: Array.isArray(raw.serviceChecks) ? raw.serviceChecks.filter(s => isObj(s) && typeof s.name === "string" && typeof s.check === "string" && s.check.trim()) : [],
+    localRule: isObj(raw.localRule) ? { ...raw.localRule } : null,
+    remoteRule: isObj(raw.remoteRule) ? { ...raw.remoteRule } : null,
     release: {
       stand: {
         run: (rel.stand && rel.stand.run) || "", url: (rel.stand && rel.stand.url) || "",

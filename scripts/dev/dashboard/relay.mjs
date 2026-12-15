@@ -89,7 +89,8 @@ import { withDeadline } from "./deadline.mjs";
 import { deadlockText, normWhy, streakClear, streakNote } from "./deadlock.mjs";
 import { cmdBegin, cmdEnd, cmdKey, lastTurnSeen, orchLogSince, ownerWord, takeInterrupted, turnSeen } from "./orchlog.mjs";
 import { wordGrants } from "./owner-word.mjs";
-import { SUITE_FAM, curSnapOf, failingSpecs, inheritedRed, jobCovers, knownRed, onStagingRed, onlyStagingRed, realFail, redCarryOf, specHistMap, stgRedMap, stgRedText } from "./regress.mjs";
+import { quarantine,
+    SUITE_FAM, curSnapOf, failingSpecs, inheritedRed, jobCovers, knownRed, onStagingRed, onlyStagingRed, realFail, redCarryOf, specHistMap, stgRedMap, stgRedText } from "./regress.mjs";
 import { dropSnap, isSyncing, kick, rebuild, rebuildFresh, snapNow } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
 import { digestSession } from "./digest-ledger.mjs";
@@ -159,7 +160,19 @@ export function lastAnswerItem(a) {
     return null;
 }
 
-export const ORCH_RUN_RE = /^[\s>*_-]*ПРОГНАТЬ\s+([ПТ]\d+)\s*:\s*(.+)$/gim;
+export const ORCH_RUN_RE = /^[\s>*_-]*ПРОГНАТЬ\s+([ПТ]\d+)(@[^\s:]*)?\s*:\s*(.+)$/gim;
+
+// ПРОГНАТЬ Т3@server: задача=фильтр. Закрепление действует только для этой строки.
+function targetError(id, reqs, machines, tasks, enabled) {
+    if (!Object.hasOwn(machines, id) || !machines[id]?.ssh)
+        return "неизвестный удалённый исполнитель «" + id + "»";
+    if (!enabled)
+        return "удалённые машины выключены";
+    const lanes = machines[id].lanes;
+    if (!reqs.length || reqs.some(r => !Object.hasOwn(tasks, r.task) || r.task === "review" || (lanes && !lanes.includes(tasks[r.task].lane))))
+        return "исполнитель «" + id + "» не обслуживает этот набор задач";
+    return "";
+}
 
 /**
  * «ПРОГНАТЬ ПN: задача=фильтр» из ответа оркестратора: просьба ставится в тесты волны слота (setTestReqs), при автопоезде —
@@ -179,15 +192,29 @@ export function orchRunCommands(a, text, turn = "") {
             push(a, { id: "orun-" + a.rev + m.index, t: "status", text: "«ПРОГНАТЬ " + m[1] + "»: нет такого слота в эпике." });
             continue;
         }
-        if (/^(review|ревью)$/i.test(m[2].trim())) {
+        if (!m[2] && /^(review|ревью)$/i.test(m[3].trim())) {
             requestReview(a, t, once).catch(e => console.error("команда ревью:", e.message));
             continue;
         }
-        const parsed = parseRunList(m[2], TASKS), reqs = parsed.reqs, bad = parsed.bad.map((x) => x.word);
+        const parsed = parseRunList(m[3], TASKS), reqs = parsed.reqs, bad = parsed.bad.map((x) => x.word);
+        const tag = t.tag + (m[2] || "");
+        if (m[2]) {
+            const id = m[2].slice(1);
+            const why = targetError(id, reqs, PROJECT.machines, TASKS, shardApi().on);
+            if (why) {
+                cmdEnd(once, false, why);
+                logEvent("orch.command", { tree: a.key, cmd: "ПРОГНАТЬ", target: tag, ok: false, detail: why });
+                runFeedback(a.key, tag, [], [], why);
+                continue;
+            }
+            for (const r of reqs)
+                r.targetMachine = id;
+        }
         if (reqs.length)
             setTestReqs(t.key, reqs, "просьба оркестратора");
-        runFeedback(a.key, t.tag, reqs, parsed.bad);
-        const runDetail = (reqs.map((r) => r.task + (r.input ? "=" + r.input : "")).join(", ") + (bad.length ? " | не понял: " + bad.join(", ") : "")).slice(0, 200);
+        runFeedback(a.key, tag, reqs, parsed.bad);
+        const runDetail = ((m[2] ? m[2] + " " : "") +
+            reqs.map((r) => r.task + (r.input ? "=" + r.input : "")).join(", ") + (bad.length ? " | не понял: " + bad.join(", ") : "")).slice(0, 200);
         cmdEnd(once, reqs.length > 0, runDetail);
         logEvent("orch.command", { tree: a.key, cmd: "ПРОГНАТЬ", target: t.tag, ok: reqs.length > 0, detail: runDetail });
         push(a, {
@@ -196,7 +223,7 @@ export function orchRunCommands(a, text, turn = "") {
             text:
                 (reqs.length
                     ? "Поставлено в прогон " +
-                      t.tag +
+                      tag +
                       ": " +
                       reqs.map((r) => TASKS[r.task].label + (r.input ? " " + r.input : "")).join(", ") +
                       (settings.autoTrain ? (autoTrainOffFor(t.key) ? " (разовый прогон, автопоезд слота выключен)" : " (автопоезд)") : " (автопоезд выключен: только в тесты волны)") +
@@ -234,7 +261,8 @@ async function requestReview(a, t, once) {
     }
 }
 
-export const RUN_FORMAT_HINT = "Формат: «ПРОГНАТЬ ПN: задача=набор,набор, задача=набор» — наборы одной задачи подряд после неё через запятую, пояснения — после « — ».";
+export const RUN_FORMAT_HINT = "Для конкретной удалённой машины укажите ПN@id вместо ПN. " +
+    "Формат: «ПРОГНАТЬ ПN: задача=набор,набор, задача=набор» — наборы одной задачи подряд после неё через запятую, пояснения — после « — ».";
 
 /**
  * Непонятое в «ПРОГНАТЬ» — оркестратору сообщением (иначе он считает, что прогон стоит). Всё понято — молчим.
@@ -1171,7 +1199,7 @@ export function inboxAfterTurn(a) {
                 logEvent("relay.skipped", { tree: key, why: String(rd.why || "").slice(0, 200) });
                 // Ответ на слово владельца в чате слота — разговор с человеком, а не доклад: пометку о непередаче не вешаем.
                 if (!(lastUser && lastUser.owner))
-                    push(a, { id: "nr-" + a.rev, t: "status", text: "Оркестратору не передаю: " + rd.why + ". Передать всё равно — кнопка «→ ОРК» над блоком." });
+                    push(a, { id: "nr-" + a.rev, t: "status", text: "Оркестратору не передаю: " + rd.why + ". Ручная передача доступна в меню над блоком." });
                 continue;
             }
             to = treeByKey(orchOfKey(key));
@@ -2276,6 +2304,9 @@ export function inboxStale(x) {
             x.jobs = left;
             return "";
         }
+        case "quarantine":
+            x.specs = x.specs.filter(f => quarantine[f]?.active && !quarantine[f].wagon);
+            return x.specs.length ? "" : "карантин разобран";
         case "stgred": return (x.specs || []).some((f) => stgRedMap()[f]) ? "" : "эти спеки staging уже зелёные";
         case "relay": return x.to && S.relaySent.includes(relayHash(x.tree, x.to, x.text))
             ? "уже передано"
@@ -2602,6 +2633,19 @@ export async function inboxSend(id, now = false, via = "auto") {
     const it = inboxCards().find((x) => x.id === id);
     if (!it)
         return { code: 404, body: { error: "карточки уже нет: обновите страницу" } };
+    if (it.kind === "quarantine") {
+        const rows = it.specs.filter(f => quarantine[f]?.active && !quarantine[f].wagon)
+            .map(f => f + " · " + quarantine[f].green + "/8 · " + quarantine[f].job);
+        if (!rows.length) return { code: 409, body: { error: "карточка уже неактуальна" } };
+        const target = isOrch(it.to) ? it.to : orchKey(viewEpic()?.id);
+        const r = await sendToAgent(target, "Карантин: разберите затянувшиеся проверки и повторные падения без назначенного поезда. Определите ответственного и причину. " +
+            "Не повторяйте фоновые проверки и не снимайте тесты вручную.\n" + rows.join("\n"));
+        if (r.code === 200) {
+            keepCards(x => x.id !== id);
+            saveInbox();
+        }
+        return r;
+    }
     if (it.kind === "stgred") {
         const r = await sendToAgent(isOrch(it.to) ? it.to : orchKey((viewEpic() || {}).id), stgRedText(it));
         if (r.code === 200) {
@@ -2941,7 +2985,7 @@ export function setTestReqs(tree, reqs, by = "просьба агента") {
     if (settings.autoTrain)
         setTimeout(() => {
             for (const r of reqs)
-                runTask(tree, r.task, r.input || "", by).catch((e) => console.error("автопоезд, просьба:", e.message));
+                runTask(tree, r.task, r.input || "", by, r.targetMachine ? { targetMachine: r.targetMachine } : {}).catch((e) => console.error("автопоезд, просьба:", e.message));
         }, 1000);
     S.testReqs[tree] = reqs.map((r) => ({ ...r, id: "tr" + Math.random().toString(36).slice(2, 7), at: Date.now() }));
     const list = PRESETS[tree] || (PRESETS[tree] = []);
@@ -2967,7 +3011,7 @@ export function setTestReqs(tree, reqs, by = "просьба агента") {
  * красное только в staging — как зелёное (слоту не вменяется).
  */
 export function reqItemStatus(tree, r, t) {
-    const same = (k) => k.tree === tree && k.task === r.task && (k.input || "") === (r.input || "");
+    const same = (k) => (!r.targetMachine || (k.runOn || k.targetMachine) === r.targetMachine) && k.tree === tree && k.task === r.task && (k.input || "") === (r.input || "");
     const j = [...jobList()].reverse().find((k) => same(k) && (k.queuedAt || 0) >= r.at - 1000 && ["ok", "fail", "running", "queued", "waiting"].includes(k.status));
     if (!j && t) {
         const sk = [...jobList()].reverse().find((k) => same(k) && k.status === "skipped" && k.fpEnd === t.fp);
@@ -2987,7 +3031,7 @@ export function reqItemStatus(tree, r, t) {
     // других прогонах: просьба выполнена. Иначе тупик: ворота не дают повтор («зелёный на этом же коде»), а просьба
     // висит красной, и станция «Тесты» не засчитывается.
     const lastDone = j || (t ? [...jobList()].reverse().find((k) => same(k) && ["ok", "fail"].includes(k.status)) : null);
-    if (lastDone && lastDone.status === "fail" && t && !realFail(lastDone) && (!j || !["running", "queued", "waiting"].includes(j.status))) {
+    if (!r.targetMachine && lastDone && lastDone.status === "fail" && t && !realFail(lastDone) && (!j || !["running", "queued", "waiting"].includes(j.status))) {
         const es = (t.suites || []).find((x) => x.task === r.task && x.input === (r.input || ""));
         if (es && Array.isArray(es.list) && es.list.length && es.list.length === es.total) {
             const need = es.list.filter((x) => x.st !== "ok");
@@ -3000,7 +3044,7 @@ export function reqItemStatus(tree, r, t) {
     }
     {
         const es = t && (t.suites || []).find((x) => x.task === r.task && x.input === (r.input || ""));
-        if (es && es.state === "ok" && (!j || !["running", "queued", "waiting"].includes(j.status)))
+        if (!r.targetMachine && es && es.state === "ok" && (!j || !["running", "queued", "waiting"].includes(j.status)))
             return { j, status: "ok", bySuites: true };
     }
     return { j, status: !j ? "todo" : ["running", "queued", "waiting"].includes(j.status) ? "run" : j.status === "fail" ? "fail" : t && jobFresh(j, t) === "ok" ? "ok" : "stale" };

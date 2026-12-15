@@ -5,6 +5,7 @@
 // «Семья» спеки — задача, которая её прогоняет (id задачи конфига). Задача участвует, если её разбор знает имена спек
 // (parsers.mjs specAware). Узкие прогоны «только эти спеки» строятся, если задача умеет ввод из имён спек
 // (parsers.mjs specInput); иначе регресс области — задачей целиком, а автоповтор и сужение для неё не делаются.
+import { observe, affected, DAY } from "./quarantine-rules.mjs";
 import { MAIN, PROJECT } from "../slots.mjs";
 import { retrySpecs } from "./loops.mjs";
 import { oomAfter } from "./resources-rules.mjs";
@@ -368,7 +369,7 @@ export const STG_RED_FILE = path.join(DATA, "staging-red.json");
 export const onStagingRed = (f) => !!S.stgRed[f];
 export const knownRed = (f) => onStagingRed(f) || isFlaky(f);
 export const touchedBases = (j) => new Set(Object.keys((j && j.snap) || {}).map(sbase));
-export const inheritedRed = (j, f) => knownRed(f) && !touchedBases(j).has(sbase(f));
+export const inheritedRed = (j, f) => knownRed(f) && !affected(j || {}, f) && !confirmed(f);
 
 export function onlyStagingRed(jobId) {
     const s = failingSpecs(jobId), j = jobById(jobId);
@@ -450,8 +451,22 @@ export function loadStgRed() {
     S.stgRed = readJson(STG_RED_FILE, {}) || {};
 }
 
+const Q_FILE = path.join(DATA, "quarantine.json");
+export let quarantine = {};
+export const saveQuarantine = () => saveJson(Q_FILE, quarantine);
+const confirmed = f => quarantine[f]?.active && quarantine[f].failures?.length >= 2;
+
 export function loadSpecHist() {
     S.specHist = readJson(SPEC_HIST_FILE, {}) || {};
+    quarantine = readJson(Q_FILE, {}) || {};
+    for (const [f, h] of Object.entries(S.specHist)) {
+        if (quarantine[f]) continue;
+        const recent = h.slice(-15);
+        let q;
+        recent.forEach((x, i) => { q = observe(q, recent.slice(0, i), x); });
+        if (q) quarantine[f] = q;
+    }
+    if (Object.keys(quarantine).length) saveQuarantine();
 }
 
 export function recordSpecs(job) {
@@ -459,58 +474,40 @@ export function recordSpecs(job) {
         return;
     if (job.status === "fail" && envFailInLog(job))
         return;
+    if (job.cancelled || job.timedOut || job.hung || job.envFail || (job.fpStart && job.fpEnd && job.fpStart !== job.fpEnd)) return;
+    let changed = false;
     const code = job.baseline ? "stg:" + (job.treeSha || "") : job.train ? "train:" + job.id : job.tree + ":" + (job.fpEnd || job.treeSha || "");
     const add = (f, ok) => {
         const h = S.specHist[f] || (S.specHist[f] = []);
-        h.push({ at: job.endedAt || Date.now(), ok, job: job.id, code });
+        if (h.some(x => x.job === job.id)) return;
+        const x = { at: job.endedAt || Date.now(), ok, job: job.id, code, ...(job.quarantine ? {probe:true} : {}) };
+        const q = observe(quarantine[f], h, x);
+        if (q && q !== quarantine[f]) {
+            quarantine[f] = q;
+            changed = true;
+        }
+        h.push(x);
         if (h.length > 20)
             h.splice(0, h.length - 20);
     };
     const fails = failingSpecs(job.id);
     fails.forEach((f) => add(f, false));
     passingSpecs(job.id).filter((f) => !fails.includes(f)).forEach((f) => add(f, true));
+    if (changed) saveQuarantine();
     clearTimeout(S.specHistTimer);
     S.specHistTimer = setTimeout(() => saveJson(SPEC_HIST_FILE, S.specHist), 2000);
 }
 
-/** Нестабильная спека: на одном и том же коде бывала и зелёной, и красной; восемь зелёных подряд — снова стабильна. */
 export function isFlaky(f) {
-    const h = (S.specHist[f] || []).slice(-15);
-    if (h.length < 2)
-        return false;
-    if (h.length >= 8 && h.slice(-8).every((x) => x.ok))
-        return false;
-    const by = new Map();
-    for (const x of h) {
-        const s = by.get(x.code) || new Set();
-        s.add(x.ok);
-        by.set(x.code, s);
-    }
-    return [...by.values()].some((s) => s.size === 2);
-}
-
-export function releaseQuarantine(passed, at, why) {
-    const names = new Set(passed), out = [];
-    for (const f of Object.keys(S.specHist)) {
-        if (!names.has(sbase(f)) || !isFlaky(f))
-            continue;
-        const lastFail = Math.max(0, ...S.specHist[f].filter((x) => !x.ok).map((x) => x.at));
-        if (at <= lastFail)
-            continue;
-        S.specHist[f] = [{ at, ok: true, job: why, code: why }];
-        out.push(f);
-    }
-    if (out.length) {
-        saveJson(SPEC_HIST_FILE, S.specHist);
-        console.log("из карантина (" + why + "):", out.join(", "));
-    }
-    return out;
+    return !!quarantine[f]?.active;
 }
 
 export function flakyList() {
-    return Object.keys(S.specHist).filter(isFlaky).map((f) => {
-        const h = S.specHist[f];
-        return { spec: f, fails: h.filter((x) => !x.ok).length, runs: h.length, last: h[h.length - 1].at };
+    return Object.keys(quarantine).filter(isFlaky).map((f) => {
+        const h = S.specHist[f] || [], q = quarantine[f];
+        return { spec: f, fails: h.filter(x => !x.ok).length, runs: h.length, last: q.last,
+            since: q.since, lastFail: q.lastFail, green: q.green, confirmed: confirmed(f),
+            overdue: Date.now() - q.since >= 7 * DAY, action: q.action || "" };
     });
 }
 
@@ -567,7 +564,7 @@ export function autoRetry(job) {
             });
         return;
     }
-    runTask(job.tree, job.task, si.make(mine), "автоповтор упавших спек", { retryOf: job.id }).catch((e) => console.error("автоповтор:", e.message));
+    runTask(job.tree, job.task, si.make(mine), "автоповтор упавших спек", { retryOf: job.id, targetMachine: job.targetMachine }).catch((e) => console.error("автоповтор:", e.message));
 }
 
 // ───────────────────────────── учёт по спекам ─────────────────────────────

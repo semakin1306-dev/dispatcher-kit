@@ -1656,6 +1656,27 @@ const REM_CFG = () => PROJECT.release.reminders || { prodRe: "", checkSec: 120 }
 const PROD_ON = () => !!PROJECT.repo.upstream.main;
 export function loadReminders() {
     S.reminders = readJson(REM_FILE, []) || [];
+    if (jobList()?.length) archiveStandReminders();
+}
+
+// Храним историю. Не списываем шаги прода, пробы и незавершённые запуски.
+export function archiveStandReminders() {
+    const dep = lastStand();
+    if (!dep?.endedAt) return;
+    const ids = [];
+    for (const r of S.reminders) {
+        if (r.status !== "wait" || remStage(r) !== "stand" || r.prod || r.check || !(r.at < dep.endedAt)) continue;
+        const j = r.jobId && jobList().find(x => x.id === r.jobId);
+        if (j && (!FINAL.includes(j.status) || j.endedAt >= dep.endedAt)) continue;
+        r.status = "dismissed";
+        r.dismissedAt = Date.now();
+        r.dismissedByDeploy = dep.id;
+        ids.push(r.id);
+    }
+    if (ids.length) {
+        saveRem();
+        logEvent("reminder.archived", { deploy: dep.id, ids });
+    }
 }
 const remId = () => "r" + Date.now().toString(36) + S.reminders.length;
 
@@ -1739,11 +1760,16 @@ export function remJobDone(job) {
 
 const lastProd = () => [...jobList()].reverse().find((j) => j.task === "release" && j.status === "ok");
 
-export function remindersPublic() {
+export function remindersPublic(epic = "") {
+    const visible = (r) => {
+        if (!epic || remStage(r) === "prod") return true;
+        const owners = remSources(r).map(epicOfKey).filter(Boolean);
+        return !owners.length || owners.includes(epic);
+    };
     const dep = lastStand(), rel = lastProd();
     const slotTree = (k) => snapNow() && snapNow().trees.find((x) => x.key === k && x.kind === "slot");
     // напоминание волны появляется после её влива: до того это черновая заметка агента (источников несколько — хватит одного)
-    return S.reminders.filter((r) => r.status !== "dismissed").filter((r) => r.status === "done" || remSources(r).some((k) => {
+    return S.reminders.filter((r) => r.status !== "dismissed" && visible(r)).filter((r) => r.status === "done" || remSources(r).some((k) => {
         const t = slotTree(k);
         return !t || !!t.merge;
     })).slice(-40).map((r) => {
@@ -1892,6 +1918,8 @@ export async function remindersOp(b) {
     }
     if (!r)
         return { code: 404, body: { error: "нет такого напоминания" } };
+    if (r.status === "dismissed" && op !== "dismiss")
+        return { code: 409, body: { error: "напоминание уже в архиве" } };
     if (op === "run") {
         const dep = lastStand();
         const stale = !!(dep && r.status === "wait" && ((r.deploySha && (dep.sha || dep.treeSha) && r.deploySha !== (dep.sha || dep.treeSha)) || r.at < (dep.endedAt || 0)));

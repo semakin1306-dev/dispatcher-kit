@@ -88,7 +88,8 @@ import { loadTrains } from "./trains.mjs"
 import { loadSlotDone } from "./slot-done.mjs"
 import { RETRO_AUTO_MS, loadRetro, retroAuto } from "./retro.mjs"
 import { hygieneRefresh } from "./worktree-hygiene.mjs"
-import { flushRuns, killTree, loadRuns, procs, pumpAll, requeueInterrupted, runsSeen, save, sweepPhantomStations } from "./runner.mjs"
+import { quarantineTick } from "./quarantine.mjs"
+import { enqueue, flushRuns, killTree, loadRuns, procs, pumpAll, queues, requeueInterrupted, runsSeen, save, sweepPhantomStations } from "./runner.mjs"
 import { kick, rebuildFresh, snapNow, startSnapshotLoop } from "./snapshot.mjs"
 import { loadStationMarks, loadSummaries, planExists } from "./stations.mjs"
 import { TREES, applyEpics, epicOfKey, epicSlots, openEpics, orchKey, viewEpic } from "./trees.mjs"
@@ -470,6 +471,10 @@ if (!DRY)
             }
     }, 120000).unref()
 loadSpecHist()
+if (!DRY) setInterval(() => {
+    const idle = () => !drainState() && ![...agents.values()].some(a => !a.dead && a.busy);
+    quarantineTick(idle, enqueue).catch(e => console.error("карантин:", e.message))
+}, 60000).unref()
 // первый запуск: история спек из уже сохранённых логов, иначе карантин стартовал бы пустым
 setTimeout(() => {
     if (Object.keys(specHistMap()).length) return
@@ -597,7 +602,7 @@ function stagingLostWatch() {
 setTimeout(() => { try { stagingLostWatch() } catch (e) { console.error("сторож staging:", e.message) } }, 120000).unref()
 setInterval(() => { try { stagingLostWatch() } catch (e) { console.error("сторож staging:", e.message) } }, 15 * 60000).unref()
 setTimeout(() => kickStalled("после запуска диспетчерской"), 45000).unref()
-setInterval(pumpAll, 15000).unref()
+setInterval(() => { if (Object.values(queues).some(q => q.length)) pumpAll() }, 2000).unref()
 
 // ── автовыкат стенда: когда все слоты с работой дошли до staging ──
 // Владелец 05.12.2026: «когда первая волна вагончиков со всех слотов дошла — стенд выкатывается, дальше приёмка».

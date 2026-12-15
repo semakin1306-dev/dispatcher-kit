@@ -3,13 +3,13 @@
 import { FOCUS, IN, OPEN, OPENCHAT, PENDING, S, SEL, SELK, setState } from "./state.js";
 import { wagonColor } from "./wagon-color.js";
 import { regressButtonState } from "./regress-view.js"; // BL-0087: пока агент правит красный регресс, перепрогон не предлагаем
-import { backText, stageGlyph, stageHint, stationMarks } from "./station-rules.js"; // 04.12: возврат вагона назад и снятые вручную станции
+import { liveStations, wagonPosition, stationActivity, nextEarlyCheck, backText, stageGlyph, stageHint, stationMarks } from "./station-rules.js"; // 04.12: возврат вагона назад и снятые вручную станции
 import { $, branchLabel, commitBusy, agentIcon, agentState, dur, esc, gateTasks, hasMain, ICON, modOn, runWhen, smart, SPIN, testTasks, toast } from "./core.js";
 import { press } from "./render.js";
 import { manyMsg, runMany } from "./run.js";
 import { inKey, inVal, lastJob, lastJobIn, lastJobOf, treeOf } from "./data.js";
 import { adviceUi, progBar, shortInput, suiteListHTML } from "./tasks.js";
-import { SIDEBAR } from "./chat.js";
+
 import { drawOrderLinks, orderMapHtml } from "./ordermap.js";
 import { ganttHtml, modeSeg, orderMode } from "./gantt.js";
 
@@ -118,11 +118,19 @@ function stagingLine() {
     const P = S.pipeline, sv = P.stagingVsOrigin || [0, 0], gates = gateTasks(), sec = lastJobOf("orchestrator-staging", gates), ot = S.trees.find((t) => t.kind === "orch"), sf = P.stagingFolder || {};
     const ec = ot ? (ot.dirtyTracked || 0) + (ot.dirtyUntracked || 0) : 0, up = P.upStaging || "remote", rel = modOn("release");
     const deploys = rel && S.jobs.some((x) => x.task === "deploy-staging");
-    return `<div class="ln" style="--c:var(--accent)"><div class="top">
-    <div class="who"><div class="n"><i></i>⎇ ${esc(branchLabel("staging"))} · основная линия</div><div class="br" title="Основная папка проекта всегда стоит на staging">staging @ ${esc(P.staging)}</div>
+    const open = OPEN.has("__staging"), sm = S.shard;
+    const stale = sm && P.staging && !String(sm.sha || "").startsWith(P.staging);
+    return `<div class="ln compact-main" style="--c:var(--accent)">
+    <div class="main-head"><b title="${esc(branchLabel("staging") + " · " + P.staging)}">Staging</b>
+      ${stale && modOn("machines") ? '<span class="sub">Прогон устарел</span>' : ""}
+      <span class="sp"></span>
+      ${!open && gates.length ? '<button class="sm" data-act="stg-sec">Гарды</button>' : ""}
+      ${!open && modOn("machines") ? '<button class="sm" data-act="shardopen">Полный прогон</button>' : ""}
+      ${!open && rel ? '<button class="sm" data-act="pl" data-action="deploy-staging">Выкатить стенд…</button>' : ""}
+      <button class="sm ghost" data-act="toggle" data-tree="__staging" aria-expanded="${open}">${open ? "Свернуть ▲" : "Подробнее ▼"}</button></div>
+    ${stagingTrack()}<div id="standfx" class="inline"></div>${open ? `<div class="top">    <div class="who"><div class="n"><i></i>⎇ ${esc(branchLabel("staging"))} · основная линия</div><div class="br" title="Основная папка проекта всегда стоит на staging">staging @ ${esc(P.staging)}</div>
       <div class="chips">${sv[1] ? `<span class="chip queued" title="Локальный staging впереди ${esc(up)}">↑${sv[1]} не запушено</span>` : ""}${sv[0] ? `<span class="chip queued" title="${esc(up)} впереди локального: сначала git fetch">↓${sv[0]} ${esc(up)} впереди</span>` : ""}${!sv[0] && !sv[1] ? `<span class="chip ok">= ${esc(up)}</span>` : ""}${rel && hasMain() ? `<span class="chip" title="Волн в поезде к выкату в прод">🚂 ${P.unreleased}</span>` : ""}${sf.dirtyTracked ? `<span class="chip queued" title="Изменённых файлов в основной папке staging">✎ ${sf.dirtyTracked}</span>` : ""}${P.invariantOk || !hasMain() ? "" : '<span class="chip fail">main не предок staging!</span>'}</div></div>
-    <div class="orchrow">Сюда вливаются все волны, поэтому гарды${rel ? " и выкат стенда" : ""} живут здесь. Оркестратор работает в боковой панели, отдельной линии у него нет.</div>
-    <div class="acts">${gates.length ? `<span ${sec ? `data-act="log" data-id="${sec.id}" style="cursor:pointer"` : ""}>${chipOf(sec, "stg-sec")}</span><button class="sm primary ${PENDING.has("stg-sec") ? "busy" : ""}" data-act="stg-sec" title="Задачи-гейты проекта на самом staging: ${esc(gates.join(", "))}">${PENDING.has("stg-sec") ? SPIN : "▶"} Гарды</button>` : ""}${shardChip()}${rel ? `<button class="sm" data-act="pl" data-action="deploy-staging">Выкатить стенд…</button>` : ""}${deploys ? `<button class="sm" data-act="standfx" title="Станции выката и паровоз с волнами">🚂 Экран выката</button>` : ""}${ot ? `<button class="sm" data-act="changes" data-tree="${esc(ot.key)}" title="Изменения в папке эпика (планы, сводка эпика): их тоже надо коммитить">📝 Эпик${ec ? ` <span class="chip queued">${ec}</span>` : ""}</button>` : ""}<button class="sm ghost" data-act="toggle" data-tree="__staging">${OPEN.has("__staging") ? "Свернуть ▲" : "Подробнее ▼"}</button></div></div>${stagingTrack()}<div id="standfx" class="inline"></div>${OPEN.has("__staging") ? stagingBody() : ""}</div>`;
+    <div class="acts">${gates.length ? `<span ${sec ? `data-act="log" data-id="${sec.id}" style="cursor:pointer"` : ""}>${chipOf(sec, "stg-sec")}</span><button class="sm primary ${PENDING.has("stg-sec") ? "busy" : ""}" data-act="stg-sec" title="Задачи-гейты проекта на самом staging: ${esc(gates.join(", "))}">${PENDING.has("stg-sec") ? SPIN : "▶"} Гарды</button>` : ""}${shardChip()}${rel ? `<button class="sm" data-act="pl" data-action="deploy-staging">Выкатить стенд…</button>` : ""}${deploys ? `<button class="sm" data-act="standfx" title="Станции выката и паровоз с волнами">🚂 Экран выката</button>` : ""}${ot ? `<button class="sm" data-act="changes" data-tree="${esc(ot.key)}" title="Изменения в папке эпика (планы, сводка эпика): их тоже надо коммитить">📝 Эпик${ec ? ` <span class="chip queued">${ec}</span>` : ""}</button>` : ""}</div></div>${stagingBody()}` : ""}</div>`;
 }
 
 function stagingTrack() {
@@ -135,17 +143,23 @@ function stagingTrack() {
     const sj = [...S.jobs].reverse().find((j) => j.task === "deploy-staging"), deploying = sj && ["queued", "waiting", "running"].includes(sj.status);
     const st0 = [
         { id: "stg", label: "В staging · " + all.length, done: true, fixed: true, hint: "вагонов эпика в staging: " + all.length },
-        { id: "guards", label: "Гарды staging", done: !!sec && sec.status === "ok", fixed: true, hint: sec ? "гарды на staging: " + sec.status + " (" + sec.id + ")" : "гарды на staging ещё не гоняли" },
+        { id: "guards", label: "Гарды staging", done: P.guardsCurrent === true, fixed: true, hint: !P.guardsCurrent ? "Нет подтверждения на текущем staging" : sec ? "гарды на staging: " + sec.status + " (" + sec.id + ")" : "гарды на staging ещё не гоняли" },
         { id: "shard", label: "Полный прогон", done: !!shardSame && sm.passed === true, fixed: true, hint: !sm ? "полного прогона staging не было" : shardSame ? "на нынешнем коммите: ✓ " + sm.ok + (sm.fail ? " ✗ " + sm.fail : "") : "прогон был на другом коммите staging" },
         { id: "stand", label: "Выкат на стенд", done: !wait.length && !deploying, fixed: true, hint: deploying ? "выкат идёт (" + sj.id + ")" : wait.length ? "ждут выката: " + wait.map((x) => x.w.wave).join(", ") : "все вагоны staging на стенде" },
         { id: "accept", label: "Приёмка", done: !wait.length && !inAcc.length, fixed: true, hint: inAcc.length ? "на приёмке: " + inAcc.map((x) => x.w.wave).join(", ") : "приёмка пройдена у всех вагонов на стенде" },
         { id: "prod", label: "В проде", done: false, fixed: true, hint: "выкат в прод — только по слову владельца" },
     ];
+    const live = j => j && ["running", "queued", "waiting"].includes(j.status) ? j.status : "";
+    st0[1].activity = live(sec);
+    st0[2].activity = sm?.status === "prep" ? "queued" : live(sm);
+    st0[3].activity = live(sj);
+    st0[4].activity = live(S.jobs.find(j => ["accept-run", "accept-shard"].includes(j.task) && live(j) &&
+        j.accWaves?.some(k => all.some(({ w }) => k === w.wave || k.endsWith("#" + w.wave)))));
     const st = st0.filter((x) => (x.id !== "shard" || modOn("machines")) && (x.id !== "accept" || modOn("accept")) && (x.id !== "prod" || hasMain()));
     const tc = (x) => `<span class="tcar" data-act="wagonplan" data-tree="${esc(x.t.key)}" data-wave="${esc(x.w.wave)}" style="--w:${wagonColor(x.w.wave, x.t.wagons)}" title="${esc(x.w.wave + " · " + (x.w.title || "") + "\n" + x.t.tag + " · " + (x.w.label || ""))}">${esc(x.w.wave)}<i></i></span>`;
     const T = { key: "orchestrator-staging", color: "#e0663a" };
     const consist = `<span class="tcars">${wait.slice().reverse().map(tc).join("")}</span>${locoSvg(T, deploying ? "busy" : "warm")}`;
-    const store = onStand.length ? `<div class="tqueue"><span class="tstg" title="Вагоны эпика, уже выкаченные на стенд: ждут приёмки или выката в прод"><span class="wgh">на стенде:</span><span class="tqrail">${onStand.map(tc).join("")}</span></span></div>` : "";
+    const store = OPEN.has("__staging") && onStand.length ? `<div class="tqueue"><span class="tstg" title="Вагоны эпика, уже выкаченные на стенд: ждут приёмки или выката в прод"><span class="wgh">на стенде:</span><span class="tqrail">${onStand.map(tc).join("")}</span></span></div>` : "";
     return `<div class="trains2 stgtrain" style="--c:#e0663a;--ncars:${Math.min(wait.length, 6)}">${trackRow(T, st, { id: "main", running: !!deploying, queued: false, loco: consist, locoCls: "tloco" })}${store}</div>`;
 }
 
@@ -420,38 +434,42 @@ function track(t) {
     const st0 = stagesOf(t), far = farOf(t), cur = far + 1;
     // 04.12: вагон мог вернуться назад (правки после проверок) — станции после него помечаем «пройдено раньше»,
     // снятые вручную — «снято вручную», иначе зелёная галочка на «Тестах» при вагоне на «Коде» читается как поломка
-    const marks = stationMarks(st0, cur), st = marks;
-    const back = backText(st0, cur), curLabel = (st[cur] || {}).label || "";
+    const marks = stationMarks(st0, cur);
+    const back = backText(st0, cur), curLabel = (marks[cur] || {}).label || "";
     // На вагоне — номер волны (WV-…), а не номер слота: слот виден по названию станции и подписи дерева.
     // Номер волны: у поездов он в wagon, у обычных слотов — в wave (wv-1224 → WV-1224); тег слота (П1) — запасной.
     const wave = String(t.wave || "").replace(/^wv-?/i, "").toUpperCase();
     const tag = String(t.wagon || (wave ? "WV-" + wave : "") || t.tag || "");
-    // Приёмка волны идёт общей задачей проекта (accWaves — ключ вагона «дерево#WV-…»), а не задачей дерева:
-    // станция «Приёмка» тоже живая (крутится «идёт прогон»), пока прогон этой волны на машине.
-    const accJobs = (S.jobs || []).filter((j) => (j.task === "accept-run" || j.task === "accept-shard") && (j.accWaves || []).some((k) => k === t.key || k === tag || k.endsWith("#" + tag)));
-    const running = accJobs.some((j) => j.status === "running") || S.jobs.some((j) => j.tree === t.key && j.status === "running");
-    const queued = !running && (S.jobs.some((j) => j.tree === t.key && ["queued", "waiting"].includes(j.status)) || accJobs.some((j) => ["queued", "waiting"].includes(j.status)));
+    const active = stationActivity(t, S.jobs, marks, gateTasks(), testTasks(), tag, S.tasks, S.stations?.beforeBuild);
+    if (S.agents?.[t.key]?.busy && marks[cur]?.id === "impl") active.set("impl", { status: "running", label: "Агент работает" });
+    const st = liveStations(marks, active, S.stations?.beforeBuild, S.tasks), current = st.indexOf(marks[cur]);
+    const position = wagonPosition(st, current, active);
     return `<div class="track" data-k="${esc(t.key)}" style="--c:${t.color}">${st.map((x, k) => {
-        const cls = [x.done ? "done" : "", x.q ? "q" : "", k === cur ? "cur" : "", !x.done && k < far ? "skip" : "", x.behind ? "behind" : "", x.cancelled ? "cancel" : "", x.optional ? "na" : "", running && k === cur ? "run" : "", queued && k === cur ? "qd" : "", k === cur && far >= 0 ? "reach" : ""].join(" ");
-        const tip = `${x.label}: ${stageHint(x, curLabel)}\nКлик: ${x.source === "manual" ? "вернуть автоматическую отметку" : x.done ? "снять отметку вручную" : "отметить пройденной вручную"}`;
-        // На станции стоит вагон волны, как в ленте «В staging»: тот же вагон и тот же цвет по номеру волны.
-        // Сцен станции (кран, пульс точки, крутящиеся колёса) нет: вагон просто стоит у станции и переезжает к следующей.
-        const busy = running || ((S.agents || {})[t.key] || {}).busy;
-        const here = k === cur;
+        const job = active.get(x.id), running = job?.status === "running", queued = !!job && !running;
+        const original = marks.indexOf(x);
+        const failed = !job && x.id === "guards" && !x.done && ["fail", "red"].includes(t.verdict?.guards);
+        const state = failed ? "Гарды не пройдены" : running ? (job.count > 1 ? "В работе: " + job.count : "В работе") : queued ? "В очереди" : "";
+        const cls = [failed ? "guard-fail" : "", x.done ? "done" : "", x.q ? "q" : "", k === position ? "cur" : "", !job && !x.done && original < far ? "skip" : "",
+            !job && x.behind ? "behind" : "", !job && x.cancelled ? "cancel" : "", !job && x.optional ? "na" : "", running ? "run" : queued ? "qd" : "", original === cur && far >= 0 ? "reach" : ""].join(" ");
+        const details = (job?.list || []).map(j => [j.status === "running" ? "Идёт" : "В очереди", j.label, j.id, j.waitReason].filter(Boolean).join(" · "));
+        const action = x.transient ? `data-act="log" data-id="${esc(job.id)}"` : 'data-act="stage"';
+        const tip = [x.label, ...details, !job && stageHint(x, curLabel), x.transient ? "Открыть лог" : "Открыть станцию"].filter(Boolean).join("\n");
+        const busy = active.size || S.agents?.[t.key]?.busy;
+        const here = k === position;
         // Крайние станции: вагон сдвигаем внутрь, иначе карточка с overflow:hidden обрезает его по краю.
         const edge = k === 0 ? " edge-l" : k === st.length - 1 ? " edge-r" : "";
-        const backMark = here && back ? `<span class="wagback" title="${esc(back)}">↩ назад</span>` : "";
+        const backMark = here && position === current && back ? `<span class="wagback" title="${esc(back)}">↩ назад</span>` : "";
         const wagon = here
             ? backMark + `<span class="wagchip${edge}" style="--w:${wagonColor(tag, t.wagons)}" title="${esc(tag + (busy ? ": в работе" : ": ждёт действия") + (back ? " · " + back : ""))}"><b>${esc(tag)}</b></span>`
             : "";
-        return `<button class="st ${cls}" data-act="stage" data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${wagon}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d">${stageGlyph(x)}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !x.done && k < far && !x.cancelled ? " ?" : ""}</span></button>`;
+        return `<button class="st ${cls}" aria-label="${esc([x.label, state].filter(Boolean).join(", "))}" ${action} data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${wagon}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d">${running ? (job.count > 1 ? job.count : "") : queued ? "◷" : failed ? "!" : stageGlyph(x)}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !job && !x.done && original < far && !x.cancelled ? " ?" : ""}</span></button>`;
     }).join("")}</div>`;
 }
 
 function trackRow(t, st, { id, running, queued, loco, locoCls = "" }) {
     const far = st.reduce((m, x, i) => (x.done ? i : m), -1), open = st.findIndex((x) => !x.done && !["plan", "red"].includes(x.id)), cur = open < 0 ? st.length : open, locoAt = Math.min(cur, st.length - 1);
     return `<div class="track maintrack" data-k="${esc(t.key + "|" + id)}" style="--c:${t.color}">${st.map((x, k) => {
-        const cls = [x.done ? "done" : "", x.q ? "q" : "", k === cur ? "cur" : "", !x.done && k < far ? "skip" : "", running && k === cur ? "run" : "", queued && k === cur ? "qd" : "", k === cur && far >= 0 ? "reach" : ""].join(" ");
+        const cls = [x.done ? "done" : "", x.q ? "q" : "", k === cur ? "cur" : "", !x.done && k < far ? "skip" : "", x.activity === "running" ? "run" : x.activity ? "qd" : "", k === cur && far >= 0 ? "reach" : ""].join(" ");
         const lc = k === locoAt && loco ? `<span class="loco ${locoCls} ${running ? "go" : ""}" title="${running ? "едет: идёт прогон или работает агент" : "стоит: ждёт действия"}">${loco}</span>` : "";
         const tip = x.fixed ? `${x.label}: ${x.hint}` : `${x.label}: ${x.hint}\nКлик: ${x.source === "manual" ? "вернуть автоматическую отметку" : x.done ? "снять отметку вручную" : "отметить пройденной вручную"}`;
         return `<button class="st ${cls}" ${x.fixed ? "" : `data-act="stage" data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}"`} title="${esc(tip)}">${lc}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d">${x.done ? "✓" : x.q ? "?" : ""}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !x.done && k < far ? " ?" : ""}</span></button>`;
@@ -460,7 +478,7 @@ function trackRow(t, st, { id, running, queued, loco, locoCls = "" }) {
 
 const WG_TONE = { work: "в работе у агента", check: "на проверках / ждёт влива", done: "влит в staging", depot: "в очереди", wait: "ждёт другой поезд" };
 
-function trainQueue(t) {
+function trainQueue(t, short = false) {
     const all = t.wagonsView || [];
     if (!all.length)
         return `<div class="trains2" style="--c:${t.color}"><div class="tqueue"><span class="wgh mute">вагонов нет: волна в поезд — epic.mjs add-wagon --train ${esc(t.tag)}</span></div></div>`;
@@ -481,8 +499,8 @@ function trainQueue(t) {
     const started = (w) => w.tone === "done" || w.commits > 0 || w.wave === t.issued;
     const done = all.filter((w) => w.tone === "done"), cur = all.find((w) => w.tone !== "done" && started(w)), queue = all.filter((w) => w.tone !== "done" && w !== cur);
     return `<div class="trains2" style="--c:${t.color}"><div class="tqueue">
-    ${done.length ? `<span class="tstg" title="Вагоны, уже влитые в staging: ждут выката на стенд и приёмки, повторно не гоняются"><span class="wgh">в staging:</span><span class="tqrail stg">${done.map((w) => car(w)).join("")}</span></span>` : ""}
-    ${cur ? `<span class="wgh">${esc(WG_TONE[cur.tone] || "в работе")}:</span><span class="tqrail">${car(cur)}</span>` : ""}
+    ${!short && done.length ? `<span class="tstg" title="Вагоны, уже влитые в staging: ждут выката на стенд и приёмки, повторно не гоняются"><span class="wgh">в staging:</span><span class="tqrail stg">${done.map((w) => car(w)).join("")}</span></span>` : ""}
+    ${!short && cur ? `<span class="wgh">${esc(WG_TONE[cur.tone] || "в работе")}:</span><span class="tqrail">${car(cur)}</span>` : ""}
     ${queue.length ? `<span class="wgh">очередь:</span><span class="tqrail" data-dnd-tree="${esc(t.key)}" title="Вагоны идут строго по одному: следующий уйдёт агенту, когда вагон ветки вольётся в staging; перетащите не начатый вагон, чтобы сменить порядок">${queue.map((w) => car(w, !started(w))).join("")}</span>` : ""}
   </div></div>`;
 }
@@ -519,7 +537,7 @@ export function jobCarsHtml(t, w) {
 function autoTrainSwitch(t) {
     const all = !!(S.settings && S.settings.autoTrain), off = !!(S.settings && S.settings.autoTrainOff && S.settings.autoTrainOff[t.key]), on = all && !off;
     const tip = !all ? "Автопоезд выключен для всех веток в панели настроек" : on ? "Автопоезд этой ветки едет сам: сборка → гарды → тесты → ревью → регресс → коммит" + (t.train ? "; у поезда — и следующий вагон после влива" : "") + ". Клик — выключить" : "Автопоезд этой ветки выключен: станции, коммит, влив" + (t.train ? " и следующий вагон" : "") + " — вручную. Клик — включить и поехать с первой непройденной станции";
-    return `<button class="sm atsw ${on ? "on" : ""} ${PENDING.has("autochain|" + t.key) ? "busy" : ""}" data-act="autochain" data-tree="${esc(t.key)}" data-on="${on ? 0 : 1}" ${all ? "" : "disabled"} title="${esc(tip)}"><span class="knob"></span>Автопоезд ${on ? "вкл" : "выкл"}</button>`;
+    return `<button aria-label="${esc(tip)}" class="sm atsw ${on ? "on" : ""} ${PENDING.has("autochain|" + t.key) ? "busy" : ""}" data-act="autochain" data-tree="${esc(t.key)}" data-on="${on ? 0 : 1}" ${all ? "" : "disabled"} title="${esc(tip)}"><span class="knob"></span>Автопоезд ${on ? "вкл" : "выкл"}</button>`;
 }
 
 function testRow(t, task, preset) {
@@ -550,24 +568,13 @@ function suitesHTML(t, kind, task, input) {
     return `<details class="suites"><summary>сьютов ${e.total || e.list.length}: <span style="color:var(--good)">✓ ${c.ok}</span>${c.fail ? ` · <span style="color:var(--bad)">✗ ${c.fail}</span>` : ""}${c.stale ? ` · <span style="color:var(--warn)">⟳ ${c.stale}</span>` : ""}${c.inherited ? ` · ≈ ${c.inherited}` : ""}${c.unknown ? ` · ? ${c.unknown}` : ""}</summary>${redo.length ? `<div style="margin:4px 0"><button class="sm primary" data-act="specrun" data-tree="${esc(t.key)}" data-fam="${esc(e.fam)}" data-specs="${esc(redo.join(","))}" title="Только красные, задетые правкой и без результата">▶ красные и устаревшие (${redo.length})</button></div>` : ""}${rows}</details>`;
 }
 
-function chatBtn(t) {
-    const ag = (S.agents || {})[t.key] || {}, orch = t.kind === "orch", on = orch ? SIDEBAR : OPENCHAT.has(t.key);
-    const badge = ag.pending ? ' <span class="bdg p" title="агент ждёт разрешения"></span>' : ag.busy ? ' <span class="bdg" title="агент работает"></span>' : ag.running ? ' <span class="mute">●</span>' : "";
-    return `<button class="sm ${on ? "primary" : ""}" data-act="chat" data-tree="${esc(t.key)}" title="${orch ? "Чат оркестратора в левой панели" : "Чат агента этого слота под линией"}">💬 Чат${badge}</button>`;
-}
-
-function buildBtn(t) {
-    if (t.kind !== "slot" || t.readOnly)
-        return "";
-    const pk = "run|" + t.key + "|build", busy = PENDING.has(pk), bj = lastJob(t.key, "build"), bs = jobsState(t, ["build"]);
-    const bv = t.verdict && t.verdict.build;
-    const state = t.buildNeeded === false ? "не нужна" : bv === "ok" ? "✓" : bv === "stale" ? "⟳" : bv === "fail" || (bj && bj.status === "fail") ? "✗" : "";
-    return `<button class="sm ${stLook(bs, t.buildNeeded === false ? "notneeded" : bv || (bj && bj.status === "fail" ? "fail" : "")).cls} ${busy ? "busy" : ""}" data-act="run" data-tree="${esc(t.key)}" data-task="build" title="${esc(t.buildNeeded === false ? "В ветке нет изменений в путях областей со сборкой — собирать нечего" : "Соберёт: " + (t.buildWhat || "—") + ". Тесты области берут собранный код: без сборки они исполняют старый.")}">${busy ? SPIN + " Сборка" : bs.run || bs.q ? stateLabel(bs, "Сборка", "") : "🔨 Сборка"}${!bs.run && !bs.q && state ? ` <span class="chip ${state === "✗" ? "fail" : state === "✓" ? "ok" : state === "⟳" ? "queued" : ""}" ${state === "⟳" ? `title="${esc((t.verdict && t.verdict.bnote) || "")}"` : ""}>${state}</span>` : ""}</button>`;
-}
-
-function changesBtn(t) {
-    const n = t.dirtyTracked + t.dirtyUntracked;
-    return `<button class="sm" data-act="changes" data-tree="${esc(t.key)}" title="Что изменено в папке слота, дифф и коммит">📝 Изменения${n ? ` <span class="chip queued">${n}</span>` : t.ahead ? ` <span class="chip">↑${t.ahead}</span>` : ""}</button>`;
+export function earlyCheckBtn(t, stageId = "") {
+    const stage = nextEarlyCheck(t, S.tasks);
+    if (!stage || (stageId && stage.id !== stageId)) return "";
+    const st = jobsState(t, [stage.id]), pending = PENDING.has("run|" + t.key + "|" + stage.id);
+    const busy = pending || st.run || st.q, label = esc(stage.label);
+    const text = pending ? SPIN + " " + label : stateLabel(st, label, "▶ Запустить " + label.toLowerCase());
+    return `<button class="sm ${busy ? "" : "primary"}" data-act="run" data-tree="${esc(t.key)}" data-task="${esc(stage.id)}" ${busy ? "disabled" : ""}>${text}</button>`;
 }
 
 function runsCol(t) {
@@ -654,13 +661,15 @@ function line(t) {
         return provLine(t);
     const orch = t.kind === "orch", open = OPEN.has(t.key) || (!orch && OPENCHAT.has(t.key)), n = orch ? null : nextStep(t);
     const ws = waveState(t), wv = t.verdict && t.verdict.tests, green = wv === "green", stc = stagesOf(t)[farOf(t) + 1], curId = stc ? stc.id : "";
-    const stageBtn = curId === "review" ? reviewBtn(t) + reviewCommitBtn(t) : curId === "guards" ? (() => {
-        const gs = jobsState(t, gateTasks());
-        return `<button class="sm ${stLook(gs, t.verdict && t.verdict.guards).cls} ${PENDING.has("rungards|" + t.key) ? "busy" : ""}" data-act="rungards" data-tree="${esc(t.key)}" title="${esc("Задачи-гейты проекта: " + gateTasks().join(", "))}">${PENDING.has("rungards|" + t.key) ? SPIN + " Гарды " + unitOf(t) : stateLabel(gs, "Гарды " + unitOf(t), stLook(null, t.verdict && t.verdict.guards).ic + " Гарды " + unitOf(t))}</button>`;
-    })() : curId === "commit" && t.dirtyTracked ? `<button class="sm primary ${commitBusy(t.key) ? "busy" : ""}" data-act="agentcommit" data-tree="${esc(t.key)}" title="Агент слота сам напишет подпись и сделает коммит">${commitBusy(t.key) ? SPIN : "⎇"} Коммит</button>` : curId === "regress" ? regressBtn(t) : readyStg(t) ? stgBtn(t) : "";
+    const gateState = jobsState(t, gateTasks());
+    const offerGuards = curId === "guards" && !stc.done && !orch && !t.readOnly && !t.archived && !t.verdict?.merged &&
+        gateTasks().length && !gateState.run && !gateState.q;
+    const failedGate = offerGuards && ["fail", "red"].includes(t.verdict?.guards) && lastJobOf(t.key, gateTasks());
+    const reason = failedGate && /guard:[\w-]+/.exec(failedGate.summary || "")?.[0];
+    const stageBtn = curId === "review" ? reviewBtn(t) + reviewCommitBtn(t) : curId === "commit" && t.dirtyTracked ? `<button class="sm primary ${commitBusy(t.key) ? "busy" : ""}" data-act="agentcommit" data-tree="${esc(t.key)}" title="Агент слота сам напишет подпись и сделает коммит">${commitBusy(t.key) ? SPIN : "⎇"} Коммит</button>` : curId === "regress" ? regressBtn(t) : readyStg(t) ? stgBtn(t) : "";
     const presetsBtn = (t.presets.length || curId === "tests") ? `<button class="sm ${stLook(ws, wv).cls} ${PENDING.has("runall|" + t.key) ? "busy" : ""}" data-act="runall" data-tree="${esc(t.key)}" title="${esc((green ? "Все тесты волны зелёные на нынешнем коде" + (t.buildNeeded ? ", сборка свежая" : "") + ". Перепрогнать всё равно — Shift+клик.\n" : (t.verdict && t.verdict.note ? t.verdict.note + "\n" : "")) + t.presets.map((p) => S.tasks[p.task].label + (p.input ? " " + p.input : "")).join("\n"))}">${PENDING.has("runall|" + t.key) ? SPIN + " Тесты " + unitOf(t) : ws.run ? SPIN + " Тесты " + unitOf(t) + " · идут" + (ws.q ? ", ещё " + ws.q + " в очереди" : "") : ws.q ? "⏳ Тесты " + unitOf(t) + " · " + (ws.waiting ? "ждут память" : "в очереди" + (ws.pos ? " №" + ws.pos : "")) : stLook(null, wv).ic + " Тесты " + unitOf(t)}</button>` : "";
     const presets = presetsBtn;
-    const mine = S.jobs.filter((j) => j.tree === t.key).slice(-1)[0];
+
     const opts = Object.entries(S.tasks).map(([k, v]) => `<option value="${k}" ${SEL[t.key] === k ? "selected" : ""}>${esc(v.group)} · ${esc(v.label)}</option>`).join("");
     const body = open ? `${n ? `<div class="more next1"><div class="next">Дальше: <b>${esc(n.text)}</b>${n.btn || ""}</div></div>` : ""}<div class="more3">${orch ? "" : `<div class="m3chat"><div class="chatslot" data-key="${esc(t.key)}"></div></div>`}<div class="more m3mid">
       <div class="blk"><h4>${t.train ? "Сборка и тесты вагона " + esc(t.wagon || "") : "Сборка и тесты волны"}</h4>${orch || t.readOnly ? "" : testRow(t, "build")}${t.presets.length ? t.presets.map((p) => testRow(t, p.task, p)).join("") : '<div class="sub">Готовых тестов для слота нет — выберите в «Другом».</div>'}</div>
@@ -672,14 +681,20 @@ function line(t) {
     </div><div class="m3runs">${runsCol(t)}</div></div>` : "";
     return `<div class="ln" style="--c:${t.color}">
     <div class="top">
-      <div class="lhead">
-      <div class="ttl n">${agentIcon(t.color, agentState(t.key), 20)} ${esc(t.tag)} · ${esc(t.title)}</div>
-      <div class="who"><div class="br" title="${esc(t.branch)}">${esc(t.branch)}</div>${summaryRow(t)}</div>
-        <div class="chips pills">${extraChips(t)}${t.tokens && t.tokens.turns ? `<span class="chip" title="${esc("Токены агента за " + (S.tokens && S.tokens.days || 7) + " дн: ходов " + t.tokens.turns + ", вход " + tokShort(t.tokens.in + t.tokens.cr + t.tokens.cw) + ", ответ " + tokShort(t.tokens.out) + ", контекст на ход в среднем " + tokShort(t.tokens.ctxAvg) + ", максимум " + tokShort(t.tokens.ctxMax))}">Σ ${tokShort(t.tokens.tokens)}</span>` : ""}${staleChip(t)}${t.dirtyTracked ? `<span class="chip queued" title="изменённых отслеживаемых файлов">✎ ${t.dirtyTracked}</span>` : ""}${t.dirtyUntracked ? `<span class="chip" title="новых файлов">+${t.dirtyUntracked}</span>` : ""}${mine ? `<span data-act="log" data-id="${mine.id}" style="cursor:pointer" title="${esc(mine.label)}">${chipOf(mine)}</span>` : ""}</div>
-      <div class="acts">${t.hasCode === false && !orch ? (n && n.act === "train-wagon" ? wagonLaunchBtn(t) : "") : buildBtn(t) + presets + stageBtn}${changesBtn(t)}${t.verdict && t.verdict.merged && !(t.train && (t.wagonsView || []).some((w) => w.tone !== "done")) ? `<button class="sm" data-act="archive" data-tree="${esc(t.key)}" title="Ветка влита: убрать папку слота (node_modules, сборка), ветка и запись в реестре останутся">🗄 В архив</button>` : ""}${!orch && !t.readOnly && !(t.verdict && t.verdict.merged) ? autoTrainSwitch(t) : ""}${!orch && !t.readOnly && t.ahead > 0 ? `<button class="sm ghost ${PENDING.has("reset|" + t.key) ? "busy" : ""}" data-act="slotreset" data-tree="${esc(t.key)}" title="Сбросить ветку слота на staging: снять свои коммиты (тег-страховка backup/… на старый коммит), на всех машинах. Сначала покажет план; агент должен быть остановлен, прогонов и несохранённого — нет">↺ Сбросить…</button>` : ""}<button class="sm ghost" data-act="focus" data-tree="${esc(t.key)}" title="Фокус: только эта ветка (клавиша f)">⛶</button><button class="sm ghost" data-act="toggle" data-tree="${esc(t.key)}">${open ? "Свернуть ▲" : "Подробнее ▼"}</button></div>
+      <div class="lhead compact-slot">
+        <div class="ttl n" title="${esc(t.title)}">${agentIcon(t.color, agentState(t.key), 20)}<span>${esc(t.tag)} · ${esc(t.title)}</span></div>
+        ${failedGate?.status === "fail" ? `<button class="sm ghost guard-reason" data-act="log" data-id="${esc(failedGate.id)}"
+            title="${esc(failedGate.summary || "Открыть лог")}">✗ ${esc(reason || "Ошибка гардов")} · ${esc(failedGate.id)}</button>` : ""}
+        ${offerGuards ? `<button class="sm launch-guards" data-act="rungards" data-tree="${esc(t.key)}" ${PENDING.has("rungards|" + t.key) ? "disabled" : ""}
+            title="Запустить гарды" aria-label="Запустить гарды">▶ <span>Запустить </span>гарды</button>` : ""}
+        ${t.tokens && t.tokens.turns ? `<span class="chip" title="${esc("Токены агента за " + (S.tokens && S.tokens.days || 7) + " дн: ходов " + t.tokens.turns + ", вход " + tokShort(t.tokens.in + t.tokens.cr + t.tokens.cw) + ", ответ " + tokShort(t.tokens.out) + ", контекст на ход в среднем " + tokShort(t.tokens.ctxAvg) + ", максимум " + tokShort(t.tokens.ctxMax))}">Σ ${tokShort(t.tokens.tokens)}</span>` : ""}
+        ${!orch && !t.readOnly && !t.verdict?.merged ? autoTrainSwitch(t) : ""}
+        <button class="sm ghost" data-act="toggle" aria-expanded="${open}" data-tree="${esc(t.key)}">${open ? "Свернуть ▲" : "Подробнее ▼"}</button>
       </div>
-      <div class="lrail">${orch ? `<div class="orchrow">Окно оркестратора: эпик, его план, общие файлы. Станций у него нет — это не волна.</div>` : t.train ? track(t) + trainQueue(t) : track(t)}</div>
-    </div>${body}</div>`;
+      <div class="lrail">${orch ? `<div class="orchrow">Окно оркестратора: эпик, его план, общие файлы. Станций у него нет — это не волна.</div>` : track(t) + (!open && t.train && t.wagonsView?.some(w => w.tone !== "done" && !w.commits && w.wave !== t.issued) ? trainQueue(t, true) : "")}</div>
+    </div>${open ? `<div class="more slot-tools"><div class="sub">${esc(t.branch)} ${summaryRow(t)}</div>
+        <div class="chips">${t.hasCode === false && !orch ? (n?.act === "train-wagon" ? wagonLaunchBtn(t) : "") : earlyCheckBtn(t) + presets + stageBtn}${t.verdict && t.verdict.merged && !(t.train && (t.wagonsView || []).some((w) => w.tone !== "done")) ? `<button class="sm" data-act="archive" data-tree="${esc(t.key)}" title="Ветка влита: убрать папку слота (node_modules, сборка), ветка и запись в реестре останутся">🗄 В архив</button>` : ""}</div>
+        ${t.train ? trainQueue(t) : ""}</div>` : ""}${body}</div>`;
 }
 
 export const GROUPS = [["need", "🙋 Нужен ты"], ["work", "⚙ Работает"], ["train", "🚂 В поезде"], ["idle", "⏸ Ждёт или стоит"], ["merged", "✓ Влито"]];
@@ -759,10 +774,4 @@ function reviewBtnRun(t, s) {
     if (!s.run && !s.q && S.settings && S.settings.autoTrain && S.jobs.some((j) => j.tree === t.key && j.task !== "review" && ["running", "queued", "waiting"].includes(j.status)))
         return `<button class="sm qd" data-act="runreview" data-tree="${esc(t.key)}" title="Автопоезд запустит ревью сам, когда закончатся идущие проверки слота (гарды, тесты, регресс). Нажать — запустить сейчас, не дожидаясь">⏳ ${t.train ? "Ревью вагона" : "Ревью"} · после проверок</button>`;
     return `<button class="sm ${stateCls(s, "primary")}" data-act="runreview" data-tree="${esc(t.key)}" title="Отдельная сессия агента без контекста автора, только чтение: смотрит дифф ветки и даёт вердикт ЗА / ВОПРОСЫ / ПРОТИВ (клавиша v)">${stateLabel(s, (t.train ? "Ревью вагона" : "Ревью"), "▶ " + (t.train ? "Ревью вагона" : "Ревью"))}</button>`;
-}
-
-function staleChip(t) {
-    const risk = t.staleRisk || [], cls = !t.behind ? "" : risk.length ? "fail" : "queued";
-    const tip = !t.behind ? "коммитов впереди / позади staging" : "staging ушёл вперёд на " + t.behind + " коммит(ов)" + (risk.length ? ". Те же файлы правил и staging — близок конфликт:\n" + risk.slice(0, 15).join("\n") : "") + (t.ahead ? "\nСвои коммиты есть: подтянуть — влив staging в ветку волны (кнопкой)." : "\nСвоих коммитов нет: диспетчерская перемотает сама.");
-    return `<span class="chip ${cls}" title="${esc(tip)}">↑${t.ahead} ↓${t.behind}${t.behind ? (risk.length ? " ⚠ " + risk.length : "") : ""}</span>${t.behind && (t.ahead || t.dirtyTracked) ? `<button class="sm ${PENDING.has("sync|" + t.key) ? "busy" : ""}" data-act="slotsync" data-tree="${esc(t.key)}" title="${esc("Подтянуть staging в ветку волны: " + (t.ahead ? "влив (коммит слияния только в ветке слота; staging и main не трогаются)" : "перемотка") + ". Конфликт — откат и список файлов агенту.")}">⤓ staging</button>` : ""}`;
 }

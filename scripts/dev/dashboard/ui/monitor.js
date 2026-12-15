@@ -28,8 +28,8 @@ function cpuLoadCompact(y) {
     if (!tasks.length && !top.length)
         return "";
     const tSum = Math.round(tasks.reduce((a, c) => a + c.pct, 0) * 10) / 10;
-    const kv = (name, pct) => `<div class="kv"><span>${esc(name)}</span><b>${pct}%</b></div>`;
-    return `${kv("запущено дашбордом" + (tasks.length ? " (" + tasks.length + ")" : ""), tSum)}${top.map((c) => kv(c.name + (c.n > 1 ? " ×" + c.n : ""), c.pct)).join("")}`;
+    const kv = (name, pct) => `<div class="kv"><span>${esc(name)}</span><b>${Number.isFinite(pct) ? pct + "%" : "—"}</b></div>`;
+    return `${kv("запущено дашбордом" + (tasks.length ? " (" + tasks.length + ")" : ""), tSum)}${top.map((c) => kv(c.name + (c.n > 1 ? " ×" + c.n : ""), c.pct ?? c.cpu ?? "—")).join("")}`;
 }
 
 export const MONOPEN = new Set((() => {
@@ -93,7 +93,8 @@ export function renderMon() {
         const btn = x.unlock ? `<button class="sm primary" data-act="unlock" data-key="${esc(x.keyId)}" title="Откроется окно, фразу вы вводите там: дашборд её не видит">Ввести фразу</button>` : "";
         return `<div class="srow"><span class="dot ${cls}"></span><span class="n">${esc(x.name)}<small>${sub}</small>${btn ? `<div style="margin-top:4px">${btn}</div>` : ""}</span><span class="chip ${bad ? (x.need ? "fail" : "queued") : "ok"}">${label}</span></div>`;
     }).join("");
-    const stackBad = (S.stack || []).filter((x) => x.need && !x.ok).length;
+    const stackBad = (S.stack || []).filter(x => !x.ok).length;
+    const requiredBad = (S.stack || []).some(x => !x.ok && x.need);
     const jr = S.jobs.filter((j) => ["running", "waiting", "queued"].includes(j.status)), jd = S.jobs.filter((j) => ["ok", "fail"].includes(j.status)).slice(-4).reverse();
     const who = (j) => {
         const t = treeOf(j.tree);
@@ -111,6 +112,6 @@ export function renderMon() {
     ${monFold("pc-cpu", "Кто грузит процессор", cpuLoadCompact(y))}
     ${monFold("pc-mem", "Больше всего памяти", top)}</div>
   ${hostCards()}
-  ${stack ? `<div class="mc"><h3><span>Службы</span><span class="chip ${stackBad ? "fail" : "ok"}">${stackBad ? stackBad + " не отвечает" : "всё ок"}</span></h3>${stack}</div>` : ""}
+  ${stack ? `<div class="mc"><h3><span>Службы</span><span class="chip ${requiredBad ? "fail" : stackBad ? "queued" : "ok"}">${stackBad ? "Проблемы · " + stackBad : "всё ок"}</span></h3>${stack}</div>` : ""}
   <div class="mc"><h3><span>Запуски дашборда</span><span class="mute">${jr.length} идёт/ждёт</span></h3><div>${jrows || '<div class="sub">Сейчас ничего не запущено.</div>'}</div></div>`;
 }

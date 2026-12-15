@@ -3,7 +3,7 @@ import { drawer, logAt, logFinal, logPos, PENDING, S, setState, SFX_HIDE, SFX_OP
 import { $, call, dur, durText, esc, ls, md, mdDoc, SPIN, toast } from "./core.js";
 import { render } from "./render.js";
 import { refresh, treeOf } from "./data.js";
-import { chipOf, expandTrainWagons, nextStep, stagesOf } from "./lines.js";
+import { earlyCheckBtn, chipOf, expandTrainWagons, nextStep, stagesOf } from "./lines.js";
 import { cargoHtml, paintFx, railHtml } from "./trainfx.js";
 
 // Этапы выката стенда присылает прогон (stagesDef — [[id, подпись]] из команды выката); без них — один этап «Выкат».
@@ -250,12 +250,13 @@ export function renderStation() {
     const d = STN.data, t = treeOf(STN.tree);
     if (!d || !t)
         return;
+    const launch = earlyCheckBtn(t, STN.id);
     const mark = d.info ? "" : d.source === "manual" ? `<button class="sm" data-stn="auto" title="Вернуть автоматическую отметку">Вернуть авто («${esc(d.label)}» отмечена вручную)</button>` : d.done ? `<button class="sm" data-stn="mark" data-v="0">Снять отметку «${esc(d.label)}»</button>` : `<button class="sm primary" data-stn="mark" data-v="1">Отметить «${esc(d.label)}» пройденной</button>`;
     const runNote = d.running ? `<div class="sub" style="color:var(--warn,#d97706)">${SPIN} Сейчас идёт: ${esc(d.running.label)} (${esc(d.running.id)})</div>` : "";
     const acts = (d.actions || []).map((a) => `<button class="sm" data-stn="act" data-a="${esc(a.id)}">${esc(a.label)}</button>`).join("");
     const links = (d.links || []).map((l) => `<a class="sm" style="text-decoration:none;display:inline-block;padding:3px 10px;border:1px solid var(--line);border-radius:99px" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join("");
     $("stn").innerHTML = `<div class="cg">
-    <div class="cg-h"><b>${t.emoji} ${esc(t.tag)} · ${esc(t.title)}</b><span class="chip ${d.done ? "ok" : ""}">${esc(d.label)} · ${d.info ? (d.done ? "оформлена" : "не оформлена") : d.done ? "пройдена" : "не пройдена"}</span><span class="sub">${esc(d.hint || "")}</span>${runNote}<span class="sp"></span>${mark}<button class="sm ghost" data-stn="close">закрыть ✕</button></div>
+    <div class="cg-h"><b>${t.emoji} ${esc(t.tag)} · ${esc(t.title)}</b><span class="chip ${d.done ? "ok" : ""}">${esc(d.label)} · ${d.info ? (d.done ? "оформлена" : "не оформлена") : d.done ? "пройдена" : "не пройдена"}</span><span class="sub">${esc(d.hint || "")}</span>${runNote}${launch}<span class="sp"></span>${mark}<button class="sm ghost" data-stn="close">закрыть ✕</button></div>
     <div class="stbody" style="overflow:auto;padding:14px 18px;display:grid;gap:12px;align-content:start;min-height:0">${(d.blocks || []).map(stnBlock).join("") || '<div class="sub">Нечего показать.</div>'}</div>
     <div class="cg-f"><div class="chips">${acts}${links}${!acts && !links ? '<span class="sub">Действий для этой станции нет.</span>' : ""}</div></div></div>`;
     applyDocHighlights();

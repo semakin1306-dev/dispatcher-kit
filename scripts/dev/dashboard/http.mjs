@@ -80,6 +80,7 @@ import {
     markTrain,
     mergeShaStep,
     preflight,
+    lastOk,
     recipe,
     releaseAction,
     saveTrain,
@@ -832,7 +833,8 @@ document.addEventListener("click", async (e) => {
             serverOnline: shardApi().slotOnline(),
             trees: views,
             gantt: ganttView(views, VIEW, ctx),
-            pipeline: { ...pl, pushDeploys: !!PROJECT.release.prod.pushDeploys },
+            pipeline: { ...pl, pushDeploys: !!PROJECT.release.prod.pushDeploys,
+                guardsCurrent: PROJECT.stations.guards.filter(g => TASKS[g]).every(g => lastOk("orchestrator-staging", g, pl.stagingTree)) },
             tokens: { days: TOKEN_WINDOW_DAYS, total: tokens.total, byKey: Object.fromEntries(trees.map((t) => [t.key, tokens.byKey[t.key] || null])) },
             jobs: jobsNow.map((j) => {
                 const p = publicJob(j);
@@ -872,7 +874,7 @@ document.addEventListener("click", async (e) => {
                       standUrl: PROJECT.accept.standUrl || PROJECT.release.stand.url,
                   }
                 : null,
-            reminders: enabled("accept") ? remindersPublic() : [],
+            reminders: enabled("accept") ? remindersPublic(url.searchParams.get("reminders") === "all" ? "" : VIEW) : [],
             fresh: Object.fromEntries(
                 jobsNow
                     .filter((j) => j.status === "ok" && trees.some((t) => t.key === j.tree))
@@ -906,7 +908,7 @@ document.addEventListener("click", async (e) => {
             })(),
             mem: memState().v,
             sys: sysState(),
-            stack: stackState(),
+            stack: stackState(shardApi().pub()?.machines),
             procs: procRows(),
             slotUsage: slotUsageState(),
             serverOnline: shardApi().slotOnline(),

@@ -134,20 +134,28 @@ export const REVIEW_DIFF_MAX = 8000;
  * Ревьюер, которому дают готовый дифф, не обходит дерево сам: ~95 шагов и 13 млн токенов на ревью (разбор 02.12.2026).
  */
 export async function reviewDiff(cwd, { max = REVIEW_DIFF_MAX, wave = "" } = {}) {
-    // У поезда ветка общая на все вагоны: дифф «ветка против staging» — это работа всех вагонов сразу, и ревьюер тонет
-    // в чужих правках. Сужаем до вагона: от его первого коммита (строка «Wave: WV-…») до головы ветки.
-    let range = "staging...HEAD", what = "ветки против staging";
+    // Отделяем более ранние вагоны и изменения, которые приехали со staging уже после старта вагона.
+    const common = (await git(cwd, ["merge-base", "staging", "HEAD"])).out;
+    if (!common) return null;
+    let base = common, what = "ветки против staging", imported = [];
     if (wave) {
-        const log = await git(cwd, ["log", "--format=%H", "-E", "--grep=" + String(wave), "staging..HEAD"]);
-        const ids = String(log.out || "").split("\n").map((x) => x.trim()).filter(Boolean);
-        if (ids.length) {
-            range = ids[ids.length - 1] + "^..HEAD";
-            what = "вагона " + wave + " (от его первого коммита до головы ветки)";
+        const log = await git(cwd, ["log", "--first-parent", "--format=%P", "--fixed-strings", "--grep=" + wave, "staging..HEAD"]);
+        if (!log.ok) throw new Error("Не удалось определить начало вагона");
+        const parent = log.out.trim().split("\n").at(-1).split(" ")[0];
+        if (parent) {
+            what = "вагона " + wave + " без подтянутых изменений staging";
+            if ((await git(cwd, ["merge-base", "--is-ancestor", common, parent])).ok) base = parent;
+            else {
+                if (!(await git(cwd, ["merge-base", "--is-ancestor", parent, common])).ok) {
+                    const merged = await git(cwd, ["merge-tree", "--write-tree", parent, common]);
+                    if (!merged.ok) throw new Error("Не удалось отделить изменения staging от предыдущих вагонов");
+                    base = merged.out.trim();
+                }
+                const names = await git(cwd, ["diff", "--name-only", parent, base]);
+                if (names.ok) imported = names.out.split("\n").filter(Boolean);
+            }
         }
     }
-    // Один итоговый дифф включает и коммиты, и более свежие рабочие правки того же файла.
-    const base = range === "staging...HEAD" ? (await git(cwd, ["merge-base", "staging", "HEAD"])).out : range.split("..")[0];
-    if (!base) return null;
     const [stats, patchResult, untracked] = await Promise.all([
         git(cwd, ["diff", "--stat", base]),
         git(cwd, ["diff", "-U2", base], 20000, true),
@@ -157,7 +165,8 @@ export async function reviewDiff(cwd, { max = REVIEW_DIFF_MAX, wave = "" } = {})
     const loose = untracked.out ? "Новые файлы, проверь точечно по месту\n" + untracked.out : "";
     const patch = patchResult.out, parts = fragments(patch);
     const truncated = patch.length > max;
-    return { what, parts, loose, stat: [stats.out, loose].filter(Boolean).join("\n"),
+    const foreign = imported.filter(f => !parts.some(p => p.file.endsWith(" b/" + f)) && !untracked.out.split("\n").includes(f));
+    return { what, parts, loose, foreign, stat: [stats.out, loose].filter(Boolean).join("\n"),
         patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
 }
 
@@ -170,7 +179,7 @@ export function unchecked(ids, votes) {
         v.text.split("\n").some(s => s.trim().startsWith("ПРОВЕРЕНО " + id + " ") && s.trim().length > id.length + 15)));
 }
 
-export function reviewContext(t, branch = t.branch || t.plannedBranch) {
+export function reviewContext(t, branch = t.branch || t.plannedBranch, foreign = []) {
     let plan = "";
     const pf = planFileOf({ ...t, wave: t.wave || waveOf(branch) });
     if (pf) {
@@ -190,11 +199,12 @@ export function reviewContext(t, branch = t.branch || t.plannedBranch) {
 
                 (!t.train || ((j.wagons || {}).waves || []).includes(t.wagon)),
         );
-    const findings = blocking(last?.review);
+    const all = blocking(last?.review);
+    const findings = all.filter(f => !foreign.includes(f.file));
     if (findings.length) {
         prev = "Проверь каждое замечание по текущему коду. Для устранённых после вердикта напиши отдельную строку ПРОВЕРЕНО <id> <доказательство по коду>. Иначе не голосуй ЗА.\n" +
             findings.map(f => [f.id, f.file, f.line, short(f.body, 450)].join(" ")).join("\n");
-    } else if (last && last.review.verdict !== "ЗА") {
+    } else if (!all.length && last && last.review.verdict !== "ЗА") {
         const { said, reply } = authorReply(t);
         prev =
             "— Вердикт " +
@@ -282,8 +292,9 @@ export async function startReviewNow(key, force) {
             );
     }
     const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out;
-    const ctx = reviewContext(t, br);
-    const diff = await reviewDiff(t.path, { wave: t.wagon || "" }).catch(() => null);
+    const diff = await reviewDiff(t.path, { wave: t.wagon || "" });
+    if (t.wagon && !diff) throw new Error("Не удалось собрать дифф вагона для ревью");
+    const ctx = reviewContext(t, br, diff?.foreign);
     const prompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
     const parts = diff?.parts || [];
     const report = short(authorReply(t).reply || "", 1200);
@@ -365,7 +376,8 @@ export async function startReviewNow(key, force) {
                     const slot = rv.name === "A" ? job.id : job.id + ":" + rv.name;
                     const identity = sessionKey(t, br, ctx.plan, rv, m);
                     const candidate = prior?.reviewSessions?.[rv.name];
-                    const previous = candidate?.key === identity && br && br !== "HEAD" && diff && reviewedFp ? candidate : null;
+                    const mixed = diff?.foreign?.length && candidate?.files?.some(p => diff.foreign.some(f => p.file.endsWith(" b/" + f)));
+                    const previous = !mixed && candidate?.key === identity && br && br !== "HEAD" && diff && reviewedFp ? candidate : null;
                     const next = previous && followup(previous, parts, report, ctx.prev, REVIEW_DIFF_MAX, diff.loose);
                     const run = (prompt, resume) => runOnce({
                         resume, captureSession: true,

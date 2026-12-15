@@ -22,7 +22,8 @@ if (!hist) {
     console.log("red-work: нет " + file + " — полного прогона ещё не было или история не ведётся");
     process.exit(2);
 }
-const flaky = (h) => h.some((x) => x.ok) && h.some((x) => !x.ok);
+const ledger = path.join(DATA, "quarantine.json");
+const quarantine = fs.existsSync(ledger) ? JSON.parse(fs.readFileSync(ledger, "utf8")) : {};
 const ownerOf = (code = "") => {
     const c = String(code || "");
     if (c.startsWith("stg:"))
@@ -38,7 +39,7 @@ for (const [spec, h] of Object.entries(hist)) {
     const last = list[list.length - 1];
     if (!last || last.ok)
         continue;
-    rows.push({ spec, owner: ownerOf(last.code), code: last.code || "", job: last.job || "", at: last.at || 0, runs: list.length, flaky: flaky(list) });
+    rows.push({ spec, owner: ownerOf(last.code), code: last.code || "", job: last.job || "", at: last.at || 0, runs: list.length, flaky: !!quarantine[spec]?.active });
 }
 rows.sort((a, b) => a.owner.localeCompare(b.owner) || a.spec.localeCompare(b.spec));
 const groups = {};
@@ -55,4 +56,4 @@ for (const [owner, list] of Object.entries(groups)) {
     for (const r of list)
         console.log("  ✗ " + r.spec + (r.flaky ? " (нестабильна)" : "") + (r.job ? " · " + r.job : "") + (r.code ? " · " + r.code : "") + (r.at ? " · " + new Date(r.at).toLocaleString("ru-RU") : ""));
 }
-console.log("\nЭто только чтение: задачи не заводит. Чинит владелец спеки; нестабильную — в карантин, не в код.");
+console.log("\nОтчёт только для чтения. Карантин перепроверяет диспетчерская. Падения затронутых тестов разбирает слот.");

@@ -48,11 +48,61 @@ export function writeSlotWave(dir, { cur = "", allowed = [] } = {}) {
   return file
 }
 
+// Отдельный допуск на доделку. Обычная синхронизация dispatcher-wave.json
+// перед сообщением не продлевает допуск и не меняет его исходный SHA.
+const repairFile = "dispatcher-wagon-repair.json"
+function activeRepair(gd) {
+  const file = path.join(gd, repairFile)
+  if (!fs.existsSync(file)) return null
+  const r = JSON.parse(fs.readFileSync(file, "utf8"))
+  if (!/^WV-\d{4}$/.test(r.wave) || !/^[a-f0-9]{40,64}$/.test(r.base) || !r.branch) throw Error("Повреждён допуск вагона")
+  const read = (...args) => git(gd, ["--git-dir=" + gd, ...args])
+  if (read("symbolic-ref", "HEAD") !== "refs/heads/" + r.branch) return null
+  const tip = read("rev-parse", "refs/heads/staging")
+  if (tip !== r.base) {
+    read("merge-base", "--is-ancestor", r.base, tip)
+    const waves = read("log", "--format=%(trailers:key=Wave,valueonly)", r.base + ".." + tip)
+    if (waves.split(/\s+/).includes(r.wave)) return null
+  }
+  return r
+}
+
+export function allowWagonRepair(dir, train, wave, staged, { dry = false, revoke = false } = {}) {
+  const gd = gitDirOf(dir)
+  if (!gd || !train.wagons?.some(z => z.wave === wave) || !/^WV-\d{4}$/.test(wave))
+    throw Error("Вагон не принадлежит поезду")
+  const branch = git(dir, ["branch", "--show-current"])
+  if (branch !== train.branch) throw Error("Открыта другая ветка")
+  const file = path.join(gd, repairFile)
+  if (revoke) {
+    if (!fs.existsSync(file)) return
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+    if (saved.branch !== branch || saved.wave !== wave) throw Error("Открыт другой допуск")
+    if (!dry) fs.unlinkSync(file)
+    return
+  }
+  if (!staged.has(wave)) throw Error("Вагон ещё не влит в staging")
+  const base = git(dir, ["rev-parse", "refs/heads/staging"])
+  const pending = activeRepair(gd)
+  if (pending && pending.wave !== wave) throw Error("Сначала завершите доделку " + pending.wave)
+  if (pending || dry) return
+  const tmp = file + "." + process.pid
+  fs.writeFileSync(tmp, JSON.stringify({ wave, branch, base }) + "\n", { flag: "wx" })
+  fs.renameSync(tmp, file)
+}
+
 /** Номер волны для хука: файл диспетчерской, иначе ветка. → { cur, allowed } */
 export function slotWave(gitDir) {
   try {
     const w = JSON.parse(fs.readFileSync(path.join(gitDir, WAVE_FILE), "utf8"))
-    if (w && (w.cur || (w.allowed || []).length)) return { cur: w.cur || "", allowed: w.allowed || [] }
+    if (w && (w.cur || (w.allowed || []).length)) {
+      const allowed = new Set(w.allowed || [])
+      try {
+        const repair = activeRepair(gitDir)
+        if (repair) allowed.add(repair.wave)
+      } catch (e) { process.stderr.write("Допуск доделки недоступен: " + e.message + "\n") }
+      return { cur: w.cur || "", allowed: [...allowed] }
+    }
   } catch {
     /* нет файла — по ветке */
   }

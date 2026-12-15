@@ -1,5 +1,6 @@
 // chat.js — чаты агентов: лента событий агента, кнопки ответа на запросы разрешений, передачи между агентами, форма
 // вопросов владельцу.
+import { relayLabel } from "./relay-label.js";
 import { OPEN, OPENCHAT, S } from "./state.js";
 import { $, call, cpBtn, agentIcon, agentStateOf, esc, ls, mdFull, RAW, SPIN, toast } from "./core.js";
 import { ownerQuestions } from "./owner-options.js";
@@ -43,6 +44,8 @@ function relayHash(from, to, text) {
 
 export function relaySentMark(b) {
     const t = b.dataset.to ? treeOf(b.dataset.to) : null;
+    const menu = b.closest(".relay-options");
+    if (menu) menu.replaceWith(b);
     b.removeAttribute("data-relay");
     b.className = "rlbtn sent";
     b.disabled = true;
@@ -54,11 +57,16 @@ function decorateRelay(c) {
     if (!S)
         return;
     const sent = new Set(S.relaySent || []);
+    const epic = treeOf("orchestrator")?.epic;
+    const delivered = (from, to, body) => {
+        const key = k => k === "orchestrator" && epic ? "orchestrator@" + epic : k;
+        return sent.has(relayHash(key(from), key(to), body)) || sent.has(relayHash(from, to, body));
+    };
     c.el.querySelectorAll(".mdcw").forEach((w) => {
         const ob = w.querySelector(".rlbtn[data-relay]");
         if (ob) {
             const code = w.querySelector("pre code");
-            if (ob.dataset.to && code && sent.has(relayHash(ob.dataset.from, ob.dataset.to, code.textContent)))
+            if (ob.dataset.to && code && delivered(ob.dataset.from, ob.dataset.to, code.textContent))
                 relaySentMark(ob);
             return;
         }
@@ -77,7 +85,7 @@ function decorateRelay(c) {
         else
             to = "orchestrator";
         const t = to ? treeOf(to) : null;
-        const label = from === "orchestrator" ? (t ? "→ " + t.emoji + " " + t.tag : "→ слоту ▾") : "→ ОРК";
+        const label = from === "orchestrator" ? (t ? "→ " + t.emoji + " " + t.tag : "→ слоту ▾") : "Передать оркестратору вручную";
         const b = document.createElement("button");
         b.className = "rlbtn" + (to ? "" : " pick");
         b.dataset.relay = "1";
@@ -87,8 +95,16 @@ function decorateRelay(c) {
         b.innerHTML = PLANE_ICON + "<span>" + esc(label) + "</span>";
         w.insertBefore(b, w.firstChild);
         const code = w.querySelector("pre code");
-        if (to && code && sent.has(relayHash(from, to, code.textContent)))
+        if (to && code && delivered(from, to, code.textContent))
             relaySentMark(b);
+        else if (to === "orchestrator" && code) {
+            const menu = document.createElement("details"), summary = document.createElement("summary");
+            menu.className = "relay-options";
+            summary.textContent = relayLabel(code.textContent);
+            summary.title = "Дополнительные действия. Раскрытие меню ничего не отправляет.";
+            b.replaceWith(menu);
+            menu.append(summary, b);
+        }
     });
 }
 

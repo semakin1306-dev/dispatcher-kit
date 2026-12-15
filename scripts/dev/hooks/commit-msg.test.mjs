@@ -6,7 +6,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { execFileSync } from "node:child_process"
-import { installSlotHooks, writeSlotWave, slotWave, gitDirOf } from "./commit-msg.mjs"
+import { allowWagonRepair, installSlotHooks, writeSlotWave, slotWave, gitDirOf } from "./commit-msg.mjs"
 import { commitMessageCheck, fixWaveMessage } from "../dashboard/commit-rules.mjs"
 import { samePath } from "../paths.mjs"
 
@@ -88,4 +88,31 @@ test("fixWaveMessage: номер неизвестен, пустая подпис
   assert.match(r.text, /^feat: x\n\nWave: WV-0001\n\n# Please enter/)
   const one = fixWaveMessage("fix: x\nWave: WV-0007", { cur: "WV-0007" })
   assert.equal(one.text, "fix: x\n\nWave: WV-0007\n"); assert.equal(one.how, "moved")
+})
+
+test("доделка своего влитого вагона до нового влива, без смены текущего", () => {
+  const branch = "dev/tr-repair-demo", dir = path.join(TMP, "repair")
+  const wave = "WV-0050", cur = "WV-0052", staged = new Set([wave, "WV-0099"])
+  const train = { branch, wagons: [{wave}, {wave:cur}] }
+  commit(MAIN, "initial", "старая волна", "Wave: " + wave)
+  g(MAIN, "worktree", "add", "-q", "-b", branch, dir, "staging")
+  installSlotHooks(dir, { wave: cur })
+  const read = () => slotWave(gitDirOf(dir))
+  const grant = (w, opts) => allowWagonRepair(dir, train, w, staged, opts)
+  assert.throws(() => grant("WV-0099"), /не принадлежит/)
+  assert.throws(() => grant(cur), /не влит/)
+  grant(wave, {dry:true})
+  assert.deepEqual(read(), {cur, allowed:[cur]})
+  grant(wave)
+  grant(wave, {revoke:true})
+  assert.deepEqual(read(), {cur, allowed:[cur]})
+  grant(wave)
+  writeSlotWave(dir, {cur})
+  commit(MAIN, "other", "другая волна", "Wave: WV-0099")
+  assert.deepEqual(read(), {cur, allowed:[cur,wave]})
+  assert.match(commit(dir, "repair", "доделка", "Wave: " + wave), /Wave: WV-0050$/)
+  assert.deepEqual(read(), {cur, allowed:[cur,wave]})
+  g(MAIN, "merge", "--no-ff", "-qm", "влив доделки", branch)
+  assert.deepEqual(read(), {cur, allowed:[cur]})
+  assert.match(commit(dir, "after", "после влива", "Wave: " + wave), /Wave: WV-0052$/)
 })

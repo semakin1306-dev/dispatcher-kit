@@ -108,3 +108,21 @@ test("перегрузка машины — своп и средняя нагр�
     assert.equal(strain({ swapTotalGB: 4, swapUsedGB: 0.2, cores, loadAvg: [3] }), "");
     assert.equal(strain(null), "");
 });
+
+test("закреплённая задача не склеивается с обычной и ждёт свою машину даже после тайм-аута", async () => {
+    const { enqueue } = await import("./runner.mjs");
+    const args = { treeKey: "slot-pin", cwd: TMP, label: "api", taskId: "api-test", input: "a|b", lane: "db", steps: [] };
+    const pinned = { ...args, extra: { targetMachine: "build" } };
+    const [plain, job, twin] = await Promise.all([enqueue(args), enqueue(pinned), enqueue(pinned)]);
+    assert.notEqual(job.id, plain.id);
+    assert.equal(twin.id, job.id);
+    assert.equal((await enqueue(pinned)).id, job.id);
+    assert.equal(job.noSplit, true);
+    assert.equal(placeOpts(plain).only, null);
+    const opts = placeOpts(job);
+    assert.deepEqual(opts.only, ["build"]);
+    const ctx = { ...P, ...opts, now: NOW, jobAgeMs: SPILL_MS + 1000, machines: { build: M({ online: false }), local: M() } };
+    assert.equal(pickPlace("db", ctx), null);
+    ctx.machines.build = M();
+    assert.equal(pickPlace("db", ctx).mk, "build");
+});

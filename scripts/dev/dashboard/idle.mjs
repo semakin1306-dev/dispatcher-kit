@@ -67,7 +67,8 @@ export const WAIT_HUMAN_RE = /владел|при[её]мк|руками|вер�
  * очереди или в работе (и влив), lastJobEnd — когда кончилась последняя задача ветки, tried — что уже пробовали
  * («<fp>|chain», «<fp>|orch»).
  */
-export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = false, lastJobEnd = 0, tried = "", now = Date.now(), quietMs = WAIT_STUCK_MS, silentOk = false }) {
+export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = false, lastJobEnd = 0,
+    tried = "", notifiedAt = 0, orchBusy = false, now = Date.now(), quietMs = WAIT_STUCK_MS, silentOk = false }) {
     if (!t || t.kind !== "slot" || !t.exists || t.readOnly || !t.hasCode || (t.verdict && t.verdict.merged))
         return { act: "", why: "не ветка волны с невлитым кодом" };
     const declared = !!(dec && WAIT_WORDS.has(dec.word) && t.fp && dec.fp === t.fp);
@@ -88,6 +89,11 @@ export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = fals
     const quiet = now - Math.max((dec && dec.at) || 0, lastJobEnd || 0);
     if (quiet < quietMs)
         return { act: "", why: "тихо меньше " + Math.round(quietMs / 60000) + " мин" };
+    // Одна контрольная проверка после неудачной передачи. Не повторяем запросы прав и команды автоматически.
+    if (tried === t.fp + "|followup")
+        return { act: "", why: "контрольный запрос уже отправлен" };
+    if (tried === t.fp + "|orch" && notifiedAt && !orchBusy && now - Math.max(notifiedAt, lastJobEnd, dec?.at || 0) >= 20 * 60e3)
+        return { act: "followup", why: "20 минут без продвижения после обращения. Проверь передачу и окружение. При нехватке прав задай вопрос владельцу, не повторяй запрос прав" };
     if (tried === t.fp + "|orch")
         return { act: "", why: "оркестратор уже разбужен по этому коду" };
     const said = dec && (dec.detail || dec.word) ? "ждёт «" + (dec.detail || dec.word) + "»" : "молчит";

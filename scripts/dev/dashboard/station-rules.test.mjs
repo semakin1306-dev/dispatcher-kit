@@ -4,7 +4,7 @@
 //   node --test scripts/dev/dashboard/station-rules.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEAD_STAGES, SOFT_STAGES, backText, behindCount, stageGlyph, stageHint, stationMarks } from "./station-rules.mjs";
+import { liveStations, wagonPosition, stationActivity, nextEarlyCheck, LEAD_STAGES, SOFT_STAGES, backText, behindCount, stageGlyph, stageHint, stationMarks } from "./station-rules.mjs";
 
 const st = (id, done, extra = {}) => ({ id, label: id, done, source: done ? "auto" : "none", hint: "", ...extra });
 // обычный ход: подготовка и код пройдены, проверки идут — cur = tests (4)
@@ -81,4 +81,57 @@ test("мягкие станции («правка не касается») не 
     assert.equal(m.find((x) => x.id === "secrets").behind, false);
     assert.equal(m.find((x) => x.id === "rollback").behind, false);
     assert.equal(m.find((x) => x.id === "tests").behind, true);
+});
+
+test("карточка предлагает только первую незакрытую проверку перед сборкой", () => {
+    const tasks = { lint: {}, typecheck: {} };
+    const t = { kind: "slot", hasCode: true, stages: ["impl", "lint", "typecheck", "build"].map(id => ({ id })) };
+    assert.equal(nextEarlyCheck(t, tasks).id, "lint");
+    for (const change of [{ readOnly: true }, { hasCode: false }, { verdict: { merged: true } }, { stages: [] }])
+        assert.equal(nextEarlyCheck({ ...t, ...change }, tasks), null);
+    t.stages[1].done = true;
+    assert.equal(nextEarlyCheck(t, tasks).id, "typecheck");
+    t.stages[2].done = true;
+    assert.equal(nextEarlyCheck(t, tasks), null);
+});
+
+test("одновременные гарды и тесты показаны отдельно, очередь не скрывает прогон", () => {
+    const jobs = ["security", "suite", "suite", "lint", "build"].map((task,i) => ({ task, tree:i===4?"b":"a", status:i<2?"running":"queued" }));
+    const live = stationActivity({key:"a"}, jobs, [{id:"lint"},{id:"build"}], ["security"], ["suite"], "W");
+    assert.deepEqual([...live.keys()], ["guards", "tests", "lint"]);
+    assert.equal(live.get("tests").status, "running");
+});
+
+test("вагон на тестах при незакрытых гардах, после тестов возвращается к гардам", () => {
+    const st = [{ id: "guards" }, { id: "tests" }];
+    const jobs = new Map([["tests", { status: "running" }]]);
+    assert.equal(wagonPosition(st, 0, jobs), 1);
+    jobs.set("guards", { status: "queued" });
+    assert.equal(wagonPosition(st, 0, jobs), 1);
+    jobs.set("guards", { status: "running" });
+    assert.equal(wagonPosition(st, 0, jobs), 0);
+    jobs.clear();
+    assert.equal(wagonPosition(st, 0, jobs), 0);
+});
+
+test("параллельные прогоны: дополнительный гард и тесты вне маршрута, две задачи одной станции", () => {
+    const route = ["typecheck","build","guards","commit"].map(id => st(id,false));
+    const tasks = {gate:{group:"Гарды"}, extra:{group:"Гарды"}, suite:{group:"Тесты"}};
+    const jobs = ["typecheck","extra","suite","suite","suite"].map((task,i) => ({task,tree:"a",status:i===4?"queued":"running"}));
+    const active = stationActivity({key:"a"},jobs,route,["gate"],["extra","suite"],"W",tasks);
+    const display = liveStations(route,active);
+    assert.deepEqual([...active.keys()],["typecheck","guards","tests"]);
+    assert.equal(active.get("tests").count,2);
+    assert.equal(active.get("tests").list.length,3);
+    assert.equal(display[3].id,"tests");
+    assert.equal(display[3].transient,true);
+    assert.deepEqual(liveStations(route,new Map()).map(x=>x.id), ["typecheck","build","guards","commit"]);
+});
+
+test("при укороченной линии появляется запущенная проверка перед сборкой", () => {
+    const route = [st("build",true)], early = ["lint","types"], tasks = {types:{label:"Проверка типов"}};
+    const active = stationActivity({key:"a"},[{task:"types",tree:"a",status:"running"}],route,[],[],"W",tasks,early);
+    const line = liveStations(route,active,early,tasks);
+    assert.equal(line[0].label,"Проверка типов");
+    assert.equal(line[0].transient,true);
 });

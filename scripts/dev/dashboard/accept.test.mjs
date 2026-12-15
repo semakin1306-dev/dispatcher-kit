@@ -329,3 +329,20 @@ test("массовый запуск и повтор ограничены вол�
     assert.deepEqual(A.runKeys(waves,"b",null,true),["three"]);
     assert.deepEqual(A.runKeys(waves,"absent",null,true),[]);
 });
+
+test("после успешного выката старые шаги стенда уходят в архив, эпики разделены", async () => {
+    S.reminders.length = 0;
+    const make = (id, fields = {}) => ({ id, from: "orchestrator@alpha", status: "wait", at: 3000, text: id, ...fields });
+    const old = make("old");
+    S.reminders.push(old, make("prod", { prod: true }), make("probe", { check: "lint" }),
+        make("fresh", { at: 5000 }), make("busy", { jobId: "active" }));
+    S.jobs.push({ id: "active", status: "running" }, { id: "bad", task: "deploy-staging", status: "fail", endedAt: 4000 });
+    A.archiveStandReminders();
+    assert.equal(old.status, "wait");
+    S.jobs.push({ id: "good", task: "deploy-staging", status: "ok", endedAt: 4000 });
+    A.archiveStandReminders();
+    assert.equal(old.dismissedByDeploy, "good");
+    assert.equal((await A.remindersOp({ op: "run", id: old.id, force: true })).code, 409);
+    assert.deepEqual(A.remindersPublic("alpha").map(r => r.id), ["prod", "probe", "fresh", "busy"]);
+    assert.deepEqual(A.remindersPublic("beta"), []);
+});

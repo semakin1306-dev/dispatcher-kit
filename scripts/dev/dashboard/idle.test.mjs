@@ -139,6 +139,10 @@ describe("тупик «агент ждёт, а ждать нечего» (Т3 01
     const act = (o = {}) => waitStuckAct({ t: T(), dec: dec(), now: NOW, ...o }).act;
     test("свободный агент ждёт итога, задач по ветке нет дольше порога — сначала поставить станции, потом оркестратор, потом молчать", () => {
         assert.equal(act(), "chain");
+        const stale = { tried: "f1|orch", notifiedAt: NOW - 21 * 60e3, dec: dec({ at: NOW - 30 * 60e3 }) };
+        assert.equal(act(stale), "followup");
+        for (const patch of [{ ownerQ: true }, { orchBusy: true }, { live: true }, { tried: "f1|followup" }, { notifiedAt: NOW - 60000 }])
+            assert.equal(act({ ...stale, ...patch }), "");
         assert.equal(act({ tried: "f1|chain" }), "orch");
         assert.equal(act({ tried: "f1|orch" }), "");
         assert.equal(act({ tried: "f0|orch" }), "chain", "код сменился — снова");

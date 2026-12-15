@@ -865,7 +865,16 @@ function makeRoom(key) {
  * Отказ: сухой режим, у слота нет папки, свободной памяти меньше ~1,5 ГБ (процесс агента не поместится и уронит машину).
  * Лента прежнего объекта агента переходит в новый — человек видит беседу целиком, а не с момента перезапуска процесса.
  */
-export async function startAgent(key, { resume = false, model = "" } = {}) {
+// Бронируем ключ до первого await: два одновременных обращения должны разделить процесс и очередь сообщений.
+const startingAgents = new Map()
+export function startAgent(key, options) {
+  if (startingAgents.has(key)) return startingAgents.get(key)
+  const pending = Promise.resolve().then(() => launchAgent(key, options)).finally(() => startingAgents.delete(key))
+  startingAgents.set(key, pending)
+  return pending
+}
+
+async function launchAgent(key, { resume = false, model = "" } = {}) {
   const old = agents.get(key); if (old && !old.dead && (old.rt || old.ready)) return old // живой или ещё запускается
   guardEpic(key, "агент") // 04.12: эпик на паузе — ни один его агент не запускается, даже если его позвали из таймера
   if (DRY) throw new Error("сухой режим: агенты не запускаются")

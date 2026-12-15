@@ -17,6 +17,7 @@
 // имена слотов уникальны во всём реестре — папка слота <WT>/<слот> общая для всех эпиков.
 import "./select-project.mjs"; // первым: выбор проекта дома (--project) до загрузки slots.mjs
 import fs from "node:fs";
+import { allowWagonRepair } from "./hooks/commit-msg.mjs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -58,6 +59,7 @@ const USAGE = `node ${fwd(path.join(path.dirname(fileURLToPath(import.meta.url))
   add-train --area A [--title T] [--scope a,b] [--epic E] [--sparse] [--dry-run]   поезд области (слот с очередью вагонов)
   add-wagon --train ТN --title T [--after WV-…,WV-…@ТM] [--wave NNNN|auto] [--slug s] [--no-plan] [--dry-run]   вагон в очередь поезда
   move-wagon WV-… --to ТN | remove-wagon WV-… | order-wagons ТN WV-… …  [--dry-run]   только вагоны, которые ещё не начаты
+  repair-wagon ТN WV-NNNN --epic E [--dry-run] [--revoke]   допуск до влива доделки
   trains [--epic E]                            поезда эпика и очередь вагонов по git
   after ПN ПM[,ПK]|-                          порядок влива слотов
   presets ПN|WV-NNNN [задача=фильтр …|-]      тесты волны (задачи из конфига проекта)
@@ -670,8 +672,17 @@ else if (cmd === "add-wagon") {
     }
     if (!flag("--no-plan") && !exists(planFile)) {
         fs.mkdirSync(planDir, { recursive: true });
-        fs.writeFileSync(planFile, planTemplate(num, title, e.id, base + " · поезд " + r.train.tag + " (" + r.train.title + ")", who));
-        console.log("✓ план волны:", planFile, "(не закоммичен; допишите источник и решения)");
+        const probes = val("--quarantine-jobs");
+        let plan = planTemplate(num, title, e.id, base + " · поезд " + r.train.tag + " (" + r.train.title + ")", who);
+        const repair = /^j[0-9]+,j[0-9]+$/.test(probes || "");
+        if (repair) {
+            plan = plan.replace("(кто и что запросил, когда; ссылки на переписку и замеры)", "Карантин, прогоны " + probes)
+                .replace("(как устроено сейчас, с замером или чтением кода, а не по памяти)", "Повторное падение на одном дереве staging. Сверить оба лога и воспроизвести.")
+                .replace("(решение владельца или оркестратора)", "Отделить дефект продукта от ошибки теста или окружения. Исправить первопричину без отключения проверки.")
+                .replace("| ST2 | код | |", "| ST2 | исправление | целевой тест и регресс области, приложить результаты |");
+        }
+        fs.writeFileSync(planFile, plan);
+        console.log("✓ план волны:", planFile, repair ? "(карантин, не закоммичен)" : "(не закоммичен; допишите источник и решения)");
     }
     saveEpics(reg);
     console.log(
@@ -716,6 +727,17 @@ else if (cmd === "move-wagon" || cmd === "order-wagons" || cmd === "remove-wagon
     }
     saveEpics(reg);
     console.log("✓ записано (дашборд подхватит сам через несколько секунд)");
+}
+else if (cmd === "repair-wagon") {
+    const reg = loadEpics(), id = epicFor(reg), e = reg.epics.find(x => x.id === id && x.status !== "closed");
+    if (!e) die("нет открытого эпика " + id);
+    noForeign(e);
+    try {
+        const t = findTrain(e, argv[1]), wave = waveArg(argv[2]);
+        const dry = flag("--dry-run"), revoke = flag("--revoke");
+        allowWagonRepair(path.join(WT, t.slot), t, wave, trainsGit(e).staged, { dry, revoke });
+        console.log(dry ? "План:" : "Готово:", t.tag, wave, revoke ? "снять допуск" : "допуск до влива доделки");
+    } catch (err) { die(err.message); }
 }
 else if (cmd === "trains") {
     const reg = loadEpics(), e = reg.epics.find((x) => x.id === epicFor(reg));

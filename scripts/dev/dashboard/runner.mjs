@@ -34,7 +34,7 @@ import { shardApi } from "./shard.mjs";
 import { localServices, usesServices } from "./services.mjs";
 import { inboxCards } from "./inbox.mjs";
 import { addJob, jobList, keepLastJobs, nextSeq } from "./jobs.mjs";
-import { afterAcceptance, acceptAsk, acceptAutoRun, remCheck, remJobDone } from "./accept.mjs";
+import { afterAcceptance, acceptAsk, acceptAutoRun, archiveStandReminders, remCheck, remJobDone } from "./accept.mjs";
 import { agents, push, recordRelay, slotOf } from "./agents.mjs";
 import { kickStalled, autoChain, autoTrain, autoTrainActive, manualChain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
@@ -42,6 +42,7 @@ import { SPLIT_LANE, coordinatorStep, envPrefix, planSplit, procsEnv, recordTime
 import { ANSI, DATA, DRY, FINAL, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
 import { infraFailure, infraRequeueDue } from "./host-health.mjs";
 import { NEED_PKGS, drainState, orchFollow } from "./epics.mjs";
+import { cleanStaging } from "./quarantine.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { TREES, epicOfKey, isOrch, trainWaveOf, treeByKey } from "./trees.mjs";
 import { DIST_TASKS, TASK_AREA, buildStampOf, codeFp, setBuildStamp } from "./fingerprint.mjs";
@@ -478,6 +479,10 @@ const fullRunNote = () => {
 
 /** Почему прогон ждёт места (строка для карточки); пусто — ждёт только свободного воркера. */
 export const serverWait = (j) => {
+    if (remoteEligible(j) && j.targetMachine)
+        return "ждёт место на выбранной машине " + j.targetMachine;
+    if (remoteEligible(j) && localServes(j.lane) && !REMOTE_IDS.some(k => !PROJECT.machines[k].lanes || PROJECT.machines[k].lanes.includes(j.lane)))
+        return "ждёт свободного места или окончания паузы между запусками: дорожка «" + j.lane + "» доступна только на этой машине";
     if (remoteEligible(j))
         return !shardApi().slotAnyOnline()
             ? (fullRunNote() || "удалённые машины не на связи: жду их; ") +
@@ -597,7 +602,14 @@ export function pumpRemote() {
             next.picked = false;
             return;
         }
-        next.runOn = shardApi().slotMachineOf(next.id) || REMOTE_IDS[0];
+        const assigned = shardApi().slotMachineOf(next.id);
+        if (next.targetMachine && assigned !== next.targetMachine) {
+            shardApi().slotRelease(next.id);
+            next.picked = false;
+            queues[pick.lane].splice(pick.k, 0, next);
+            return;
+        }
+        next.runOn = assigned || REMOTE_IDS[0];
         const ml = next.runOn === "local" ? LOCAL.label : shardApi().machineLabel(next.runOn);
         next.label = next.label.replace(/ · [^·]+$/, "") + " · " + ml;
         runPicked(next).finally(() => {
@@ -634,7 +646,7 @@ export function pump(lane) {
     pumpRemote();
     const qq = laneQ(lane);
     while (qq.length && laneFree(lane)) {
-        const i = qq.findIndex((j) => !remoteEligible(j) && holdOk(j) && !conflicted(j));
+        const i = qq.findIndex((j) => !j.targetMachine && !remoteEligible(j) && holdOk(j) && !conflicted(j));
         if (i < 0)
             return;
         const next = qq.splice(i, 1)[0];
@@ -922,6 +934,10 @@ export async function runJob(job) {
         job.fpEnd = await codeFp(trPath, true);
     if (trPath && (suites || job.task === "build" || job.task === "review" || TASK_AREA[job.task]))
         job.snap = await fileSnap(trPath).catch(() => null);
+    if (suites && code !== 0 && !job.train && !job.baseline) {
+        const plans = snapNow()?.trees.find(t => t.key === job.tree)?.regress || [];
+        job.affectedPlans = plans.map(({ task, input }) => ({ task, input }));
+    }
     job.status = job.timedOut || job.hung ? "fail" : job.cancelled ? "cancelled" : code === 0 ? "ok" : "fail";
     if (job.prog?.kind === "slotup") finishSlot(job.prog, job.status);
     // подключение к удалённой машине не состоялось — не красный код: прогон вернётся в очередь, когда она снова на связи
@@ -974,7 +990,7 @@ export async function runJob(job) {
         job.summary = "⏱ СНЯТ ПО ВРЕМЕНИ (предел " + job.timedOut + " мин): " + job.summary;
     if (job.hung)
         job.summary = hangSummary(job.hung.specs, job.hangList, job.hung.quietMin);
-    if (job.baseline && job.status === "fail" && !failingSpecs(job.id).length) {
+    if (!job.quarantine && job.baseline && job.status === "fail" && !failingSpecs(job.id).length) {
         const msg =
             "Сверка со staging (" +
             job.id +
@@ -1032,6 +1048,7 @@ export async function runJob(job) {
     }
     if (job.task === "deploy-staging" && job.status === "ok")
         setTimeout(() => {
+            archiveStandReminders();
             // Выкат меняет станцию «На стенде» у всех слотов, хотя их код не менялся. Без touchSnap снимок
             // переиспользует старые деревья, и T7 продолжает показывать «надо выкатывать» после выката.
             for (const t of TREES)
@@ -1074,7 +1091,7 @@ export async function runJob(job) {
     // часть деления — не самостоятельный прогон: история спек, повтор, итог агенту и автопоезд идут по её родителю
     const part = !!job.splitOf;
     try {
-        if (!part)
+        if (!part && (!job.quarantine || job.treeSha === await cleanStaging()))
             recordSpecs(job);
     }
     catch (e) {
@@ -1121,9 +1138,9 @@ export async function runJob(job) {
     if (job.task === "review")
         setTimeout(() => autoSendReview(job), 3000);
     try {
-        if (job.baseline && ["ok", "fail"].includes(job.status))
+        if (!job.quarantine && job.baseline && ["ok", "fail"].includes(job.status))
             stagingRedClear(job);
-        if (job.baseline && job.status === "fail")
+        if (!job.quarantine && job.baseline && job.status === "fail")
             stagingRedCard(job);
     }
     catch (e) {
@@ -1172,7 +1189,8 @@ export function liveTwin(treeKey, taskId, input, extra = {}) {
     if (extra.pipeline || extra.splitOf || taskId === "commit")
         return null;
     const ci = canonInput(taskId, input || "");
-    const live = jobList().filter((j) => j.tree === treeKey && j.task === taskId && ["queued", "waiting", "running"].includes(j.status) && !j.cancelled && !j.splitOf);
+    const live = jobList().filter((j) => j.tree === treeKey && j.task === taskId && j.targetMachine === extra.targetMachine &&
+        ["queued", "waiting", "running"].includes(j.status) && !j.cancelled && !j.splitOf);
     return live.find((j) => canonInput(taskId, j.input || "") === ci || (ci && jobCovers(j, { task: taskId, input: input || "" }))) || null;
 }
 
@@ -1197,6 +1215,8 @@ function trainScopeOf(key) {
  * слотом, задачей и вводом получают один и тот же прогон: проверка дублей асинхронная (git), иначе прошли бы оба.
  */
 export function enqueue(args) {
+    if (args.extra?.targetMachine)
+        args = { ...args, extra: { ...args.extra, only: [args.extra.targetMachine], noSplit: true } };
     const { treeKey, taskId, input, extra = {} } = args;
     // 04.12: пауза эпика — прогон не ставится вовсе (ни кнопкой, ни автопоездом, ни станцией). Отказ, а не «поставим
     // и снимем»: иначе очередь шумит, а после снятия паузы могла бы поехать работа, начатая до неё.
@@ -1209,7 +1229,7 @@ export function enqueue(args) {
         return enqueueRun(args);
     // у части деления своя бронь (родитель и номер части): у встроенного шарда ввод частей одинаковый
     const part = extra.splitOf ? "|part:" + extra.splitOf + "/" + (extra.splitPart || "") : "";
-    const k = treeKey + "|" + taskId + "|" + canonInput(taskId, input || "") + part, cur = enqInflight.get(k);
+    const k = JSON.stringify([treeKey, taskId, canonInput(taskId, input || ""), part, extra.targetMachine]), cur = enqInflight.get(k);
     if (cur)
         return cur;
     const p = enqueueRun(args).finally(() => {
@@ -1231,7 +1251,8 @@ async function enqueueRun({ treeKey, cwd, label, taskId, input, steps, lane, pro
     }
     if (input && !extra.pipeline && !extra.splitOf && specInput(taskId)) {
         // покрытое прогоном в очереди не ставим; покрытое новым — снимаем из очереди (части деления не трогаем: их ждёт родитель)
-        const same = (j) => j.tree === treeKey && j.task === taskId && ["queued", "waiting"].includes(j.status) && !j.picked && !j.splitOf;
+        const same = (j) => j.tree === treeKey && j.task === taskId && j.targetMachine === extra.targetMachine &&
+            ["queued", "waiting"].includes(j.status) && !j.picked && !j.splitOf;
         const cover = jobList().find((j) => same(j) && jobCovers(j, { task: taskId, input }));
         if (cover) {
             console.log("очередь:", taskId, input, "покрыт", cover.id, "— не ставлю");
@@ -1460,7 +1481,7 @@ export async function requeueInterrupted() {
             if (j.pausedAt || j.retryAt) {
                 if (epicPaused(jobEpic(j)) || drainState()) { j.requeued = false; continue; }
                 const r = await runTask(j.tree, j.task, j.input || "", j.pausedAt ? "после паузы" : "технический повтор", {
-                    requeuedFrom: j.id, ...(j.retryAt || j.envRetryOf ? { envRetryOf: j.envRetryOf || j.id } : {}),
+                    requeuedFrom: j.id, targetMachine: j.targetMachine, ...(j.retryAt || j.envRetryOf ? { envRetryOf: j.envRetryOf || j.id } : {}),
                 });
                 logEvent("job.restore", { id: j.id, tree: j.tree, next: r?.id || "", why: j.pausedAt ? "пауза" : j.envFail });
                 save();
@@ -1478,7 +1499,7 @@ export async function requeueInterrupted() {
                 lane: task.lane,
                 steps,
                 extra: {
-                    requeuedFrom: j.id,
+                    requeuedFrom: j.id, targetMachine: j.targetMachine,
                     by: j.by || "",
                     ...(j.baseline ? { baseline: true, auto: true } : {}),
                     ...(j.infra ? { infraTry: (j.infraTry || 0) + 1 } : {}),

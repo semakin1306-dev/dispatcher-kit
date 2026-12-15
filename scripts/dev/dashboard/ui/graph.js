@@ -15,6 +15,7 @@ export function applyGgOpen() {
 }
 
 export async function loadGraph() {
+    if (document.getElementById("ggsec")?.hidden) return;
     try {
         const g = await call("/api/graph");
         const j = JSON.stringify(g);

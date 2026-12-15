@@ -85,3 +85,58 @@ export function stageHint(x, curLabel = "") {
         return "пройдено раньше" + (curLabel ? ", до возврата на «" + curLabel + "»" : "") + ": отметка относится к прошлому кругу — на нынешнем коде проверка ещё не шла";
     return x.hint || "";
 }
+
+// Между кодом и сборкой расположены проверки проекта в порядке запуска автопоезда.
+export function nextEarlyCheck(t, tasks) {
+    if (t.kind !== "slot" || t.readOnly || !t.hasCode || t.verdict?.merged || t.archived) return null;
+    const steps = t.stages || [], code = steps.findIndex(s => s.id === "impl"), build = steps.findIndex(s => s.id === "build");
+    if (code < 0 || build <= code) return null;
+    const next = steps.slice(code + 1, build).find(s => !s.done && !s.optional);
+    return next && Object.hasOwn(tasks, next.id) && !tasks[next.id].input ? next : null;
+}
+
+// Подсвечиваем каждую занятую станцию по фактической задаче.
+export function stationActivity(t, jobs, stages, gates, tests, wave, tasks = {}, early = []) {
+    const active = new Map(), ids = new Set(stages.map(x => x.id));
+    const groups = new Set(gates.map(id => tasks[id]?.group).filter(Boolean));
+    for (const j of jobs) {
+        if (!["running", "queued", "waiting"].includes(j.status)) continue;
+        const accept = ["accept-run", "accept-shard"].includes(j.task) &&
+            (j.accWaves || []).some(k => k === t.key || k === wave || k.endsWith("#" + wave));
+        if (!accept && j.tree !== t.key && j.slot !== t.key) continue;
+        const id = accept ? "accept" : j.task === "merge" ? "staging" : ids.has(j.task) || early.includes(j.task) ? j.task :
+            gates.includes(j.task) || groups.has(tasks[j.task]?.group) ? "guards" :
+            t.regress?.some(r => r.task === j.task && (r.input || "") === (j.input || "")) ? "regress" :
+            tests.includes(j.task) || t.presets?.some(r => r.task === j.task) ? "tests" : "";
+        if (!id) continue;
+        const previous = active.get(id), list = [...(previous?.list || []), j];
+        const first = list.find(x => x.status === "running") || list[0];
+        active.set(id, { ...first, list, count: list.filter(x => x.status === "running").length });
+    }
+    return active;
+}
+
+// Вагон следует за работой. Порядок обязательных проверок от этого не меняется.
+export function wagonPosition(stages, current, active) {
+    for (const running of [true, false]) {
+        const match = s => s && active.has(s.id) && (active.get(s.id).status === "running") === running;
+        if (match(stages[current])) return current;
+        const i = stages.findIndex(match);
+        if (i >= 0) return i;
+    }
+    return current;
+}
+
+// Внеплановые проверки видны на линии лишь на время запуска. Список обязательных станций не меняем.
+export function liveStations(stages, active, early = [], tasks = {}) {
+    const order = [...early, "build", "guards", "tests", "review", "regress", "commit", "staging", "stand", "accept", "prod", "site"];
+    const labels = { guards:"Гарды", tests:"Тесты", review:"Ревью", regress:"Регресс", build:"Сборка", staging:"В staging", accept:"Приёмка" };
+    for (const id of early) labels[id] = tasks[id]?.label || id;
+    const out = stages.slice();
+    for (const id of order) {
+        if (!active.has(id) || !labels[id] || out.some(s => s.id === id)) continue;
+        const pos = out.findIndex(s => order.indexOf(s.id) > order.indexOf(id));
+        out.splice(pos < 0 ? out.length : pos, 0, { id, label: labels[id], transient: true });
+    }
+    return out;
+}

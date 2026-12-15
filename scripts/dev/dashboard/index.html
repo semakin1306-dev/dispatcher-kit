@@ -89,9 +89,9 @@
 <nav id="rail"></nav>
 <aside id="side"><div class="sh" id="sidehead">🟥 Оркестратор <span class="sub" style="font-weight:400">чат прямо здесь · папка эпика + staging для чтения</span></div><div id="sidebody" style="min-height:0"></div><div id="sidepanel"></div></aside>
 <main>
-  <section><h2>Требует внимания</h2><div class="att" id="att"></div></section>
-  <section id="ggsec" class="ggc"><h2 data-act="ggtoggle" style="cursor:pointer;user-select:none" title="Свернуть или развернуть граф">Git-граф · staging, прод-ветка и ветки эпика <span id="ggarrow">▸</span></h2><div class="card"><div class="gg-head" id="ggh"></div><div class="gg" id="gg"><div class="sub">Загружаю историю…</div></div></div></section>
-  <section><h2>Линии слотов · клик по станции отмечает её вручную</h2><div class="lines" id="lines"></div></section>
+  <section id="alerts"><details><summary><b>Требует внимания</b><span id="alertCount"></span><span id="alertLead"></span></summary><div class="att" id="att"></div></details></section>
+  <section hidden id="ggsec" class="ggc"><h2 data-act="ggtoggle" style="cursor:pointer;user-select:none" title="Свернуть или развернуть граф">Git-граф · staging, прод-ветка и ветки эпика <span id="ggarrow">▸</span></h2><div class="card"><div class="gg-head" id="ggh"></div><div class="gg" id="gg"><div class="sub">Загружаю историю…</div></div></div></section>
+  <section><div class="lines" id="lines"></div></section>
   <section id="kbsec"><h2>Канбан · ветки по станциям пути <span class="sub" style="font-weight:400;text-transform:none">клик по карточке — открыть ветку в дашборде</span></h2><div id="ordermap"></div><div class="kb" id="kb"></div></section>
 </main>
 <div id="right"><aside id="tasks"></aside><aside id="mon"></aside></div>

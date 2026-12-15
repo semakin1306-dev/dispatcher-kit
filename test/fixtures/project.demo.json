@@ -28,6 +28,9 @@
     "lint": { "label": "Линтер", "group": "Гарды", "run": "npm run lint", "gate": true },
     "typecheck": { "label": "Типы", "group": "Гарды", "run": "npm run typecheck", "gate": true }
   },
+  "serviceChecks": [],
+  "localRule": {},
+  "remoteRule": {},
   "machines": {
     "local": { "workers": 4 }
   },

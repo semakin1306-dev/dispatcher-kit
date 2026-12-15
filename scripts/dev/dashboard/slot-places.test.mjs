@@ -1,7 +1,7 @@
 // Места проверок по машинам конфига: удалённые первыми, эта машина — после ожидания и при свободной памяти.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickPlace, profilesOf, SPILL_MS, TIERS, PROFILES, machineLabel } from "./slot-places.mjs";
+import { configuredRule, pickPlace, profilesOf, SPILL_MS, TIERS, PROFILES, machineLabel } from "./slot-places.mjs";
 
 const NOW = 1000000000;
 const ld = (o = {}) => ({ at: NOW - 3000, cpu: 20, memTotalGB: 16, memUsedGB: 4, ...o });
@@ -78,4 +78,16 @@ test("caps: heavy=false и needs; fullRun и only; off и без замера", 
     assert.equal(pickPlace("db", ctx({ build1: mach(), local: mach() }, { fullRun: true })), null);
     assert.equal(pickPlace("db", ctx({ build1: mach({ online: false }), local: mach() }, { only: ["build1"], jobAgeMs: 10 * SPILL_MS })), null);
     assert.equal(pickPlace("db", ctx({ build1: mach({ off: true }), local: mach({ ld: null }) }, { jobAgeMs: 10 * SPILL_MS })), null);
+});
+
+test("ускоренная выдача мест сохраняет ограничения памяти и процессора", () => {
+    const pool = profilesOf({ local: { workers: 8 } });
+    const p = pool.profiles.local;
+    p.rule = configuredRule(p.rule, { rampMs: 3000, cpuMax: 82, base: -1 });
+    const pick = (age, load = {}) => pickPlace("local", ctx({ local: mach({ ld: ld(load), reserved: [res("main", 0, age)] }) }, pool));
+    assert.equal(p.rule.base, 1);
+    assert.equal(pick(2999), null);
+    assert.equal(pick(3000).idx, 1);
+    assert.equal(pick(3000, { cpu: 85 }), null);
+    assert.equal(pick(3000, { memUsedGB: 14 }), null);
 });

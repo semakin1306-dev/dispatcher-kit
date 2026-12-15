@@ -125,7 +125,9 @@ export function startCpuSampler() {
 
 export const memState = () => S.memCache
 export const sysState = () => S.sysNow
-export const stackState = () => S.stackNow
+import { checkServices, machineServices } from "./service-status.mjs"
+let checked = [], lastProbe = 0, checking = false
+export const stackState = (machines = []) => [...(S.stackNow || []), ...machineServices(machines), ...checked]
 export const procRows = () => S.procList
 export const slotUsageState = () => S.slotUsage
 
@@ -216,9 +218,16 @@ export async function sampleStack() {
       note: r
         ? r.ok
           ? "проверка прошла"
-          : r.why || "проверка не прошла: " + s.check
+          : "проверка не прошла"
         : "проверки нет (ключ `check`); поднимается командой `up` перед каждым прогоном",
     })
   })
   S.stackNow = rows
+  if (!checking && PROJECT.serviceChecks?.length && Date.now() - lastProbe >= 60000) {
+    checking = true
+    try {
+      checked = await checkServices(PROJECT.serviceChecks, s => ls.check(s, PROJECT.repo.main, 10000))
+      lastProbe = Date.now()
+    } finally { checking = false }
+  }
 }

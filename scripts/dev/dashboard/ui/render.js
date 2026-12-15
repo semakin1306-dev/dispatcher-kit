@@ -71,7 +71,13 @@ export function render() {
 function renderNow() {
     const snap = snapshotChats();
     const ae = document.activeElement, fk = ae && ae.dataset && (ae.dataset.ik || ae.dataset.sel), pos = ae && ae.selectionStart;
-    $("att").innerHTML = attention();
+    const alerts = $("att");
+    alerts.innerHTML = attention();
+    const count = alerts.querySelectorAll(".it").length;
+    $("alerts").hidden = !count;
+    $("alertCount").textContent = String(count);
+    $("alertLead").textContent = alerts.querySelector(".it .tx b")?.textContent || "";
+    $("alerts").classList.toggle("urgent", !!alerts.querySelector(".it.bad"));
     if (VIEW === "kanban")
         renderKanban();
     renderLines();

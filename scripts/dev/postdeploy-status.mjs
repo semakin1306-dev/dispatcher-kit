@@ -31,7 +31,7 @@ const cmdOf = (r) => String(r.cmdRaw || r.cmd || "").trim();
 
 let state;
 try {
-    state = await get("/api/state");
+    state = await get(EPIC ? "/api/state" : "/api/state?reminders=all");
 }
 catch (e) {
     console.log("Дашборд не отвечает (" + B + "): " + e.message);
@@ -79,9 +79,9 @@ const ranCmd = (r) => {
 const isDiag = (r) => /^(диагностика|контроль|снять зависший|что делает)/i.test(String(r.text || "")) || /\b(psql|pgrep|ps -o|kill )\b/.test(cmdOf(r));
 const afterDeploy = (r) => Number(r.at || 0) >= depAt;
 
-const rows = reminders.map((r) => {
+const rows = reminders.filter(r => r.stage !== "prod" && (r.status !== "done" || r.doneAt >= depAt)).map((r) => {
     const j = jobOf(r.jobId);
-    const doneAfter = ranId(r) || (j && j.status === "ok" && (!depAt || (j.endedAt || 0) > depAt)) || ranCmd(r);
+    const doneAfter = r.status === "done" || ranId(r) || (j && j.status === "ok" && (!depAt || (j.endedAt || 0) > depAt)) || ranCmd(r);
     const failed = !doneAfter && (r.st === "fail" || (j && j.status === "fail"));
     const stale = !doneAfter && !failed && !afterDeploy(r);
     const kind = isDiag(r) ? "diag" : doneAfter ? "done" : failed ? "fail" : stale ? "stale" : "wait";

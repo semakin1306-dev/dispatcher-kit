@@ -20,7 +20,7 @@ import { PROJECT } from "../slots.mjs";
 
 const ACTIVE = ["running", "queued", "waiting"];
 const LEAD = new Set(["plan", "red"]);
-const CHECKS = ["build", "tests", "guards", "regress", "review"];
+const CHECKS = [...PROJECT.stations.beforeBuild, "build", "tests", "guards", "regress", "review"];
 /** Задачи-гейты проекта (гарды): по ним судят о ветке без своих наборов тестов. */
 const gateIds = () => Object.values(PROJECT.tasks || {}).filter((x) => x.gate).map((x) => x.id);
 // Набор спек через «|»: прогон надмножества тоже засчитывается.
@@ -69,7 +69,7 @@ export function farOf(st, t, ag) {
 export const reviewOwed = (t) => !!(t.review && t.review.fresh && t.review.verdict && t.review.verdict !== "ЗА" && t.review.reported === false);
 
 export function readyStg(t, st) {
-    if (!t || !t.exists || t.kind === "orch" || t.readOnly || !t.ahead || t.dirtyTracked)
+    if (!t || !t.exists || t.kind === "orch" || t.readOnly || !t.ahead || t.behind > 0 || t.dirtyTracked)
         return false;
     if ((t.deps || []).some((d) => !d.merged))
         return false;
@@ -262,6 +262,7 @@ export function nextStep(t, st, ag, far) {
                         ": эта волна стоит на их коде, а они ещё не в staging. Кнопка «Влить» появится, когда " +
                         (w.length > 1 ? "они будут влиты" : w[0].tag + " будет влита"),
                 };
+            if (t.behind > 0) return { kind: "warn", text: "Сначала подтяните staging и проверьте изменения", act: "slotsync" };
             const gap = st.filter((x) => CHECKS.includes(x.id) && !x.done);
             if (gap.length)
                 return {

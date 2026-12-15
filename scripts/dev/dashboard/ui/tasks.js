@@ -159,8 +159,9 @@ export function taskCard(j, kind) {
         return `<div class="tk run"><div class="tkh"><span class="beat ${quiet != null && quiet > 20 ? "quiet" : ""}"></span><b>${taskWho(j)}</b><span class="chip running">${SPIN} ${dur(j)}</span><span class="sp"></span><button class="kill" data-act="cancel" data-id="${j.id}" title="Остановить">⏹</button></div>
       <div class="tkt">${title}</div>${progBar(j)}${suiteListHTML(j)}<pre class="tkp" data-act="log" data-id="${j.id}" title="Открыть весь лог">${tail || "ждём первых строк…"}</pre></div>`;
     }
+    const agentWait = /ждёт, пока агент/.test(j.waitReason || "");
     if (kind === "wait")
-        return `<div class="tk wait"><div class="tkh"><b>${taskWho(j)}</b><span class="chip queued">${j.status === "waiting" ? "ждёт память" : j.waitReason ? "ждёт агента" : "очередь" + (j.pos ? " №" + j.pos : "")}</span><span class="sp"></span>${j.status === "waiting" || j.waitReason ? `<button class="sm" data-act="force" data-id="${j.id}" title="Запустить, не дожидаясь памяти или агента слота">всё равно</button>` : ""}<button class="kill" data-act="cancel" data-id="${j.id}" title="Убрать из очереди">⏹</button></div><div class="tkt">${title}</div>${j.waitReason ? `<div class="sub" style="font-size:11px">${esc(j.waitReason)}</div>` : (() => {
+        return `<div class="tk wait"><div class="tkh"><b>${taskWho(j)}</b><span class="chip queued">${j.status === "waiting" ? "ждёт память" : agentWait ? "ждёт агента" : "очередь" + (j.pos ? " №" + j.pos : "")}</span><span class="sp"></span>${j.status === "waiting" || agentWait ? `<button class="sm" data-act="force" data-id="${j.id}" title="Запустить, не дожидаясь памяти или агента слота">всё равно</button>` : ""}<button class="kill" data-act="cancel" data-id="${j.id}" title="Убрать из очереди">⏹</button></div><div class="tkt">${title}</div>${j.waitReason ? `<div class="sub" style="font-size:11px">${esc(j.waitReason)}</div>` : (() => {
             const r = S.jobs.find((x) => x.status === "running" && x.lane === j.lane);
             const rt = r && treeOf(r.tree);
             return r ? `<div class="sub" style="font-size:11px">принят, стоит в очереди: начнётся, когда закончится ${esc(rt ? rt.tag : r.tree)} · ${esc(r.label)}</div>` : '<div class="sub" style="font-size:11px">принят, сейчас начнётся</div>';
@@ -327,7 +328,13 @@ export function flakyCards() {
     const f = S.flaky || [];
     if (!f.length)
         return "";
-    return `<div class="tk"><div class="tkh"><b>Карантин</b><span class="chip queued">${f.length}</span></div><div class="tkt">Нестабильные спеки: на одном и том же коде и падали, и проходили. Слотам не вменяются и волн не заводят; выходят сами после 8 зелёных подряд.</div>${f.map((x) => `<div class="sub mono" style="font-size:11px">≈ ${esc(x.spec)} <span class="mute">· красных ${x.fails} из ${x.runs}</span></div>`).join("")}</div>`;
+    const rows = [...f].sort((a,b) => Number(b.confirmed) - Number(a.confirmed) || a.since - b.since);
+    return `<div class="tk"><div class="tkh"><b>Карантин</b><span class="chip queued">${f.length}</span></div>
+        <div class="tkt">Выход после 8 успешных прогонов подряд. В свободное время диспетчерская проверяет тесты на staging.</div>
+        <div style="max-height:38vh;overflow:auto">${rows.map(x => `<div style="overflow-wrap:anywhere;margin-top:8px">
+            <div class="mono" title="${esc(x.spec)}">${esc(x.spec.split("/").pop())}</div>
+            <div class="sub">${x.green}/8 подряд · в карантине с ${esc(new Date(x.since).toLocaleDateString("ru-RU"))} · последнее падение ${agoText(x.lastFail)}</div>
+            ${x.confirmed || x.overdue || x.action ? `<div class="sub">${esc(x.action || (x.confirmed ? "Повторное падение на staging" : "Более недели без восстановления"))}</div>` : ""}</div>`).join("")}</div></div>`;
 }
 
 const tgChip = () => {
@@ -373,6 +380,11 @@ function inboxCards(part = "all") {
         }
         if (ib.kind === "stglost") {
             return `<div class="tk bad"><div class="tkh"><b>staging</b><span class="chip fail">влив исчез</span><span class="sp"></span>${x}</div><div class="tkt">Вливы волны <b>${esc(ib.wave || ib.slot || "")}</b> были в staging, но их там больше нет (откат или force-push) <span class="mute">· ${when(ib.at)}</span></div><div class="sub mono" style="font-size:11.5px">нет в staging: ${esc(String(ib.sha || "").slice(0, 10))}</div><div class="sub" style="font-size:11.5px">Проверьте, чей это откат, и верните влив или заведите фикс-вагон. Приёмка и станции считают волну влитой.</div>${ib.to ? `<div class="chips"><button class="sm" data-act="focuschat" data-tree="${esc(ib.to)}">чат оркестратора</button></div>` : ""}</div>`;
+        }
+        if (ib.kind === "quarantine") {
+            return `<div class="tk"><div class="tkh"><b>Разбор карантина · ${ib.specs.length}</b>${x}</div>
+                <div class="tkt">Больше недели без восстановления или повторные падения без назначенного поезда.</div>
+                <button class="sm" data-act="inbox-send" data-id="${esc(ib.id)}">Передать оркестратору</button></div>`;
         }
         if (ib.kind === "stgred") {
             const busy = PENDING.has("ib|" + ib.id);

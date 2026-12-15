@@ -88,3 +88,14 @@ test("ротация сессии слота: по порогу и не чаще
     assert.equal(process.env.DASH_SLOT_ROTATE, undefined, "тест идёт с настройкой по умолчанию");
     assert.equal(A.slotRotateOn(), true, "ротация слотов включена по умолчанию: без неё ход перечитывает весь транскрипт");
 });
+
+test("два запроса запуска делят одну попытку, после ошибки можно повторить", async () => {
+    const first = A.startAgent("orchestrator@demo", { resume: true });
+    assert.equal(A.startAgent("orchestrator@demo"), first);
+    const other = A.startAgent("orchestrator@other");
+    assert.notEqual(other, first);
+    await Promise.all([assert.rejects(first, /сухой режим/), assert.rejects(other, /сухой режим/)]);
+    const next = A.startAgent("orchestrator@demo");
+    assert.notEqual(next, first);
+    await assert.rejects(next, /сухой режим/);
+});

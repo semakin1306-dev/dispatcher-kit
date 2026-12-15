@@ -74,7 +74,7 @@ export function carryJoin(taskId, input) {
  * асинхронные (отпечаток кода), и два быстрых вызова иначе поставили бы два одинаковых прогона.
  */
 export async function runTask(key, taskId, input, by = "решение слота", more = {}) {
-    const ik = key + "|" + taskId + "|" + canonInput(taskId, input || "");
+    const ik = key + "|" + JSON.stringify([taskId, canonInput(taskId, input || ""), more.targetMachine]);
     if (runInflight.has(ik))
         return null;
     runInflight.add(ik);
@@ -104,7 +104,8 @@ export async function runTaskNow(key, taskId, input, by, more) {
     const tree = treeByKey(key), task = TASKS[taskId];
     if (!tree || !task)
         throw new Error("неизвестный слот или задача");
-    const dup = jobList().find((j) => j.tree === key && j.task === taskId && (j.input || "") === (task.input ? input || "" : "") && ["queued", "waiting", "running"].includes(j.status));
+    const dup = jobList().find((j) => j.tree === key && j.task === taskId && j.targetMachine === more.targetMachine &&
+        (j.input || "") === (task.input ? input || "" : "") && ["queued", "waiting", "running"].includes(j.status));
     if (dup)
         return dup;
     // Явная строка «ПРОГНАТЬ» собирает фильтр только из себя: чужие имена прошлого падения не подмешиваем (BL-0213).
@@ -538,8 +539,12 @@ async function autoChainStep(key, why, tries, keep) {
         });
         if (due.length) {
             note("просьбы перепрогнать: " + due.map((r) => r.task + (r.input ? " " + r.input : "")).join(", "), "tests");
-            for (const r of due)
-                await runPlanned(r.task, r.input);
+            for (const r of due) {
+                if (r.targetMachine)
+                    await runTask(key, r.task, r.input || "", "просьба оркестратора", { targetMachine: r.targetMachine });
+                else
+                    await runPlanned(r.task, r.input);
+            }
             return;
         }
     }
@@ -832,13 +837,15 @@ export function waitWatch(now = Date.now()) {
             live: mine.some((j) => LIVE_ST.includes(j.status)) || runInflight.size > 0 && [...runInflight].some((k) => k.startsWith(x.slot + "|")),
             ownerQ: inboxCards().some((c) => c.kind === "ownerq" && c.tree === x.slot),
             lastJobEnd: Math.max(0, ...mine.map((j) => j.endedAt || 0)),
-            tried: waitTried.get(x.slot) || "",
+            tried: waitTried.get(x.slot)?.mark || "",
+            notifiedAt: waitTried.get(x.slot)?.at,
+            orchBusy: !!agents.get(orchOfKey(x.slot))?.busy || inboxCards().some(c => c.kind === "ownerq" && c.tree === orchOfKey(x.slot)),
             // Молчащего агента (без объявленного «ЖДУ») тоже считаем тупиком: иначе обрыв хода никто не заметит.
             silentOk: true,
         });
         if (!d.act)
             continue;
-        waitTried.set(x.slot, t.fp + "|" + d.act);
+        waitTried.set(x.slot, { mark: t.fp + "|" + d.act, at: now });
         logEvent("wait.stuck", { tree: x.slot, act: d.act, why: d.why.slice(0, 200) });
         if (d.act === "chain") {
             for (const k of [...autoRan])

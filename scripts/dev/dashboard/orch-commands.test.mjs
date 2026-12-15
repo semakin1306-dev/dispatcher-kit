@@ -280,3 +280,40 @@ test("принятое ревью ручного слота не обещает 
         Object.assign(settings, { autoTrain, autoTrainOff });
     }
 });
+
+test("ПРОГНАТЬ закрепляет оба фильтра только за указанной машиной", async () => {
+    const { PROJECT } = await import("../slots.mjs");
+    const { setShardApi, shardApi } = await import("./shard.mjs");
+    const { runBody } = await import("./machines.mjs");
+    const prev = shardApi();
+    const m = { ssh: "server", lanes: ["db"], dir: "~/test", prepare: ["prepare_project"] };
+    PROJECT.machines.server = m;
+    try {
+        setShardApi({ ...prev, on: true });
+        const a = orchAgent("прогони");
+        const line = "ПРОГНАТЬ П3@server: api-test=a|b, api-test=c|d";
+        R.orchRunCommands(a, line, "remote-ok");
+        const reqs = R.testReqsOf("wv9003-a");
+        assert.deepEqual(reqs.map(r => [r.input, r.targetMachine]), [["a|b", "server"], ["c|d", "server"]]);
+        for (const r of reqs) {
+            const body = runBody({ m, mk: r.targetMachine, key: "slot", idx: 0, sha: "abc", jobId: "job", cmd: "test_project " + r.input });
+            assert.match(body, /cd "\$D"[\s\S]*bash -ec 'prepare_project'[\s\S]*exec bash -c 'test_project /);
+        }
+        for (const id of ["unknown", "constructor", "", "local"]) {
+            R.orchRunCommands(a, line.replace("@server", "@" + id), "bad-" + id);
+            assert.equal(R.testReqsOf("wv9003-a"), reqs);
+        }
+        m.lanes = ["main"];
+        R.orchRunCommands(a, line, "bad-lane");
+        assert.equal(R.testReqsOf("wv9003-a"), reqs);
+        m.lanes = ["db"];
+        setShardApi({ ...prev, on: false });
+        R.orchRunCommands(a, line, "off");
+        assert.equal(R.testReqsOf("wv9003-a"), reqs);
+        R.orchRunCommands(a, line.replace("@server", ""), "default");
+        assert.equal(R.testReqsOf("wv9003-a")[0].targetMachine, undefined);
+    } finally {
+        delete PROJECT.machines.server;
+        setShardApi(prev);
+    }
+});

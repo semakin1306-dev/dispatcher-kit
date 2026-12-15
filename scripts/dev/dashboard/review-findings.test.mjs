@@ -36,5 +36,6 @@ test("несколько файлов в одном пункте — неско�
 test("вердикт берётся последний; сводка считает блокирующие и файлы", () => {
     assert.equal(verdictOf("ВЕРДИКТ: ВОПРОСЫ\n…\nВЕРДИКТ: ПРОТИВ"), "ПРОТИВ");
     const c = parseReviewFindings("ВЕРДИКТ: ВОПРОСЫ\n- `a.ts:1` — x\n- `a.ts:2` — y\n- `b.ts:3` — z");
+    assert.equal(new Set(c.map(x => x.id)).size, 3);
     assert.deepEqual(findingsSummary(c), { total: 3, blocking: 3, byAuthor: { "—": 3 }, files: { "a.ts": 2, "b.ts": 1 } });
 });

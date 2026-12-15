@@ -112,6 +112,7 @@ describe("закоммичена, проверки зелёные, не влит
         assert.equal(v.cur, "staging");
         assert.deepEqual(v.next, { kind: "go", text: "Можно вливать в staging", act: "merge" });
         assert.equal(readyStg(t, v.st), true);
+        assert.equal(readyStg({ ...t, behind: 1 }, v.st), false);
         assert.equal(slotGroup(t, null, v.next, ctx()), "need");
     });
     test("не готова: незакоммиченные правки, зависимость не влита, слот разведки, нет коммитов", () => {

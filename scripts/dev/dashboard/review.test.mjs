@@ -155,6 +155,14 @@ test("дифф ревьюеру сужается до вагона: чужие �
     assert.match(w2.what, /WV-0002/, "в задании видно, что это дифф вагона");
     assert.match(w2.patch, /w2\.txt/);
     assert.doesNotMatch(w2.patch, /w1\.txt/, "чужой вагон в патч не попадает");
+    g("checkout", "-q", "staging");
+    fs.writeFileSync(path.join(repo, "neighbor.txt"), "сосед\n");
+    g("add","-A"); g("commit","-qm","соседняя волна");
+    g("checkout","-q","dev/wv-0001-x"); g("merge","--no-edit","staging");
+    const after = await R.reviewDiff(repo, {wave:"WV-0002"});
+    assert.match(after.patch,/w2\.txt/);
+    assert.doesNotMatch(after.patch,/neighbor|w1\.txt/);
+    assert.deepEqual(after.foreign, ["neighbor.txt"]);
     fs.rmSync(repo, { recursive: true, force: true });
 });
 

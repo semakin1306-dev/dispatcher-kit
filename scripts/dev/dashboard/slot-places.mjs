@@ -38,10 +38,19 @@ export function profilesOf(machines) {
     return { tiers, profiles };
 }
 
-// Правило мест удалённых машин можно поправить конфигом: на мощных машинах разрешаем больше параллельных мест.
-const RULE_OVERRIDE = (PROJECT && PROJECT.remoteRule) || null;
-if (RULE_OVERRIDE)
-    Object.assign(REMOTE_RULE, Object.fromEntries(Object.entries(RULE_OVERRIDE).filter(([, v]) => typeof v === "number")));
+// Разгон и пороги задаются отдельно. Неизвестные и некорректные поля не отменяют защиту.
+export function configuredRule(defaults, overrides) {
+    const result = { ...defaults };
+    for (const [k, v] of Object.entries(overrides || {})) {
+        if (!Object.hasOwn(defaults, k) || !Number.isFinite(v) || v < 0) continue;
+        if (k === "base" && (!Number.isInteger(v) || v < 1)) continue;
+        if (/cpuMax/i.test(k) && (v > 100 || v === 0)) continue;
+        result[k] = v;
+    }
+    return result;
+}
+Object.assign(LOCAL_RULE, configuredRule(LOCAL_RULE, PROJECT.localRule));
+Object.assign(REMOTE_RULE, configuredRule(REMOTE_RULE, PROJECT.remoteRule));
 const fromConfig = profilesOf(PROJECT.machines);
 export const TIERS = fromConfig.tiers;
 export const PROFILES = fromConfig.profiles;

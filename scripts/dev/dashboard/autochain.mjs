@@ -1,3 +1,4 @@
+import { factory } from "../factory.mjs";
 // autochain.mjs — автопоезд: после прогона ставит следующую станцию слота, толкает застрявших, замораживает слот после
 // коммита, сужает набор спек до упавших.
 //
@@ -950,6 +951,7 @@ export function nextHint(t) {
             self +
             (v.regress === "fail" ? " Регресс КРАСНЫЙ: разберись, твоя ли это поломка." : "")
         );
+    if (factory("sandbox")) return prompt("factory-commit");
     if (selfCommitOn(settings))
         return prompt("station-commit-self", { wave: t.wagon || (t.wave ? String(t.wave).toUpperCase() : "WV-NNNN") });
     return prompt("station-commit", { auto: auto && settings.autoCommit !== false ? " — автопоезд поставит его сам" : "" });

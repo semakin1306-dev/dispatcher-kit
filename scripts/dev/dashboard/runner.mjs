@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto";
+import { fenced } from "./sandbox.mjs";
+import { protectedPaths } from "./audit-tree.mjs";
+import { liveId, protect } from "./audit-tree.mjs";
+import { factory, diskGate, safeLines, scrub } from "../factory.mjs";
 import { reviewDocs } from "./review-docs.mjs";
 // runner.mjs — очередь и запуск прогонов: дорожки и их пределы, выбор места (эта машина или удалённая через модуль
 // машин), службы этой машины перед прогоном (services.mjs), запуск шагов, разбор вывода, итог прогона, защита от дублей,
@@ -49,7 +54,7 @@ import { epicPaused } from "./epic-pause.mjs";
 import { TREES, epicOfKey, isOrch, trainWaveOf, treeByKey } from "./trees.mjs";
 import { repeatInfo } from "./check-scopes.mjs";
 import { checks, DIST_TASKS, TASK_AREA, buildStampOf, codeFp, setBuildStamp } from "./fingerprint.mjs";
-import { exists, git, withGitPriority } from "./git.mjs";
+import { exists, git, waveOf, withGitPriority } from "./git.mjs";
 import { markTrain, saveTrain, trainFinished, trainNow } from "./pipeline.mjs";
 import {
     STAGING_BASELINE_RUNS,
@@ -141,7 +146,7 @@ export function loadRuns() {
     const all = [...byId.values()].sort((a, b) => jobNum(a) - jobNum(b));
     if (!DRY && lines > byId.size * 2 + 200 && all.length) {
         try {
-            rewriteJsonl(RUNS_JSONL, all);
+            rewriteJsonl(RUNS_JSONL, factory("redact") ? scrub(all) : all);
             console.log("журнал прогонов уплотнён:", all.length, "записей");
         }
         catch (e) {
@@ -192,7 +197,7 @@ export function flushRuns(sync = false) {
         return;
     const out = [];
     for (const j of jobList()) {
-        const s = JSON.stringify(j);
+        const s = JSON.stringify(factory("redact") ? scrub(j) : j);
         if (runsSeen.get(j.id) !== s) {
             runsSeen.set(j.id, s);
             out.push(s);
@@ -240,16 +245,26 @@ export const killJobProcs = (id) => {
 };
 
 /** Запуск шага: строка — в оболочку; команда с аргументами — без оболочки (на Windows пускатель .cmd — через bash, tasks.mjs launchOf). */
-export function spawnStep(job, step, write) {
+export async function spawnStep(job, step, write) {
+    let run = spawn;
+    if (factory("sandbox") && (TASKS[job.task] || job.task === "build") && treeByKey(job.tree)?.kind === "slot") {
+        try {
+            const cwd = treeByKey(job.tree).path;
+            const relative = path.relative(fs.realpathSync(cwd),fs.realpathSync(step.cwd));
+            if (relative.startsWith("..") || path.isAbsolute(relative)) throw Error("Шаг выходит за пределы слота");
+            const hidden = await protectedPaths(cwd);
+            run = fenced(spawn,{cwd,key:job.tree,hidden,data:DATA},logEvent);
+        } catch (e) { write(e.message+"\n"); return 127; }
+    }
     return new Promise((resolve) => {
         const opts = { cwd: step.cwd, windowsHide: true, env: { ...process.env, FORCE_COLOR: "0", ...(step.env || {}) } };
         let child;
         try {
             if (step.text)
-                child = spawn(step.text, { ...opts, shell: true });
+                child = run === spawn ? spawn(step.text, { ...opts, shell: true }) : run("/bin/sh",["-c",step.text],opts);
             else {
                 const l = launchOf(step);
-                child = spawn(l.file, l.args, { ...opts, shell: false });
+                child = run(l.file, l.args, { ...opts, shell: false });
             }
         }
         catch (e) {
@@ -710,6 +725,16 @@ export async function runJob(job) {
             return;
         }
     }
+    try { diskGate(DATA); if (job.cwd) diskGate(job.cwd); }
+    catch (e) {
+        job.status = "fail";
+        job.startedAt = job.endedAt = Date.now();
+        job.envFail = "disk";
+        job.summary = e.message;
+        logEvent("factory.disk",{id:job.id,tree:job.tree,why:e.message});
+        save();
+        return;
+    }
     job.status = "running";
     job.startedAt = Date.now();
     if (trainWaveOf(job.tree)) job.trizWave = trainWaveOf(job.tree);
@@ -722,6 +747,20 @@ export async function runJob(job) {
     const trJob = treeByKey(job.tree), trPath = trJob && exists(trJob.path) ? trJob.path : job.tree === "orchestrator-staging" ? stgPath : null;
     if (trPath) {
         job.fpStart = await codeFp(trPath, true);
+        if (!DRY && factory("proof") && trJob?.kind === "slot" && (TASKS[job.task] || job.task === "build")) {
+            try {
+                await protect(DATA,trPath,true);
+                job.factoryWave = (trainWaveOf(job.tree) || waveOf(trJob.plannedBranch || "")).toUpperCase();
+                job.factoryStart = await liveId(trPath);
+            } catch (e) {
+                job.status = "fail";
+                job.endedAt = Date.now();
+                job.summary = "Нет исходного снимка — "+e.message;
+                logEvent("factory.protected",{key:job.tree,why:job.summary});
+                save();
+                return;
+            }
+        }
         if (TASKS[job.task]) job.repeatInfo = repeatInfo(job, jobList(), job.fpStart);
         if (DIST_TASKS.has(job.task)) {
             const bs = buildStampOf(job.tree) || {};
@@ -771,8 +810,11 @@ export async function runJob(job) {
     const out = fs.createWriteStream(logPath(job.id), { flags: "a" });
     let tail = "";
     const suites = !!SUITE_FAM[job.task] || job.task === "train";
-    const write = (s) => {
+    let seal = job.factoryStart ? createHash("sha256") : null, chars = 0;
+    const emitLog = (s) => {
+        if (s == null) return;
         out.write(s);
+        if (seal) { seal.update(s); chars += s.length; }
         job.size = (job.size || 0) + Buffer.byteLength(s);
         tail = (tail + s).slice(-6000);
         job.lastOutAt = Date.now();
@@ -782,6 +824,7 @@ export async function runJob(job) {
         if (suites)
             suiteFeed(job, s);
     };
+    const write = factory("redact") ? safeLines(emitLog) : emitLog;
     if (suites) {
         job.suiteDone = {};
         job.suiteExp = suiteExpected(job);
@@ -846,7 +889,7 @@ export async function runJob(job) {
     const runEnv = { ...(job.env || {}), ...(job.splitParent ? {} : procsEnv(job) || {}) };
     if (Object.keys(runEnv).length && !job.splitParent)
         write("переменные прогона: " + Object.entries(runEnv).map(([k, v]) => k + "=" + v).join(" ") + "\n");
-    if (trPath && job.auto && !remoteRun && !away && steps.length === 1 && steps[0].cmd && !steps[0].requireBase &&
+    if (!job.factoryStart && trPath && job.auto && !remoteRun && !away && steps.length === 1 && steps[0].cmd && !steps[0].requireBase &&
         TASKS[job.task]?.argv && !DIST_TASKS.has(job.task) && !job.runDir && !job.env && !job.stagesDef) {
         const parts = checks.plan(job, jobList());
         if (parts.length) {
@@ -860,7 +903,10 @@ export async function runJob(job) {
             job.stepsTotal = steps.length;
         }
     }
-    if (remoteRun) {
+    if (remoteRun && factory("sandbox") && trJob?.kind === "slot") {
+        code = 1;
+        write("Изолированные проверки слота требуют локальной машины с Bubblewrap\n");
+    } else if (remoteRun) {
         // прогон на удалённой машине: снимок кода слота → машина → проверка; вывод идёт в тот же лог и разбор
         job.step = 1;
         job.stepsTotal = 1;
@@ -898,6 +944,15 @@ export async function runJob(job) {
         }
         write(`\n$ ${step.show}\n  (в ${fwd(step.cwd)})\n`);
         // Между постановкой и стартом в очереди другая ветка могла изменить staging.
+        if (step.requireBase && factory("proof")) {
+            try {
+                if (!step.verifyProof) throw Error("Нет проверки доказательств для влива");
+                const sha = await step.verifyProof();
+                step.args = ["merge","--no-ff",sha,...step.args.slice(3)];
+                step.requireBase = sha;
+                write("Проверены доказательства для "+sha+"\n");
+            } catch (e) { write(e.message+"\n"); code = 1; break; }
+        }
         if (step.requireBase) {
             const branch = await git(step.cwd, ["branch", "--show-current"]);
             const base = await git(step.cwd, ["merge-base", "--is-ancestor", "staging", step.requireBase]);
@@ -949,11 +1004,27 @@ export async function runJob(job) {
         clearTimeout(limTimer);
     if (hangTimer)
         clearInterval(hangTimer);
+    write(null);
+    if (seal) {
+        job.factoryLog = {chars,hash:seal.digest("hex")};
+        seal = null;
+    }
     job.endedAt = Date.now();
     job.code = code;
     // отпечаток конца — до статуса: иначе страница на миг увидит «зелёный» без отпечатка
     if (trPath)
         job.fpEnd = await codeFp(trPath, true);
+    if (job.factoryStart) {
+        try {
+            await protect(DATA,trPath);
+            job.factoryEnd = await liveId(trPath);
+        } catch (e) {
+            job.factoryError = e.message;
+            logEvent("factory.protected",{key:job.tree,why:e.message});
+            write("Ошибка проверки снимка — "+e.message+"\n");
+            job.code = code = 1;
+        }
+    }
     if (trPath && job.task === "review") job.reviewDocsEnd = await reviewDocs(trPath);
     if (trPath && (suites || job.task === "build" || job.task === "review" || TASK_AREA[job.task]))
         job.snap = await fileSnap(trPath).catch(() => null);
@@ -1193,6 +1264,7 @@ export async function runJob(job) {
         setTimeout(() => autoTrain(job), 3000);
     else if (!part && job.tree)
         manualChain.delete(job.tree);
+    write(null);
     out.end(`\n── ${job.status} (код ${code}) за ${Math.round((job.endedAt - job.startedAt) / 1000)} с ──\n`);
     save();
 }

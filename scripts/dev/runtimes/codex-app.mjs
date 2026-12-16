@@ -1,3 +1,4 @@
+import { factory } from "../factory.mjs"
 import { codexEnv, feature } from "../runtime-guards.mjs"
 // Codex App Server по stdio. Один процесс на беседу, короткий отдельный запрос для шапки.
 import { spawn } from "node:child_process"
@@ -95,7 +96,7 @@ function confirmedRefusal(turn, t) {
 }
 
 export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
-  let model = opts.model, thread, active, dead = false, stopped = false
+  let model = opts.model, resultModel, thread, active, dead = false, stopped = false
   const queue = [], permissions = new Map(), prefix = randomUUID() + ":"
   const emit = e => {
     history.write(e)
@@ -256,6 +257,7 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     if (!result) result = await rpc.request("thread/start", args)
     if (feature("routes") && model && result.model && result.model !== model)
       throw Error("Codex вернул другую модель "+result.model+" вместо "+model)
+    resultModel = result.model
     thread = result.thread.id
     if (!model) model = result.model
     history.setId(thread)
@@ -277,6 +279,22 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     ready.then(async () => {
       if (dead || stopped || active !== t) return
       if (t.cancel) return end(false, "cancelled")
+      if (factory("routing")) {
+        const q = quotaState(null)
+        if (!q.stale && q.windows?.some(w => w.left <= 0)) throw Error("Квота Codex исчерпана")
+        if (t.model && t.model !== resultModel) {
+          let cursor, found = false
+          for (let i=0;i<20;i++) {
+            const row = await rpc.request("model/list",{limit:100,includeHidden:false,...(cursor ? {cursor} : {})})
+            if (row.data.some(m => !m.hidden && m.model === t.model)) { found = true; break }
+            cursor = row.nextCursor
+            if (!cursor) break
+          }
+          if (!found) throw Error("Нет выбранной модели в каталоге Codex")
+          resultModel = t.model
+        }
+        if (dead || stopped || active !== t || t.cancel) return end(false,"cancelled")
+      }
       const policy = plan ? { type: "readOnly", networkAccess: false } :
         opts.sandbox === "workspace-write" ? { type: "workspaceWrite", writableRoots: opts.addDirs || [], networkAccess: !!opts.network } :
           { type: opts.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" }
@@ -332,4 +350,27 @@ export function policyCommand({ command, cwd }, root) {
   const m = command.match(/^\/(?:usr\/)?bin\/(?:bash|sh) -lc (['"])(git commit(?: -m (?:'[^']*'|"[^"]*"))+)\1$/)
   if (!m || m[2].includes(m[1]) || /[$`\\]/.test(m[2])) return command
   return m[2]
+}
+
+// Не создаём беседу и не отправляем текст модели. Неизвестная квота и нулевой остаток различаются.
+export async function inspectProvider(bin,env,launch=spawn) {
+  if (!bin) throw Error("Не найден Codex CLI")
+  const rpc = connect(bin,{env},launch,()=>{},()=>{})
+  const timer = setTimeout(() => rpc.proc.kill(),15000)
+  try {
+    await rpc.ready
+    const models = []
+    let cursor
+    for (let i=0;i<20;i++) {
+      const r = await rpc.request("model/list",{limit:100,includeHidden:false,...(cursor ? {cursor} : {})})
+      for (const x of r.data) if (!x.hidden && typeof x.model === "string" && x.model) models.push(x.model)
+      cursor = r.nextCursor
+      if (!cursor) break
+    }
+    if (cursor || !models.length) throw Error("Неполный каталог моделей Codex")
+    const limits = await rpc.request("account/rateLimits/read").catch(() => null)
+    const windows = windowsOf(limits?.rateLimits)
+    if (windows.length) update(limits.rateLimits)
+    return {models:[...new Set(models)],windows,at:Date.now()}
+  } finally { clearTimeout(timer); rpc.proc.kill() }
 }

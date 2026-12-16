@@ -215,3 +215,27 @@ test("подмена модели при старте останавливает
   second.notify("turn/completed",{threadId:"t",turn:{id:"id",status:"completed"}})
   assert.equal(second.events.find(e => e.type === "turn.end").ok,false)
 })
+
+test("смена модели сохраняет беседу и проверяет каталог до второго хода",async t => {
+  const prior = process.env.DASH_FACTORY
+  process.env.DASH_FACTORY = "routing"
+  t.after(() => { if (prior === undefined) delete process.env.DASH_FACTORY; else process.env.DASH_FACTORY = prior })
+  const {messages,reply,notify,agent} = fixture(t,{model:"one"})
+  await reply({})
+  await reply({thread:{id:"same"},model:"one"})
+  notify("account/rateLimits/updated",{rateLimits:{primary:{usedPercent:40}}})
+  agent.send("до переключения")
+  await reply({turn:{id:"first"}})
+  notify("turn/completed",{threadId:"same",turn:{id:"first",status:"completed"}})
+  agent.setModel("two")
+  agent.send("после переключения")
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(messages.at(-1).method,"model/list")
+  await reply({data:[{model:"two"}]})
+  assert.equal(messages.at(-1).method,"turn/start")
+  assert.equal(messages.at(-1).params.threadId,"same")
+  assert.equal(messages.at(-1).params.model,"two")
+  await reply({turn:{id:"second"}})
+  notify("turn/completed",{threadId:"same",turn:{id:"second",status:"completed"}})
+  assert.equal(messages.filter(x => x.method === "thread/start").length,1)
+})

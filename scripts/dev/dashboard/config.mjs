@@ -1,3 +1,4 @@
+import { factory, scrub } from "../factory.mjs"
 // config.mjs — настройки сервера: порт, папка данных, пути файлов состояния, переключатели по умолчанию,
 // журнал событий (logEvent) и уборка старых логов.
 //
@@ -71,6 +72,7 @@ export const setEventEpicOf = (fn) => { eventEpicOf = fn }
 
 export function logEvent(type, data = {}) {
   if (DRY) return
+  if (factory("redact")) data = scrub(data)
   let epic = null
   if (eventEpicOf) try { epic = eventEpic(data, eventEpicOf) } catch { epic = null }
   fs.appendFile(EVENTS_JSONL, JSON.stringify(epic ? { at: Date.now(), type, epic, ...data } : { at: Date.now(), type, ...data }) + "\n", () => { })

@@ -1,4 +1,9 @@
+import { factory } from "./factory.mjs"
 export function feature(name) {
+  if (factory("proof") && ["audit","quality","attempts"].includes(name)) return true
+  if (factory("routing") && ["route","routes","memory","attempts"].includes(name)) return true
+  if (factory("sandbox") && ["isolate","attempts"].includes(name)) return true
+  if (factory("xray") && ["index","audit"].includes(name)) return true
   const keys = (process.env.DASH_RELIABILITY || "").split(",")
   return keys.includes("1") || keys.includes(name) || (name === "attempts" && keys.includes("isolate"))
 }

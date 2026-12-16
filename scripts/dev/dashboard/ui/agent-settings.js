@@ -111,7 +111,7 @@ function formHtml() {
 <select id="setHarness">${harnesses}</select></div>
 <div class="sub">Меняет харнес всех ролей. Ниже можно настроить каждую роль отдельно.</div></div>
 <div class="setsec"><div class="set-h">Роли: харнес, провайдер, модель</div><div class="setgrid">${rows}</div></div>
-<details class="setsec" id="reliability"><summary>Надёжность агентов · навыки, попытки и приёмка</summary><div class="sub"></div></details>
+<details class="setsec" id="reliability"><summary>Надёжность агентов · модели, процессы и приёмка</summary><div class="sub"></div></details>
 ${epicSection()}
 ${slots}
 <div class="seterr" id="setErr"${FORM.note ? "" : " hidden"}>${esc(FORM.note)}</div>
@@ -468,6 +468,23 @@ ${needs ? '<div class="sub">Новые значения заработают т�
         try {
             const data = await call("/api/reliability");
             const lines = [];
+            const health = data.factory;
+            if (health) {
+                lines.push("Режимы фабрики · "+(health.enabled.join(", ") || "выключены"));
+                for (const [label,d] of [["Данные",health.data],["Проект",health.repo]])
+                    lines.push(label+" · свободно "+(d.free ?? "?")+" МиБ · порог "+(d.required ?? "?")+" МиБ"+(d.ok ? "" : " · проверьте диск"));
+                const cage = health.sandbox;
+                lines.push("Песочница · "+(!cage.enabled ? "выключена" : cage.installed ? "Bubblewrap установлен" : "недоступна"));
+                if (health.provider) lines.push("Каталог Codex · "+health.provider.health+" · "+health.provider.models.join(", "));
+                lines.push("Агенты · "+health.agents.length+" · задания · "+health.jobs.length+" · процессы песочницы · "+health.workers.length);
+                for (const x of health.agents) lines.push([x.key,x.runtime,x.model,x.blocked ? "заблокирован" : x.busy ? "занят" : "свободен"].join(" · "));
+                for (const x of health.jobs) lines.push([x.tree,x.task,x.state].join(" · "));
+                for (const x of health.workers) lines.push([x.key,"PID "+(x.pid || "…"),x.readOnly ? "чтение" : "рабочий процесс"].join(" · "));
+            }
+            for (const x of data.models || []) lines.push([x.runtime,x.model || "умолчание","вызовов "+x.calls,"ошибок "+x.failed,"неясных "+x.unknown,
+                "резервов "+x.reserves,"повторов "+x.repeated,"токенов повторно "+x.retryTokens,"из кеша "+x.cacheRead,"фрагментов повторно использовано "+x.reused].join(" · "));
+            for (const x of data.factoryEvents || []) if (x.type !== "factory.process.end")
+                lines.push([x.key || x.tree,x.type,x.wanted,x.model,x.why || x.proof].filter(Boolean).join(" · "));
             if (data.quota) lines.push("Квота Codex · "+data.quota);
             for (const x of data.quarantine || []) lines.push("Карантин · "+x.key+" · "+(x.dir || x.error));
             for (const x of data.audits || []) lines.push("Аудит · "+x.tree+" · "+x.reviewer+" · "+x.done+"/"+x.total+(x.reused ? " из сохранённых" : ""));

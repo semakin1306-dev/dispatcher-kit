@@ -1,3 +1,5 @@
+import { factory } from "../factory.mjs";
+import { attest } from "./evidence.mjs";
 import { liveId, changedFiles as auditChanges, privateFile } from "./audit-tree.mjs";
 import { reviewScope } from "./review-scope.mjs";
 import { reviewDocs } from "./review-docs.mjs";
@@ -28,7 +30,7 @@ import { snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
 import { accEntry, accKey, accWaves } from "./accept.mjs";
 import { epicOfSlot, slotOf } from "./agents.mjs";
-import { DATA, MAIN_WT, logEvent } from "./config.mjs";
+import { DATA, MAIN_WT, logEvent, readLog } from "./config.mjs";
 import { TREES, epicOfKey, openEpics, treeByKey } from "./trees.mjs";
 import { codeFp, jobFresh } from "./fingerprint.mjs";
 import { lastFreshOk } from "./loops.mjs";
@@ -343,6 +345,16 @@ async function preflightRun(action, slotKey, opt = {}) {
                 rwDone = reviewed.audit.complete && reviewed.reviewScope === await reviewScope(st,file) &&
                     !(await auditChanges(t.path,reviewed.audit.base)).some(privateFile) && reviewed.audit.content === await liveId(t.path);
             }
+            if (factory("proof")) {
+                let proof = "", why = "";
+                try {
+                    if (!st || !rwDone) throw Error("Нет актуального ревью");
+                    const file = st.train ? wagonPlanFile(st,st.wagon) : planFileOf(st);
+                    proof = await attest({data:DATA,t:st,file,review:reviewed,jobs:jobList(),read:readLog,scope:await reviewScope(st,file)});
+                } catch (e) { why = e.message; }
+                logEvent("factory.proof",{tree:slotKey,proof,why});
+                c.push(chk("proof",!!proof,"доказательства приёмки "+proof.slice(0,12),why));
+            }
             if (enabled("review"))
                 c.push(
                     chk(
@@ -497,6 +509,18 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
                     cmd: "git",
                     args: ["merge", "--no-ff", what, "-m", msg],
                     requireBase: what,
+                    ...(factory("proof") ? {verifyProof:async () => {
+                        const t = snapNow()?.trees.find(x => x.key === slotKey);
+                        if (!t || t.branch !== branch) throw Error("Сменилась ветка слота");
+                        const head = await git(t.path,["rev-parse","HEAD"]);
+                        const live = await git(t.path,["branch","--show-current"]);
+                        if (!head.ok || live.out !== branch || (sha && sha !== head.out)) throw Error("Изменился проверяемый коммит");
+                        const file = t.train ? wagonPlanFile(t,t.wagon) : planFileOf(t);
+                        const jobs = jobList(), review = jobs.findLast(j => j.tree === slotKey && j.task === "review");
+                        if (!review || review.id !== t.review?.jobId) throw Error("Ревью обновилось в очереди");
+                        await attest({data:DATA,t,file,review,jobs,read:readLog,scope:await reviewScope(t,file),expected:head.out});
+                        return head.out;
+                    }} : {}),
                     branch,
                     show: `git merge --no-ff ${what === branch ? branch : branch + "@" + what.slice(0, 10)} -m "${msg}"`,
                     cwd: MAIN,

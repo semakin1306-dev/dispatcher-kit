@@ -1,3 +1,4 @@
+import { factory } from "../factory.mjs";
 import { feature } from "./reliability.mjs";
 import fs from "node:fs";
 import { git } from "./git.mjs";
@@ -19,7 +20,7 @@ export async function reviewScope(t, file, common) {
     if (!base) throw Error("Нет базы ревью");
     const plan = file ? digest(fs.readFileSync(file)) : "";
     const parent = t.train && wave ? await wagonParent(t.path, wave) : "";
-    return digest(JSON.stringify([t.epic, t.key, wave, base, parent === base ? "" : parent, plan, feature('audit') ? rules+auditRules : rules]));
+    return digest(JSON.stringify([t.epic, t.key, wave, base, parent === base ? "" : parent, plan, feature('audit') ? rules+auditRules+(factory('proof') ? 'proof-v1' : '') : rules]));
 }
 
 export async function wagonParent(dir, wave) {

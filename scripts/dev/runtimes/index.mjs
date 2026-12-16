@@ -1,3 +1,5 @@
+import { fenced } from "../dashboard/sandbox.mjs"
+import { DATA, logEvent } from "../dashboard/config.mjs"
 import { codexEnv, feature } from "../runtime-guards.mjs"
 import { onceUsage } from "./once-usage.mjs"
 // runtimes/index.mjs — интерфейс рантайма агента: выбор адаптера по `PROJECT.agent.runtime`, общие типы событий и разовый
@@ -164,7 +166,8 @@ export function runOnce({
         try {
             if (feature("routes") && rt.name === "codex" && model && !c.args.some((v,i) => v === "-m" && c.args[i+1] === model))
                 throw Error("Команда Codex не подтверждает выбранную модель")
-            child = spawnFn(c.cmd, c.args, { cwd, windowsHide: true, env: onceEnv(rt, c.env) })
+            const launch = rt.name === "codex" && readOnly ? fenced(spawnFn,{cwd,data:DATA,key:"once:"+model,readOnly,agent:true},logEvent) : spawnFn
+            child = launch(c.cmd, c.args, { cwd, windowsHide: true, env: onceEnv(rt, c.env) })
         } catch (e) {
             resolve({ ok: false, text: "", code: null, err: e.message })
             return
@@ -193,11 +196,11 @@ export function runOnce({
                 e =
                     Buffer.concat(err).toString("utf8") +
                     (timedOut ? "\nснят по времени: " + Math.round(timeoutMs / 60e3) + " мин" : "")
+            const text = rt.onceText ? rt.onceText(raw) : raw // ok — по ответу, а не по служебному выводу (у Codex stdout — JSONL)
             if (onUsage) {
-                try { onUsage({ runtime: rt.name, model, usage: onceUsage(rt.name, raw) }) }
+                try { onUsage({ runtime: rt.name, model, ok:code === 0 && !timedOut && !!text.trim(), usage: onceUsage(rt.name, raw) }) }
                 catch { console.error("Не удалось записать расход разового вызова") }
             }
-            const text = rt.onceText ? rt.onceText(raw) : raw // ok — по ответу, а не по служебному выводу (у Codex stdout — JSONL)
             const sessionId = captureSession && onceSession(rt.name, raw)
             resolve({ ok: code === 0 && !timedOut && !!text.trim(), text, code, err: e.trim(), ...(sessionId ? { sessionId } : {}) })
         })

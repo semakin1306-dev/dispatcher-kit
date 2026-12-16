@@ -1,3 +1,6 @@
+import { guardedPath, protect } from "./audit-tree.mjs";
+import { factory, scrub } from "../factory.mjs";
+import { overview, preflightFactory } from "./factory-health.mjs";
 import { quotaHealth } from "../runtime-guards.mjs";
 import { quotaState } from "../runtimes/codex-app.mjs";
 import { report as agentReport, localProfiles } from "./reliability-report.mjs";
@@ -1165,7 +1168,8 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const items = currentCases().flatMap(t => caseEntry(caseKey(t))?.items || []);
         const result = agentReport(DATA,localProfiles,items);
         if (feature("routes")) result.quota = quotaHealth(quotaState(null));
-        return send(res,200,result);
+        result.factory = overview(agents.values(),jobList());
+        return send(res,200,factory("redact") ? scrub(result) : result);
     }
     if (req.method === "GET" && url.pathname === "/api/agent-settings")
         return send(res, 200, agentSettingsCatalog());
@@ -2062,7 +2066,8 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const unknown = paths.filter((p) => !known.has(p));
         if (unknown.length)
             return send(res, 409, { error: "файлы уже не числятся изменёнными: " + unknown.slice(0, 3).join(", ") + ". Обновите список." });
-        const bad = paths.filter((p) => SENSITIVE.test(p));
+        if (factory("proof")) await protect(DATA,t.path);
+        const bad = paths.filter((p) => SENSITIVE.test(p) || (factory("proof") && guardedPath(p)));
         if (bad.length)
             return send(res, 409, { error: "похоже на секреты, не коммичу: " + bad.slice(0, 3).join(", ") });
         const full = withTrailer(msg);
@@ -2135,6 +2140,10 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const op = String(b.op || ""), id = String(b.id || "");
         // 04.12: пауза и плей вкладки эпика. Пауза сразу останавливает то, что уже идёт (агенты, прогоны, карточки),
         // а не только запрещает новое: иначе «нажал паузу» означало бы «дождись, пока доработает».
+        if (op === "activate" && process.env.DASH_FACTORY) {
+            const check = await preflightFactory();
+            if (!check.ok) return send(res,409,{error:check.errors.join(". ")});
+        }
         if (op === "pause" || op === "resume") {
             const r = setEpicPaused(id, op === "pause", { by: String(b.by || "вкладка эпика") });
             if (r.code === 200 && op === "pause") {

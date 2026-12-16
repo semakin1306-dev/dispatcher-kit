@@ -445,6 +445,14 @@ else if (cmd === "add" || cmd === "new") {
         die("id эпика: латиница, цифры, дефис");
     if (reg.epics.some((e) => e.id === req.id))
         die("эпик с id " + req.id + " уже есть");
+    if (process.env.DASH_FACTORY) {
+        const { preflightFactory } = await import("./dashboard/factory-health.mjs");
+        const agent = {...PROJECT.agent,...req.agent};
+        for (const k of ["models","runtimes","fallbacks"]) agent[k] = {...PROJECT.agent[k],...req.agent?.[k]};
+        const check = await preflightFactory({dry:flag("--dry-run"),agent});
+        for (const warning of check.warnings) console.error("Диагностика — "+warning);
+        if (!check.ok) die(check.errors.join(". "));
+    }
     // Ворота ретро: карточки бэклога из ретро последнего закрытого эпика разбираются до нового эпика, иначе выводы ретро
     // теряются. Обход --skip-retro — по слову владельца, и он оставляет след событием retro.skip в журнале бэклога.
     {

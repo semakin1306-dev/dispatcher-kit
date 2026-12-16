@@ -1,3 +1,4 @@
+import { factory, mask } from "../factory.mjs"
 import fs from "node:fs"
 import path from "node:path"
 import { prompt } from "../prompts.mjs"
@@ -56,6 +57,7 @@ export async function audit({data,identity,snapshot,parts,risky,fast,render,run,
     if (!result) {
       const r = await run(input)
       if (!r.ok || cancelled()) return {...r,ok:false,text:""}
+      if (factory("redact")) r.text = mask(r.text)
       result = parse(r.text,id,checks.length)
       if (!result) return {ok:false,text:"",err:"Неполная оценка фрагмента "+position}
       writeAtomicSync(file,JSON.stringify({hash:digest(key+r.text),text:r.text}),{mode:0o600})

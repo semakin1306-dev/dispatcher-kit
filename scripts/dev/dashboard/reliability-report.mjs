@@ -1,3 +1,4 @@
+import { telemetry } from "./factory-health.mjs"
 import fs from "node:fs"
 import path from "node:path"
 import { skillAudit } from "../../../setup/skills.mjs"
@@ -22,6 +23,8 @@ export function report(data, profiles, items = []) {
   }
   const cases = manualCases(data)
   return {
+    models:telemetry(events),
+    factoryEvents:events.filter(e => ["factory.route","factory.switch","factory.protected","factory.disk","factory.process.end","factory.proof"].includes(e.type)).slice(-20),
     profiles:profiles.map(({label,dir,runtime,home}) => ({label,skills:skillAudit({dir,runtime,home})})),
     audits:events.filter(e => e.type === "audit.progress").slice(-20),
     quarantine:events.filter(e => e.type === "agent.quarantine").slice(-20),

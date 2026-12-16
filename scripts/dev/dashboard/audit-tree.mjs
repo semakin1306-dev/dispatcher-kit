@@ -1,4 +1,5 @@
-import { writeAtomic } from "./store.mjs"
+import { diskGate, factory } from "../factory.mjs"
+import { writeAtomic, publishOnce } from "./store.mjs"
 import { PROJECT } from "../slots.mjs"
 // Материализуем ровно доступные git файлы рабочего дерева. Индекс и ветку исходной копии не меняем.
 import fs from "node:fs/promises"
@@ -8,7 +9,7 @@ import { git } from "./git.mjs"
 import { matchAny } from "./tasks.mjs"
 import { digest } from "./review-session.mjs"
 
-const sensitive = /(^|\/)(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|credentials\.json|auth\.json|[^/]+\.(?:p12|pfx|key))$/i
+const sensitive = /(^|\/)(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|credentials\.json|auth\.json|[^/]+\.(?:p12|pfx|pem|p8|key))$/i
 export const privateFile = name => matchAny(name,PROJECT.deny.read || []) ||
   (sensitive.test(name) && !/\.env\.(example|sample|template)$/i.test(name))
 async function names(root,args) {
@@ -94,6 +95,11 @@ export async function freezeTree(data,root,scope,base) {
     let published = false
     try {
       const files = (await filesOf(root)).filter(f => !privateFile(f))
+      if (factory("disk")) {
+        let need = 0
+        for (const f of files) need += (await fs.lstat(path.join(root,f)).catch(() => null))?.size || 0
+        diskGate(data,need)
+      }
       if (await manifest(root,files,tmp) !== content) throw Error("Во время создания снимка код изменился")
       try { await fs.rename(tmp,dir); published = true }
       catch (e) { if (!["EEXIST","ENOTEMPTY"].includes(e.code)) throw e }
@@ -128,4 +134,32 @@ export async function quarantine(data,root,attempt) {
     throw Error("Слот изменился во время карантина")
   await writeAtomic(path.join(dir,"manifest.json"),JSON.stringify(row),{mode:0o400})
   return path.basename(dir)
+}
+
+// Учитываем также исключённые Git секреты. Вне слота сохраняется только отпечаток.
+export const guardedPath = f => privateFile(f) || matchAny(f,PROJECT.protected || [])
+export async function protectedPaths(root) {
+  const paths = [".env*","*.key","*.p12","*.pfx","*.pem","*.p8","id_rsa","id_ed25519","auth.json","credentials.json",
+    ...[...(PROJECT.deny.read || []),...(PROJECT.protected || [])].map(x => x.replace(/^\//,""))]
+  const patterns = paths.flatMap(x => [":(icase,glob)"+x,...(x.includes("/") ? [] : [":(icase,glob)**/"+x])])
+  const ignored = await names(root,["ls-files","-z","--others","--ignored","--exclude-standard","--",...patterns])
+  return [...new Set([...(await filesOf(root)),...ignored].filter(guardedPath))].sort()
+}
+export async function protect(data,root,init=false) {
+  const branch = await git(root,["symbolic-ref","--short","HEAD"])
+  if (!branch.ok) throw Error("Нет ветки для контроля защищённых файлов")
+  const dir = path.join(data,"seals")
+  const file = path.join(dir,digest(JSON.stringify([await fs.realpath(root),branch.out])))
+  const files = await protectedPaths(root)
+  const value = await manifest(root,files)
+  if (init) {
+    await fs.mkdir(dir,{recursive:true,mode:0o700})
+    await publishOnce(file,value)
+  }
+  const saved = await fs.readFile(file,"utf8").catch(e => {
+    if (e.code === "ENOENT") throw Error("Нет исходного отпечатка защищённых файлов. Сначала проверьте слот и запустите --seal")
+    throw e
+  })
+  if (saved !== value) throw Error("Изменились защищённые файлы слота. Проверьте и восстановите их до продолжения")
+  return files
 }

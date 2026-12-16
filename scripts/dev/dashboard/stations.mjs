@@ -1,3 +1,5 @@
+import { factory } from "../factory.mjs";
+import { inspectWave } from "./evidence.mjs";
 import { specsForWave } from "./accept-rules.mjs";
 import { feature, waveAudit } from "./reliability.mjs";
 import { waveChecks } from "./wave-manifest.mjs";
@@ -271,6 +273,13 @@ async function inspectDone(t, text) {
     }).join("\n") : null;
     const { warnings } = waveAudit(plan,wave,source,text,patch.out+"\n"+work.out);
     if (!patch.ok || !work.ok) warnings.push("Не удалось проверить весь diff");
+    if (factory("proof")) {
+        try {
+            const base = await git(t.path,["merge-base","staging","HEAD"]);
+            if (!base.ok) throw Error("Нет базы проверки");
+            await inspectWave(DATA,{...t,wave},plan,base.out);
+        } catch (e) { warnings.push(e.message); }
+    }
     logEvent("agent.quality",{key:t.key,wave,warnings});
     const a = agents.get(t.key);
     if (a && warnings.length) push(a,{id:"quality-"+a.rev,t:"status",text:"Самопроверка ГОТОВО. "+warnings.join(". "),bad:true});

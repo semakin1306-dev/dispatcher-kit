@@ -1,3 +1,4 @@
+import { factory, scrub } from "../factory.mjs"
 import { codexEnv } from "../runtime-guards.mjs"
 // Чаты работают через App Server. Разовые задания и резервный режим — codex exec.
 import { startApp, quotaState } from "./codex-app.mjs"
@@ -207,7 +208,7 @@ const KEEP_EVENTS = new Set(["session", "text", "tool.start", "tool.end", "turn.
 /** Запись истории одной беседы. Пока id беседы неизвестен (первый ход), строки копятся в памяти. */
 function historyWriter(cwd, root) {
   let id = null, pending = []
-  const line = (o) => JSON.stringify({ at: Date.now(), ...o }) + "\n"
+  const line = (o) => JSON.stringify({ at: Date.now(), ...(factory("redact") ? scrub(o) : o) }) + "\n"
   const append = (s) => { try { fs.mkdirSync(histDir(cwd, root), { recursive: true }); fs.appendFileSync(histFile(cwd, id, root), s) } catch { /* история не должна ронять агента */ } }
   return {
     setId(x) { if (!x || x === id) return; id = x; if (pending.length) { append(pending.join("")); pending = [] } },

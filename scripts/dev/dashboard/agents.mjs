@@ -1,5 +1,8 @@
+import { probe, choose } from "./factory-health.mjs"
+import { fenced } from "./sandbox.mjs"
+import { factory, diskGate, mask } from "../factory.mjs"
 import { hints } from "./symbol-index.mjs"
-import { quarantine } from "./audit-tree.mjs"
+import { quarantine, protect, protectedPaths } from "./audit-tree.mjs"
 import { claim, progress, outcome, reserve, pending } from "./attempts.mjs"
 import { feature, readBudget, remember, recall, route } from "./reliability.mjs"
 import { codeFp } from "./fingerprint.mjs"
@@ -163,7 +166,7 @@ export function genSlotPrompt(key) {
   }
   const task = [
     prompt("slot-task"), scenario,
-    selfCommitRule(selfCommitMode(settings)),
+    factory("sandbox") ? prompt("factory-commit") : selfCommitRule(selfCommitMode(settings)),
     "Общие правила сессий: `" + fwd(path.join(waves, "agent-briefs", "SESSIONS-common-rules.md")) + "` — прочитай.",
     "Ты — исполнитель слота `" +
       x.slot +
@@ -190,6 +193,7 @@ function orchSystemPrompt(key) {
   const EPIC = epicById(epicOfKey(key)) || { id: epicOfKey(key), slots: [] }
   const live = EPIC.slots.filter((x) => !x.archived), slots = live.map((x) => x.tag + " = слот " + x.slot + " (" + x.title + ", ветка " + x.branch + ")").join("; ")
   return [
+    ...(factory("proof") ? [prompt("factory-proof")] : []),
     prompt("orch-system", { main: fwd(MAIN), epicCli: EPIC_CLI }),
     ...(moduleOn("release") ? [AFTER_DEPLOY] : []),
     toolsSection(),
@@ -211,8 +215,9 @@ export function agentSystemPrompt(key) {
   if (isOrch(key)) return orchSystemPrompt(key)
   const persona = readPersona()
   return [persona,
-    selfCommitRule(selfCommitMode(settings)),
+    factory("sandbox") ? prompt("factory-commit") : selfCommitRule(selfCommitMode(settings)),
     prompt("slot-system"),
+    factory("proof") ? prompt("factory-proof") : "",
     feature("memory") || feature("quality") ? prompt("slot-evidence") : "",
     toolsSection({ slot: true }),
     ...(moduleOn("release") ? [AFTER_DEPLOY] : []),
@@ -457,7 +462,7 @@ export function policyCtx(a) {
   return {
     key: a.key, epic: epicOfKey(a.key), role: isOrch(a.key) ? "orch" : "slot",
     roots: [agentCwd(a.key), a.cwd, a.key ? path.join(WT, a.key) : null].filter(Boolean),
-    commitOpen: !!(a.commitUntil && a.commitUntil > Date.now()), selfCommit: slotAgentKey(a.key) && selfCommitOn(settings),
+    commitOpen: !!(a.commitUntil && a.commitUntil > Date.now()), selfCommit: !factory("sandbox") && slotAgentKey(a.key) && selfCommitOn(settings),
     night: nightOn(), full: !!settings.fullPermissions, project: PROJECT, guarded: GUARDED_DIRS, home: HOME,
     tmp: [os.tmpdir(), "/tmp"], remote: REMOTE,
   }
@@ -765,7 +770,7 @@ function finishOperation(a, ev) {
       if (a.dead || a.stopping || a.cancelReserve || op.row.wave !== waveOfAgent(a.key)) throw Error("Слот остановлен или сменился вагон")
       a.model = fb
       push(a,{id:"reserve-ok-"+a.rev,t:"status",text:"Отказ до начала работы подтверждён. Резервная модель — " + fb})
-      logEvent("agent.reserve",{key:a.key, wave:op.row.wave, attempt:op.row.attempt, previous:op.row.previous})
+      logEvent("agent.reserve",{key:a.key,model:fb,runtime:a.runtimeName,wave:op.row.wave, attempt:op.row.attempt, previous:op.row.previous})
       deliver(a,msg,op.row.kind,{ reserveOp:op, owner:op.row.kind === "owner", repeated:true })
     }).catch(err => {
       a.busy = false
@@ -784,7 +789,7 @@ function finishOperation(a, ev) {
       .catch(e => logEvent("agent.quarantine",{key:a.key,attempt,error:e.message}))
       .finally(() => progress(op,"unknown")).catch(e => console.error("Карантин",e.message))
   } else progress(op,state)
-  logEvent("agent.receipt",{key:a.key, wave:op.row.wave, attempt:op.row.attempt, state})
+  logEvent("agent.receipt",{key:a.key,model:op.row.model,runtime:a.runtimeName,wave:op.row.wave, attempt:op.row.attempt, state})
   if (state === "unknown") {
     push(a,{id:"unknown-"+a.rev,t:"status",bad:true,text:"Исход неизвестен. Проверьте процесс и изменения. Попытка " + op.row.attempt})
   }
@@ -801,6 +806,13 @@ function turnEnded(a, ev) {
       a.busy = false
       return
     }
+  }
+  if (a.turnWave && !DRY && factory("proof")) {
+    a.protecting = protect(DATA,a.cwd).catch(e => {
+      a.protectedError = e.message
+      logEvent("factory.protected",{key:a.key,why:e.message})
+      push(a,{id:"protected-"+a.rev,t:"status",bad:true,text:e.message})
+    }).finally(() => { a.protecting = null })
   }
   touchSnap(a.key); kick() // ход закончен — следующий снимок берёт слот заново
   a.busy = false; a.live = null; a.realEndAt = Date.now(); markMid(a.key, 0)
@@ -856,11 +868,11 @@ function turnEnded(a, ev) {
     let text = ""; for (let i = a.items.length - 1; i >= 0; i--) { const x = a.items[i]; if (x.t === "user") break; if (x.t === "assistant" && x.text) { text = x.text; break } }
     if (feature("memory") && !DRY && ev.ok && a.turnWave && a.turnWave === waveOfAgent(a.key)) {
       const scope = memoryScope(a.key,a.turnWave,null)
-      a.savingMemory = codeFp(a.cwd,true).then(fp => remember(DATA,{...scope,fp},text)).catch(e => console.error("Память слота:",e.message))
+      a.savingMemory = codeFp(a.cwd,true).then(fp => remember(DATA,{...scope,fp},factory("redact") ? mask(text) : text)).catch(e => console.error("Память слота:",e.message))
     }
     const u = ev.usage || {}
     logEvent("agent.turn", {
-      key: a.key, runtime: a.runtimeName, wave: a.targetWave || a.turnWave || undefined,
+      key: a.key, runtime: a.runtimeName, model:a.model, wave: a.targetWave || a.turnWave || undefined,
       kind: a.turnKind, activeWave: a.turnWave || undefined, turnId: a.turnId, reason: a.turnReason, tools: a.turnTools, measured: !!ev.usage,
       session: a.sessionId ? fingerprint(a.sessionId) : undefined, reads: a.reads, rereads: a.rereads, repeated: a.turnRepeated,
       edits: turnEdits(a), findingIds: a.turnFindingIds, decision: decisionOf(text)?.word, action: turnAct(text),
@@ -978,6 +990,8 @@ async function launchAgent(key, { resume = false, model = "" } = {}) {
   if (DRY) throw new Error("сухой режим: агенты не запускаются")
   if (isBacklogKey(key)) await prepareBacklogTree() // дерево кода агента бэклога — до запуска
   const cwd = agentCwd(key); if (!cwd) throw new Error("у слота нет папки")
+  diskGate(DATA)
+  diskGate(cwd)
   const rt = runtime(runtimeNameFor(key))
   let mem = null; try { mem = await memInfo() } catch { /* монитора машины нет — без проверки памяти */ }
   if (mem && mem.freeCommitGB < 1.5) throw new Error(`мало памяти для агента: свободно ${mem.freeCommitGB.toFixed(1)} ГБ лимита выделения (нужно ~1,5)`)
@@ -987,17 +1001,38 @@ async function launchAgent(key, { resume = false, model = "" } = {}) {
   const latest = isDesk(key) ? null : slotHistory(rt.latestSession(cwd))
   const sid = resume && !process.env.DASH_TEST_NO_RESUME ? (prevS && prevS.id) || (latest || {}).id || null : null // DASH_TEST_NO_RESUME — пробы не трогают настоящие сессии
   const wave = waveOfAgent(key)
+  const hidden = wave && !DRY && factory("proof") ? await protect(DATA,cwd,true) :
+    slotAgentKey(key) && !DRY && factory("sandbox") ? await protectedPaths(cwd) : []
+  if (slotAgentKey(key) && factory("sandbox") && rt.name !== "codex") throw Error("Строгая песочница слота поддерживает только Codex")
+  const pinned = !!(model || slotModel(key) || epicModelOf(key) || process.env.DASH_TEST_MODEL)
+  let pool = []
   if (wave && feature("route") && !sid && !model && !slotModel(key) && !epicModelOf(key) && !process.env.DASH_TEST_MODEL) {
     try {
       const t = treeByKey(key)
       const { planFileOf, wagonPlanFile } = late("stations.mjs", ["planFileOf","wagonPlanFile"])
       const file = trainWaveOf(key) ? wagonPlanFile(t,wave) : planFileOf({ ...t,wave })
       const routes = JSON.parse(process.env.DASH_MODEL_ROUTES || "{}")
-      if (file) model = route(fs.readFileSync(file,"utf8"),rt.name,routes)
+      if (file) {
+        const plan = fs.readFileSync(file,"utf8")
+        model = route(plan,rt.name,routes)
+        const level = /^Сложность:[ \t]*(простая|обычная|сложная)[ \t]*\r?$/im.exec(plan)?.[1]?.toLowerCase()
+        const variants = routes?.[rt.name]?.[level]
+        if (factory("routing") && Array.isArray(variants)) {
+          pool = variants.filter(x => typeof x === "string" && x.trim()).map(x => x.trim())
+          model = pool[0] || model
+        }
+      }
       if (model) logEvent("agent.route",{key,wave,model})
     } catch (e) { console.error("Маршрут модели:",e.message) }
   }
   model = modelFor(key, model)
+  if (factory("routing") && !DRY && rt.name === "codex" && (wave || isOrch(key))) {
+    const role = wave ? "slot" : "orch"
+    const wanted = model, row = await probe()
+    const busy = [...agents.values()].filter(x => !x.dead && x.busy).map(x => x.model)
+    model = choose(row,wanted,pinned ? "" : fallbackModel(role,epicAgentOf(key)),pool,busy,sid && prevS?.model)
+    logEvent("factory.route",{key,wave,role,wanted,model,runtime:rt.name,health:row.health,changed:model !== wanted})
+  }
   // Бесплатная модель и лимит уже ловили в этом процессе — не тратим ход на заведомый отказ, стартуем на резерве.
   let presetFallback = ""
   if (!feature("attempts") && slotAgentKey(key) && isFreeModel(model) && freeLimitRecent()) {
@@ -1029,7 +1064,7 @@ async function launchAgent(key, { resume = false, model = "" } = {}) {
       if (refs) a.symbols = {wave,text:prompt("slot-symbols",{refs})}
     } catch (e) { console.error("Индекс слота",e.message) }
   }
-  if (wave && feature("memory") && !sid) {
+  if (wave && feature("memory") && (!sid || factory("routing") && prevS?.model !== model)) {
     await old?.savingMemory
     const scope = memoryScope(key, wave, await codeFp(cwd,true))
     const memory = recall(DATA,scope)
@@ -1043,7 +1078,8 @@ async function launchAgent(key, { resume = false, model = "" } = {}) {
     if (slotAgentKey(key)) ensureSlotHooks(a)
     const limits = rt.name === "codex" && wave ? { guardAttempts:feature("attempts"), readTokens:feature("reads") ? 2048 : 0 } : {}
     a.rt = rt.start({ cwd, model, resume:sid, systemPrompt:agentSystemPrompt(key), ...roleOpts(key), ...limits, env:proxyEnv() },
-      { spawn, kill:killTree, onEvent:ev => onAgentMsg(a,ev) })
+      { spawn:slotAgentKey(key) ? fenced(spawn,{cwd,key,hidden,agent:true,data:DATA},logEvent) : spawn,
+        kill:killTree, onEvent:ev => onAgentMsg(a,ev) })
     a.proc = a.rt.proc || null
   } catch (e) {
     a.dead = true; a.busy = false; a.lastErr = e.message; releaseShared(key)
@@ -1177,6 +1213,10 @@ export function setAgentModel(key, model = "") {
   const m = modelFor(key, model), a = agents.get(key)
   if (a?.switching || a?.operation) throw Error("Дождитесь завершения операции")
   if (!a || a.dead || !a.rt) return { live: false, model: m }
+  if (factory("routing") && a.runtimeName === "codex" && a.model !== m) {
+    if (a.busy) throw Error("Дождитесь окончания хода перед сменой модели")
+    logEvent("factory.switch",{key,from:a.model,model:m,runtime:a.runtimeName,continued:!!a.sessionId})
+  }
   a.rt.setModel(m); a.model = m
   push(a, { id: "mdl-" + a.rev, t: "status", text: "Модель: " + m + " — со следующего сообщения, сессия та же." })
   return { live: true, model: m }
@@ -1443,11 +1483,28 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   // 04.12: пауза эпика — сообщение не уходит и не появляется в ленте: «ход» и есть работа эпика
   const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
   const wave = waveOfAgent(a.key)
+  if (wave) { diskGate(DATA); diskGate(a.cwd) }
+  let attachedPlan = ""
+  if (wave && factory("sandbox") && !DRY && !opt.reserveOp) {
+    const t = treeByKey(a.key)
+    const { planFileOf, wagonPlanFile } = late("stations.mjs", ["planFileOf","wagonPlanFile"])
+    const file = trainWaveOf(a.key) ? wagonPlanFile(t,wave) : planFileOf({...t,wave})
+    if (file) {
+      const plan = mask(fs.readFileSync(file,"utf8"))
+      if (a.planStamp !== fingerprint(wave+plan)) {
+        attachedPlan = fingerprint(wave+plan)
+        msg += "\n\n"+prompt("factory-plan",{plan})
+      }
+    }
+  }
+  if (a.protectedError) throw Error(a.protectedError)
+  if (a.protecting) throw Error("Дождитесь проверки защищённых файлов")
   if (feature("attempts") && !DRY && wave) {
     if (a.operation || ((a.busy || a.switching) && !opt.reserveOp)) throw Error("Дождитесь завершения хода слота")
     a.operation = opt.reserveOp || claim(DATA,{key:a.key, wave, model:a.model, id:opt.operationId, kind, input:msg})
     a.turnOutput = a.permissionSeen = false
   }
+  if (attachedPlan) a.planStamp = attachedPlan
   a.turnFindingIds = opt.findingIds
   a.turnReason = wakeReason(a.key, msg, kind, opt)
   if (kind !== "triz") msg = withPrimer(a, msg)

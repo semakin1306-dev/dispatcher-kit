@@ -1,3 +1,5 @@
+import { factory } from "../factory.mjs";
+import { protect, guardedPath } from "./audit-tree.mjs";
 import { digestKey, lookup } from "./attempts.mjs";
 import { feature } from "./reliability.mjs";
 import { enabledSaving } from "./economy-switches.mjs";
@@ -462,6 +464,7 @@ export async function commitStep(t, write, job = {}, proof = null) {
     const ready = () => !proof || (settings.autoCommit !== false && autoTrainActive(t.key) && (!t.train || proof.wagon === trainWaveOf(t.key)));
     if (proof && (!ready() || !proof.fp || br !== t.plannedBranch || proof.fp !== await codeFp(t.path, true)))
         throw new Error("автокоммит остановлен, изменились настройки, ветка, вагон или проверенный код");
+    if (a.protecting) await a.protecting;
     const native = a.runtimeName === "codex";
     const wave = t.train ? trainWaveOf(t.key) : (br.match(/wv-\d+/i)?.[0] || "").toUpperCase();
     const prev = native ? lastAnswerItem(a)?.id : null;
@@ -498,6 +501,10 @@ export async function commitStep(t, write, job = {}, proof = null) {
         const answer = lastAnswerItem(a);
         if (!answer || answer.id === prev || a.busy || a.dead || !a.lastTurn?.ok) throw new Error("нет завершённого плана коммита");
         const plan = commitPlan(answer.text, work, wave);
+        if (factory("proof")) {
+            await protect(DATA,t.path);
+            if (plan.paths.some(guardedPath)) throw Error("Выбран защищённый файл");
+        }
         await writeSlotCommit({ cwd: t.path, branch: br, before, stamp, plan,
             allowed: () => ready() && !job.cancelled && !a.busy && !pauseRefusalFor(t.key, "коммит") && (!t.train || trainWaveOf(t.key) === wave) });
     }

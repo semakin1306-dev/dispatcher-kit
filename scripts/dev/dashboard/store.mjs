@@ -294,3 +294,13 @@ export function sweepTmp(dir, minAgeMs = 60000) {
     catch { }
     return n;
 }
+
+// Первый экземпляр задаёт эталон. Другие видят либо полный файл, либо отсутствие.
+export async function publishOnce(file, data) {
+    const tmp = tmpOf(file);
+    try {
+        await fs.promises.writeFile(tmp,data,{mode:0o600,flag:"wx"});
+        try { await fs.promises.link(tmp,file); }
+        catch (e) { if (e.code !== "EEXIST") throw e; }
+    } finally { await fs.promises.unlink(tmp).catch(e => { if (e.code !== "ENOENT") throw e; }); }
+}

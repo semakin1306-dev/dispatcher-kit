@@ -1,3 +1,5 @@
+import { digestKey, lookup } from "./attempts.mjs";
+import { feature } from "./reliability.mjs";
 import { enabledSaving } from "./economy-switches.mjs";
 // relay.mjs — текстовый протокол между агентами и человеком: передачи слот ↔ оркестратор, карточки «Ждут вашего
 // действия», автоотчёты о прогонах, просьбы агентов о проверках, решения «ДАЛЬШЕ: …» и команды оркестратора (ПРОГНАТЬ,
@@ -2195,6 +2197,13 @@ export function markReported(ids, via = "button") {
     save();
 }
 
+function deliverResults(a, ids) {
+    const wave = waveOfAgent(a.key);
+    const operationId = digestKey("results",wave,[...ids].sort());
+    if (wave && feature("attempts") && lookup(DATA,a.key,operationId)?.state === "returned") return;
+    deliver(a,resultsText(ids,{to:a.key}),"results",{operationId,findingIds:resultCards(ids)});
+}
+
 export function resultCard(key, ids) {
     const old = inboxCards().find((x) => x.kind === "result" && x.tree === key), all = [...new Set([...(old ? old.jobs : []), ...ids])];
     keepCards((x) => !(x.kind === "result" && x.tree === key));
@@ -2295,7 +2304,12 @@ export function flushResults(key, tries) {
         saveInbox();
     }
     resultQ.delete(key);
-    deliver(a, resultsText(ids, { to: key }), "results", {findingIds: resultCards(ids)});
+    try { deliverResults(a,ids); }
+    catch (e) {
+        resultCard(key,ids);
+        logEvent("results.held",{tree:key,n:ids.length,why:String(e.message).slice(0,120)});
+        return;
+    }
     markReported(ids, "auto");
     logEvent("results.sent", { tree: key, n: ids.length, via: "auto" });
     push(a, { id: "auto-" + a.rev, t: "status", text: "Автоотчёт: итог прогонов (" + ids.length + ") отправлен агенту одним сообщением." });
@@ -2424,7 +2438,11 @@ export async function sendBatch(tree, extraIds = []) {
         keepCards((x) => x !== card);
         saveInbox();
     }
-    deliver(a, resultsText(ids, { to: tree }), "results", {findingIds: resultCards(ids)});
+    try { deliverResults(a,ids); }
+    catch (e) {
+        resultCard(tree,ids);
+        return {code:409,body:{error:e.message}};
+    }
     markReported(ids);
     return { code: 200, body: { ok: true, key: tree, batched: ids.length } };
 }

@@ -102,6 +102,7 @@ test("сквозной прогон: настройка → сервер → э�
     // путь к поддельному рантайму — agent.bin конфига (у человека его ставит квиз или правка руками)
     const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
     cfg.agent.bin = fwd(fake)
+    cfg.agent.fallbacks = {slot:"fake-reserve"}
     cfg.tasks.quick = { label:"Быстрая проверка", run:"node tools/lint.mjs" }
     cfg.stations = { ...cfg.stations, beforeBuild:["quick"] }
     fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 2) + "\n")
@@ -147,7 +148,8 @@ test("сквозной прогон: настройка → сервер → э�
 
   await t.test("сервер поднимается и отдаёт страницу и состояние с полями конструктора", async () => {
     let log = ""
-    server = spawn(process.execPath, ["scripts/dev/dashboard/server.mjs"], { cwd: HOME, env: { ...ENV, DASH_PORT: String(PORT) }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
+    server = spawn(process.execPath, ["scripts/dev/dashboard/server.mjs"], { cwd: HOME, env: { ...ENV, DASH_RELIABILITY:"1", DASH_PORT: String(PORT) },
+      windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
     const logFile = path.join(TMP, "server.log")
     server.stdout.on("data", (d) => { log += d; fs.appendFileSync(logFile, d) }); server.stderr.on("data", (d) => { log += d; fs.appendFileSync(logFile, d) })
     await until(
@@ -199,11 +201,21 @@ test("сквозной прогон: настройка → сервер → э�
   })
 
   await t.test("агент (поддельный рантайм) пишет код; коммит со страницы — с подписью Wave от хука", async () => {
-    const r = await post("/api/agent/send", { key: slot, text: "Сделай волну.\nFAKE-WRITE apps/api/sub.mjs export const sub = (a, b) => a - b" })
+    const message = { operationId:"op-e2e", key: slot, text: "Сделай волну.\nFAKE-REFUSE-ONCE\nFAKE-WRITE apps/api/sub.mjs export const sub = (a, b) => a - b" }
+    const r = await post("/api/agent/send", message)
     assert.equal(r.code, 200, JSON.stringify(r.body))
     const dir = path.join(TMP, "toy-wt", slot)
     await until("файл от агента", async () => fs.existsSync(path.join(dir, "apps", "api", "sub.mjs")), 30000)
     await until("агент закончил ход", async () => { const s = await state(); const a = s.agents[slot]; return a && !a.busy })
+    const journal = fs.readFileSync(ENV.FAKE_CLAUDE_LOG,"utf8")
+    assert.equal(journal.split("model fake-reserve").length - 1,1)
+    assert.equal(journal.split("FAKE-REFUSE-ONCE").length - 1,2)
+    const duplicate = await post("/api/agent/send", message)
+    assert.equal(duplicate.body.duplicate,true,JSON.stringify(duplicate))
+    assert.equal((await post("/api/agent/send",{...message,text:"Другое задание"})).code,409)
+    const audit = await get("/api/reliability")
+    assert.equal(audit.code,200)
+    assert.equal(audit.body.active.length,0)
     const c = await post("/api/commit", { tree: slot, message: "feat(api): вычитание", paths: ["apps/api/sub.mjs"] })
     assert.equal(c.code, 200, JSON.stringify(c.body))
     assert.equal((await jobDone(c.body.id)).status, "ok")

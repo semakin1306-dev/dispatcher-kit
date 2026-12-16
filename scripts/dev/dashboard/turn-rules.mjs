@@ -11,9 +11,9 @@ export function failKind(why) {
     const s = String(why || "");
     if (/cancel|interrupt|abort|отмен|прерв|останов/i.test(s))
         return "cancel";
-    if (/INSUFFICIENT_BALANCE|insufficient[_ ]?balance|402|нет средств|баланс/i.test(s))
+    if (/INSUFFICIENT_BALANCE|insufficient[_ ]?balance|\bHTTP\s+402\b|нет средств|баланс/i.test(s))
         return "balance";
-    if (/\b429\b|rate[_ -]?limit|concurrency limit|too many requests|лимит запросов/i.test(s))
+    if (/\bHTTP\s+429\b|rate[_ -]?limit|concurrency limit|too many requests|лимит запросов/i.test(s))
         return "rate";
     if (/ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|TLS|socket|network|сеть|соединени/i.test(s))
         return "network";

@@ -1,7 +1,9 @@
+import { feature } from "./reliability.mjs";
 import fs from "node:fs";
 import { git } from "./git.mjs";
 import { digest } from "./review-session.mjs";
 
+const auditRules = digest(fs.readFileSync(new URL("../prompts/audit-packet.md",import.meta.url)));
 const rules = digest(fs.readFileSync(new URL("../prompts/review-rules.md", import.meta.url)));
 export function belongsToWave(j, t) {
     if (j.tree !== t.key || j.task !== "review") return false;
@@ -17,7 +19,7 @@ export async function reviewScope(t, file, common) {
     if (!base) throw Error("Нет базы ревью");
     const plan = file ? digest(fs.readFileSync(file)) : "";
     const parent = t.train && wave ? await wagonParent(t.path, wave) : "";
-    return digest(JSON.stringify([t.epic, t.key, wave, base, parent === base ? "" : parent, plan, rules]));
+    return digest(JSON.stringify([t.epic, t.key, wave, base, parent === base ? "" : parent, plan, feature('audit') ? rules+auditRules : rules]));
 }
 
 export async function wagonParent(dir, wave) {

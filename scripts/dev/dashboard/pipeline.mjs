@@ -1,3 +1,5 @@
+import { liveId, changedFiles as auditChanges, privateFile } from "./audit-tree.mjs";
+import { reviewScope } from "./review-scope.mjs";
 import { reviewDocs } from "./review-docs.mjs";
 // pipeline.mjs — конвейер веток: влив слота в staging (ядро) и, под модулем release, влив staging → main с выкатом
 // стенда и прода командами из конфига проекта. Здесь же поезд staging → стенд → прод и порядок вливов.
@@ -45,7 +47,7 @@ const { enqueue, remoteCmdFor, remoteOn, spawnStep } = late("runner.mjs", ["enqu
 /** Гарды проекта — задачи станции «Гарды» (stations.guards). */
 const guardIds = () => PROJECT.stations.guards.filter((id) => TASKS[id]);
 const upName = (up) => String(up || "").slice(REMOTE.length + 1);
-const { noteConflict } = late("stations.mjs", ["noteConflict"]);
+const { noteConflict, planFileOf, wagonPlanFile } = late("stations.mjs", ["noteConflict","planFileOf","wagonPlanFile"]);
 const procs = lateObject("runner.mjs", "procs");
 /** Задача taskId зелёная на дереве treeSha: прогон начинался на чистой папке (иначе дерево не то, что проверяли). */
 export const lastOk = (treeKey, taskId, treeSha) => jobList().some((j) => j.tree === treeKey && j.task === taskId && j.status === "ok" && j.cleanAtStart && j.treeSha === treeSha);
@@ -334,7 +336,13 @@ async function preflightRun(action, slotKey, opt = {}) {
             const rgDone = stageSatisfied(st && st.stages, "regress");
             c.push(chk("regress", rgDone, "регресс по тронутым путям пройден (или снят вручную)", rg && !rg.done ? rg.hint : !rg ? "станции нет: тронутые пути не задевают соседей" : ""));
             const rw = st && (st.stages || []).find((x) => x.id === "review");
-            const rwDone = stageSatisfied(st && st.stages, "review") && !!st && st.reviewDocs != null && st.reviewDocs === await reviewDocs(t.path);
+            let rwDone = stageSatisfied(st && st.stages, "review") && !!st && st.reviewDocs != null && st.reviewDocs === await reviewDocs(t.path);
+            const reviewed = st?.review?.jobId && jobList().find(j => j.id === st.review.jobId);
+            if (rwDone && reviewed?.audit) {
+                const file = st.train ? wagonPlanFile(st,st.wagon) : planFileOf(st);
+                rwDone = reviewed.audit.complete && reviewed.reviewScope === await reviewScope(st,file) &&
+                    !(await auditChanges(t.path,reviewed.audit.base)).some(privateFile) && reviewed.audit.content === await liveId(t.path);
+            }
             if (enabled("review"))
                 c.push(
                     chk(

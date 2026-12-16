@@ -1,10 +1,11 @@
+import { codexEnv, feature } from "../runtime-guards.mjs"
 // Codex App Server по stdio. Один процесс на беседу, короткий отдельный запрос для шапки.
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { randomUUID } from "node:crypto"
 
 function connect(bin, opts, launch, notify, closed) {
-  const proc = launch(bin.cmd, [...bin.pre, "app-server"], { cwd: opts.cwd, env: { ...process.env, ...opts.env }, windowsHide: true })
+  const proc = launch(bin.cmd, [...bin.pre, "app-server"], { cwd: opts.cwd, env: codexEnv({ ...process.env, ...opts.env }), windowsHide: true })
   const pending = new Map()
   let seq = 0, done = false
   const write = m => proc.stdin.write(JSON.stringify(m) + "\n")
@@ -76,6 +77,23 @@ export function quotaState(bin, env) {
   return { ...quota, stale: now - quota.at > 180000 || quota.windows.some(w => w.reset && w.reset <= now) }
 }
 
+// Для резерва требуем два согласованных события и полную историю ровно этого хода.
+// Нулевые счётчики сами по себе ничего не доказывают. Сетевой обрыв не является отказом.
+function refusalCode(error) {
+  const info = error?.codexErrorInfo
+  if (["rateLimitExceeded","usageLimitExceeded","modelNotFound","flexUnavailable"].includes(info)) return info
+  if (info?.responseTooManyFailedAttempts?.httpStatusCode === 429) return "http429"
+  return ""
+}
+
+function confirmedRefusal(turn, t) {
+  const user = turn?.items?.[0]
+  return !t.cancel && !t.acted && !t.tokens && turn?.id === t.id && turn.status === "failed" &&
+    turn.itemsView === "full" && turn.items?.length === 1 && user.type === "userMessage" && user.id === t.user &&
+    user.content?.length === 1 && user.content[0]?.type === "text" && user.content[0].text === t.prompt &&
+    !!t.refusal && refusalCode(turn.error) === t.refusal
+}
+
 export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
   let model = opts.model, thread, active, dead = false, stopped = false
   const queue = [], permissions = new Map(), prefix = randomUUID() + ":"
@@ -83,7 +101,7 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     history.write(e)
     try { onEvent(e) } catch (err) { console.error("Событие Codex", e.type, err.message) }
   }
-  function end(ok, why = "") {
+  function end(ok, why = "", refused = false) {
     if (!active) return
     const t = active
     active = null
@@ -91,7 +109,8 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     permissions.clear()
     const u = t.usage, last = t.tokens?.last || {}
     const usage = { in: u.inputTokens || 0, out: u.outputTokens || 0, cacheRead: u.cachedInputTokens || 0, cacheWrite: u.cacheWriteInputTokens || 0 }
-    emit({ type: "turn.end", ok, why, ms: Date.now() - t.at, usage, cost: 0, ctxTokens: last.totalTokens || 0 })
+    emit({ type: "turn.end", ok, why, ...(refused ? {refusedBeforeStart:true} : {}), ms: Date.now() - t.at,
+      usage:t.tokens || refused ? usage : null, cost: 0, ctxTokens: last.totalTokens || 0 })
     if (queue.length && !active && !t.cancel && !dead && !stopped) {
       emit({ type: "turn.start", queued: queue.length })
       send(queue.splice(0).join("\n\n"))
@@ -115,7 +134,7 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     permissions.set(id, m)
     const path = p.grantRoot || active?.paths.get(p.itemId)
     const name = cmd ? "Команда Codex" : file ? "Изменение файлов Codex" : "Дополнительные права Codex"
-    const input = { command: policyCommand(p, opts.cwd), description: p.reason, path,
+    const input = { command: policyCommand(p, opts.cwd), commandActions:p.commandActions, description: p.reason, path,
       text: JSON.stringify({ command: p.command, reason: p.reason, path, permissions: p.permissions, network: p.networkApprovalContext }) }
     const auto = opts.sandbox === "workspace-write"
     const kind = auto && cmd && p.command && (!p.cwd || p.cwd === opts.cwd) && !p.networkApprovalContext ? "bash" : auto && file && path && !p.grantRoot ? "edit" : "other"
@@ -123,7 +142,10 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
   }
   function notify(m) {
     const p = m.params || {}, item = p.item
-    if (m.id != null) return approval(m, p)
+    if (m.id != null) {
+      if (active) active.acted = true
+      return approval(m, p)
+    }
     if (m.method === "account/rateLimits/updated") {
       update(p.rateLimits)
       for (const w of windowsOf(p.rateLimits)) emit({ type: "limits", limit: String(w.minutes), util: (100 - w.left) / 100, resetsAt: w.reset, status: w.left ? "allowed" : "limited" })
@@ -133,7 +155,22 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     if (!active || (p.threadId && p.threadId !== thread)) return
     const tid = p.turnId || p.turn?.id
     if (tid && active.id && tid !== active.id) return
-    if (m.method === "turn/started") active.id = tid
+    if (feature("routes") && m.method === "model/rerouted") {
+      active.rerouted = true
+      emit({type:"stderr",text:"Codex изменил маршрут модели, проверьте результат вручную"})
+    }
+    if (m.method === "turn/started" && tid) active.id = tid
+    if (opts.guardAttempts) {
+      if (m.method === "error") {
+        if (!active.refusal && p.willRetry === false && tid && tid === active.id && p.threadId === thread && refusalCode(p.error)) active.refusal = refusalCode(p.error)
+        else active.acted = true
+      }
+      if (m.method === "model/rerouted" || m.method === "thread/tokenUsage/updated") active.acted = true
+      if (m.method.startsWith("item/")) {
+        if (p.threadId !== thread || tid !== active.id || item?.type !== "userMessage" || !item.id || (active.user && active.user !== item.id)) active.acted = true
+        else active.user = item.id
+      }
+    }
     if (m.method === "thread/tokenUsage/updated" && p.tokenUsage?.last) {
       // total накоплен за беседу. Первый вызов после resume считаем по last.
       const { last, total } = p.tokenUsage
@@ -144,6 +181,23 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
       active.tokens = p.tokenUsage
     }
     if (m.method === "turn/completed") {
+      const t = active
+      if (t.verifying) return
+      if (t.rerouted) return end(false,"Codex изменил маршрут во время хода")
+      if (opts.guardAttempts && (!thread || p.threadId !== thread || !tid || t.ack !== tid)) {
+        end(false,"Codex не подтвердил идентификатор хода")
+        return
+      }
+      if (opts.guardAttempts && t.user && !t.acted && !t.cancel && t.refusal && p.turn.status === "failed" &&
+          !queue.length && refusalCode(p.turn.error) === t.refusal && p.turn.items?.every(x => x.type === "userMessage")) {
+        t.verifying = true
+        rpc.request("thread/turns/list",{threadId:thread,limit:1,itemsView:"full"}).then(r => {
+          if (active !== t) return
+          const verified = !stopped && !dead && !queue.length && confirmedRefusal(r?.data?.[0],t)
+          end(false,t.cancel ? "cancelled" : p.turn.error.message,verified)
+        }).catch(() => { if (active === t) end(false,"Не удалось сверить историю хода Codex") })
+        return
+      }
       const ok = p.turn.status === "completed"
       end(ok, ok ? "" : p.turn.error?.message || (p.turn.status === "interrupted" ? "cancelled" : p.turn.status))
       return
@@ -163,7 +217,8 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     if (!kind) return
     const path = item.changes?.map(c => c.path).join(", ")
     if (item.changes?.length === 1) active.paths.set(item.id, path)
-    if (start) emit({ type: "tool.start", id, name: item.tool || item.type, kind, input: { command: item.command, path, pattern: item.query, text: item.tool } })
+    if (start) emit({ type: "tool.start", id, name: item.tool || item.type, kind, input: { command: item.command,
+      commandActions:item.commandActions, path, pattern: item.query, text: item.tool } })
     else emit({ type: "tool.end", id, ok: !["failed", "declined"].includes(item.status) && !item.exitCode, result: (item.aggregatedOutput || item.error?.message || "").slice(0, 1500) })
   }
   const rpc = connect(bin, opts, spawn, notify, (code, error) => {
@@ -176,6 +231,7 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     if (dead || stopped) return
     const args = { cwd: opts.cwd, developerInstructions: opts.systemPrompt || null, model: model || null, approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: opts.sandbox,
       config: {
+        ...(opts.readTokens ? {tool_output_token_limit:opts.readTokens} : {}),
         ...(opts.mcpServers ? { mcp_servers: opts.mcpServers } : {}),
         "sandbox_workspace_write.network_access": opts.network,
         "sandbox_workspace_write.writable_roots": opts.addDirs || [],
@@ -198,7 +254,10 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     }
     if (dead || stopped) return
     if (!result) result = await rpc.request("thread/start", args)
+    if (feature("routes") && model && result.model && result.model !== model)
+      throw Error("Codex вернул другую модель "+result.model+" вместо "+model)
     thread = result.thread.id
+    if (!model) model = result.model
     history.setId(thread)
     emit({ type: "session", id: thread, model: result.model || model })
   }).catch(fail)
@@ -213,7 +272,7 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     if (dead || stopped) throw new Error("Codex остановлен")
     if (active) { queue.push(text); return }
     const prompt = [...queue.splice(0), text].join("\n\n")
-    const t = active = { at: Date.now(), usage: {}, live: new Set(), paths: new Map(), model }
+    const t = active = { at: Date.now(), usage: {}, live: new Set(), paths: new Map(), model, prompt }
     history.write({ type: "user", text: prompt })
     ready.then(async () => {
       if (dead || stopped || active !== t) return
@@ -226,11 +285,27 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
       const r = await rpc.request("turn/start", { ...override, threadId: thread, model: t.model || null, input: [{ type: "text", text: prompt, text_elements: [] }] })
       if (active !== t) return
       if (!t.interruptSent && t.cancel) await rpc.request("turn/interrupt", { threadId: thread, turnId: r.turn.id })
-      t.id = r.turn.id
+      if (t.id && t.id !== r.turn.id) throw Error("Неверный ID хода Codex")
+      t.id = t.ack = r.turn.id
     }).catch(fail)
   }
   return {
     proc: rpc.proc, send, queued: () => queue.length, setModel(m) { model = m }, interrupt() { interrupt(active) },
+    // В App Server модель передаётся непосредственно в turn/start. Сначала проверяем каталог текущего провайдера.
+    async confirmModel(nextModel, cancelled = () => false) {
+      await ready
+      if (!nextModel || nextModel === model || active || queue.length || dead || stopped) throw Error("Смена модели Codex недоступна")
+      const before = model
+      let cursor
+      for (let page = 0; page < 10; page++) {
+        const r = await rpc.request("model/list",{limit:100,includeHidden:false,...(cursor ? {cursor} : {})})
+        if (cancelled() || dead || stopped || active || queue.length || before !== model) throw Error("Состояние Codex изменилось")
+        if (r.data.some(x => !x.hidden && x.model === nextModel)) { model = nextModel; return }
+        cursor = r.nextCursor
+        if (!cursor) break
+      }
+      throw Error("Резервная модель не найдена в каталоге Codex")
+    },
     kill() {
       if (stopped || dead) return
       stopped = true

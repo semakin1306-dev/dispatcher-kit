@@ -116,3 +116,102 @@ test("план коммита Codex отдельным ходом только �
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(messages.at(-1).params.sandboxPolicy.type, "workspaceWrite")
 })
+
+const tick = () => new Promise(resolve => setImmediate(resolve))
+const ids = { threadId:"dry", turnId:"turn-1" }
+const limit = { message:"лимит", codexErrorInfo:{responseTooManyFailedAttempts:{httpStatusCode:429}} }
+const user = { type:"userMessage", id:"input", content:[{type:"text",text:"волна"}] }
+const failed = { id:ids.turnId, status:"failed", error:limit, items:[],itemsView:"notLoaded" }
+const full = { ...failed, items:[user], itemsView:"full" }
+
+async function guarded(t) {
+  const f = fixture(t,{guardAttempts:true,model:"first",readTokens:2048})
+  f.agent.send("волна")
+  await f.reply({})
+  assert.equal(f.messages.at(-1).params.config.tool_output_token_limit,2048)
+  await f.reply({thread:{id:ids.threadId},model:"first"})
+  await f.reply({turn:{id:ids.turnId}})
+  f.notify("item/completed",{...ids,item:user})
+  f.finish = (error=limit) => {
+    f.notify("error",{...ids,error,willRetry:false})
+    f.notify("turn/completed",{threadId:ids.threadId,turn:{...failed,error}})
+  }
+  return f
+}
+
+test("Codex сверяет историю отказа и каталог, передаёт резерв в следующий turn/start",async t => {
+  const f = await guarded(t)
+  f.finish()
+  assert.equal(f.messages.at(-1).method,"thread/turns/list")
+  assert.equal(f.messages.at(-1).params.itemsView,"full")
+  await f.reply({data:[full]})
+  assert.equal(f.events.at(-1).refusedBeforeStart,true)
+  const p = f.agent.confirmModel("backup")
+  await tick()
+  assert.equal(f.messages.at(-1).method,"model/list")
+  await f.reply({data:[],nextCursor:"next"})
+  assert.equal(f.messages.at(-1).params.cursor,"next")
+  await f.reply({data:[{model:"backup",hidden:false}]})
+  await p
+  f.agent.send("волна")
+  await tick()
+  assert.equal(f.messages.at(-1).params.model,"backup")
+  assert.equal(f.messages.at(-1).params.threadId,ids.threadId)
+  await f.reply({turn:{id:"turn-2"}})
+  f.notify("turn/completed",{threadId:ids.threadId,turn:{id:"turn-2",status:"completed"}})
+  assert.equal(f.events.at(-1).ok,true)
+})
+
+test("Codex не повторяет при тексте 429, обрыве, расходе, запросе прав, выводе, отмене или действии",async t => {
+  for (const act of [
+    f=>f.finish({message:"HTTP 429"}),
+    f=>f.finish({message:"сбой",codexErrorInfo:{responseStreamDisconnected:{httpStatusCode:429}}}),
+    f=>f.notify("thread/tokenUsage/updated",{...ids,tokenUsage:{last:{inputTokens:9}}}),
+    f=>f.notify("item/commandExecution/requestApproval",{...ids,command:"pwd"},12),
+    f=>f.notify("item/agentMessage/delta",{...ids,itemId:"x",delta:"ответ"}),
+    f=>f.agent.interrupt(),
+    f=>f.notify("item/started",{...ids,item:{type:"commandExecution",id:"cmd",command:"cat test"}})
+  ]) {
+    const f = await guarded(t)
+    act(f)
+    if (f.events.at(-1).type !== "turn.end") f.finish()
+    assert.equal(f.events.at(-1).type,"turn.end")
+    assert.equal(f.events.at(-1).refusedBeforeStart,undefined)
+  }
+})
+
+test("Codex не доверяет чужой или неполной истории и скрытому резерву",async t => {
+  for (const diff of [{id:"other"},{itemsView:"summary"},{items:[]},{items:[user,{type:"fileChange"}]},{items:[{...user,content:[]}]},{error:null}]) {
+    const f = await guarded(t)
+    f.finish()
+    await f.reply({data:[{...full,...diff}]})
+    assert.equal(f.events.at(-1).refusedBeforeStart,undefined)
+  }
+  const f = await guarded(t)
+  f.finish()
+  await f.reply({data:[full]})
+  const rejected = assert.rejects(f.agent.confirmModel("hidden"),/не найдена/)
+  await tick()
+  await f.reply({data:[{model:"hidden",hidden:true}]})
+  await rejected
+})
+
+test("подмена модели при старте останавливает отправку, смена маршрута в ходе исключает зачёт",async t => {
+  const old = process.env.DASH_RELIABILITY
+  t.after(() => { if (old == null) delete process.env.DASH_RELIABILITY; else process.env.DASH_RELIABILITY=old })
+  process.env.DASH_RELIABILITY="routes"
+  const first = fixture(t,{model:"requested"})
+  first.agent.send("проверить")
+  await first.reply({})
+  await first.reply({thread:{id:"t"},model:"other"})
+  assert.equal(first.messages.some(m => m.method === "turn/start"),false)
+  assert.ok(first.events.some(e => e.type === "error" && /другую модель/.test(e.message)))
+  const second = fixture(t,{model:"requested"})
+  second.agent.send("проверить")
+  await second.reply({})
+  await second.reply({thread:{id:"t"},model:"requested"})
+  await second.reply({turn:{id:"id"}})
+  second.notify("model/rerouted",{threadId:"t",turnId:"id"})
+  second.notify("turn/completed",{threadId:"t",turn:{id:"id",status:"completed"}})
+  assert.equal(second.events.find(e => e.type === "turn.end").ok,false)
+})

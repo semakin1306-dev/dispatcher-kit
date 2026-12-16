@@ -1,3 +1,4 @@
+import { codexEnv } from "../runtime-guards.mjs"
 // Чаты работают через App Server. Разовые задания и резервный режим — codex exec.
 import { startApp, quotaState } from "./codex-app.mjs"
 import fs from "node:fs"
@@ -294,9 +295,10 @@ export function startExec(opts, { spawn, kill = killTree, onEvent, platform = pr
     const prompt = !primed && opts.systemPrompt ? opts.systemPrompt + "\n\n" + text : text
     primed = true
     const args = argv({ model, resume: sessionId, sandbox, cwd: opts.cwd, addDirs: opts.addDirs || [], network })
+    if (opts.readTokens) args.splice(2,0,"-c","tool_output_token_limit="+opts.readTokens)
     hist.write({ type: "user", text })
     let proc
-    try { proc = spawn(bin.cmd, [...bin.pre, ...args], { cwd: opts.cwd, windowsHide: true, env: { ...process.env, ...(opts.env || {}) } }) } catch (e) { fail(e); return }
+    try { proc = spawn(bin.cmd, [...bin.pre, ...args], { cwd: opts.cwd, windowsHide: true, env: codexEnv({ ...process.env, ...(opts.env || {}) }) }) } catch (e) { fail(e); return }
     const turn = { proc, interrupted: false, grace: null, done: false }
     cur = turn
 
@@ -312,7 +314,7 @@ export function startExec(opts, { spawn, kill = killTree, onEvent, platform = pr
       if (turn.done) return; turn.done = true
       clearTimeout(turn.grace); if (cur === turn) cur = null
       // Продолжение не удалось (процесс ушёл, не начав ход) — один раз начать новую беседу с тем же заданием.
-      if (wasResume && !retried && !err && !turn.interrupted && !dead && !st.turnSeen && !st.threadSeen && code !== 0) {
+      if (!opts.guardAttempts && wasResume && !retried && !err && !turn.interrupted && !dead && !st.turnSeen && !st.threadSeen && code !== 0) {
         emit({ type: "stderr", text: `продолжить беседу ${String(sessionId).slice(0, 8)} не удалось (код ${code}) — начата новая` })
         sessionId = null; primed = false; hist.drop(); hist = historyWriter(opts.cwd, opts.histRoot || historyRoot())
         runTurn(text, { retried: true }); return

@@ -4,7 +4,7 @@
 import { PROJECT } from "../slots.mjs";
 
 /** Признаки того, что модель отказала не по существу задачи, а по квоте/тарифу: тогда есть смысл повторить на резерве. */
-export const LIMIT_RE = /free[- ]?limit|FreeUsageLimit|usage limit|insufficient[_ ]?balance|402|429|quota/i;
+export const LIMIT_RE = /free[- ]?limit|FreeUsageLimit|usage limit|insufficient[_ ]?balance|\bHTTP(?:\/\d[.\d]*)?\s+(?:402|429)\b|quota[_ ]+exceeded|rate[_ -]limit/i;
 
 /** Когда в этом процессе последний раз видели отказ по лимиту: чтобы не начинать заведомо провальный заход. */
 let LIMIT_AT = 0;
@@ -50,7 +50,7 @@ export async function runWithFallback({ role, primary, epic = {}, run, useDefaul
         const result = await run(model);
         last = result || last;
         if (result && result.ok) return { result, model, usedFallback: tried.length > 1, tried };
-        if (!isLimitError(String((result && (result.err || result.text)) || ""))) break; // отказ по делу — резерв не нужен
+        if (result?.acted || !isLimitError(result?.err)) break; // отказ по делу — резерв не нужен
     }
     return { result: last, model: tried[tried.length - 1] || primary, usedFallback: tried.length > 1, tried };
 }

@@ -79,6 +79,10 @@ const usesRule = (src) => /from\s+["'][./]*\/?ownership\.mjs["']/.test(src) && /
 
 // rule: true — уборка рабочих копий этой машины, цели обязаны идти через ownership.mjs.
 const ALLOW = {
+  "scripts/dev/dashboard/audit-tree.mjs": {
+    sites: 1, rule: false,
+    why: "Только неопубликованный временный каталог снимка из mkdtemp вне слотов, со сверкой устройства и inode",
+  },
   "scripts/dev/dashboard/worktree-hygiene.mjs": { sites: 1, rule: true, why: "уборка лишних папок слотов (кнопка страницы)" },
   "scripts/dev/epic.mjs": { sites: 1, rule: true, why: "epic.mjs close --remove-worktrees" },
   "scripts/dev/dashboard/machines.mjs": {

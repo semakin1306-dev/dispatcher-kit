@@ -1,3 +1,5 @@
+import { specsForWave } from "./accept-rules.mjs";
+import { feature, waveAudit } from "./reliability.mjs";
 import { waveChecks } from "./wave-manifest.mjs";
 import { belongsToWave, reviewScope } from "./review-scope.mjs";
 import { reviewDocs, sameDocs } from "./review-docs.mjs";
@@ -27,8 +29,8 @@ import path from "node:path";
 import { S } from "./state.mjs";
 import { kick, rebuildOne, snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
-import { accEntry, accKey, checklistOf, chkKey, wagonAccepted } from "./accept.mjs";
-import { agents, deliver, ensureAgent } from "./agents.mjs";
+import { acceptSpecFiles, accEntry, accKey, checklistOf, chkKey, wagonAccepted } from "./accept.mjs";
+import { agents, waveOfAgent, push, deliver, ensureAgent } from "./agents.mjs";
 import { markSlotDone } from "./slot-done.mjs";
 import { brief } from "./epic-journal.mjs";
 import { autoAnswer } from "./auto-owner.mjs";
@@ -255,6 +257,25 @@ export function ownerQuestions(text) {
     return q && !/^(нет|—|-)\.?$/i.test(q) ? q.slice(0, 2000) : null;
 }
 
+async function inspectDone(t, text) {
+    const wave = waveOfAgent(t.key);
+    if (!wave) return;
+    const file = t.train ? wagonPlanFile(t,wave) : planFileOf({...t,wave});
+    const plan = file ? fs.readFileSync(file,"utf8") : "";
+    const patch = await git(t.path,["diff","-U0","--no-ext-diff","staging...HEAD"]);
+    const work = await git(t.path,["diff","-U0","--no-ext-diff","HEAD"]);
+    if (wave !== waveOfAgent(t.key)) return;
+    const specs = PROJECT.accept?.specGlob ? specsForWave(acceptSpecFiles(t.path),wave) : [];
+    const source = PROJECT.accept?.specGlob ? specs.map(f => {
+        try { return fs.readFileSync(path.join(t.path,f),"utf8"); } catch { return ""; }
+    }).join("\n") : null;
+    const { warnings } = waveAudit(plan,wave,source,text,patch.out+"\n"+work.out);
+    if (!patch.ok || !work.ok) warnings.push("Не удалось проверить весь diff");
+    logEvent("agent.quality",{key:t.key,wave,warnings});
+    const a = agents.get(t.key);
+    if (a && warnings.length) push(a,{id:"quality-"+a.rev,t:"status",text:"Самопроверка ГОТОВО. "+warnings.join(". "),bad:true});
+}
+
 /**
  * После хода агента: доклад «ГОТОВО» — отметка «волна закончена» и толчок автопоезда; раздел «Вопросы владельцу» —
  * карточка (или автоответ в режиме «без владельца»).
@@ -265,6 +286,7 @@ export function afterSlotTurn(key, text) {
         const hs = SLOT_STATUS_RE.exec(text);
         if (hs && hs[1] === "ГОТОВО") {
             const tt = treeByKey(key);
+            if (tt?.path && feature("quality")) inspectDone(tt,text).catch(e => console.error("Самопроверка:",e.message));
             if (tt && tt.path)
                 // Отпечаток кода на момент доклада: «волна закончена» верно только для этого кода (ворота заморозки сверяют его).
                 // Толчок автопоезда — с паузой, чтобы снимок успел увидеть отметку.
@@ -711,7 +733,7 @@ export async function withStages(t, merges) {
         t.reviewDocs = hasCode && !t.readOnly ? await reviewDocs(t.path) : "";
         const rAll = [...jobList()].reverse().filter((j) => belongsToWave(j, t) && ["ok", "fail"].includes(j.status));
         const last = rAll[0], withVerdict = rAll.find((j) => j.review && j.review.verdict);
-        const rj = last && !(last.review && last.review.verdict) && withVerdict && withVerdict.fpEnd === last.fpEnd && sameDocs(withVerdict, t.reviewDocs) ? withVerdict : last;
+        const rj = last && !last.audit && !(last.review && last.review.verdict) && withVerdict && withVerdict.fpEnd === last.fpEnd && sameDocs(withVerdict, t.reviewDocs) ? withVerdict : last;
         const rv = rj && rj.review;
         if (hasCode && t.kind === "slot" && !t.readOnly && (!t.train || t.wagon))
             t.reviewScope = await reviewScope(t, planFile);
@@ -719,7 +741,7 @@ export async function withStages(t, merges) {
         let rf = sameSubject && !!rv?.verdict && sameDocs(rj, t.reviewDocs) && !!t.fp && rj.fpStart === rj.fpEnd && rj.fpEnd === t.fp;
         let carried = [];
         // «ЗА» переживает правки только тестов и документов: смысл кода, который смотрел ревьюер, не менялся.
-        if (sameSubject && !rf && rv && rv.verdict === "ЗА" && sameDocs(rj, t.reviewDocs) && rj.fpStart === rj.fpEnd && rj.snap && cur) {
+        if (!rj?.audit && sameSubject && !rf && rv && rv.verdict === "ЗА" && sameDocs(rj, t.reviewDocs) && rj.fpStart === rj.fpEnd && rj.snap && cur) {
             const moved = changedBetween(rj.snap, cur);
             if (moved.every((f) => SPEC_RE.test(f) || DOC_RE.test(f))) {
                 rf = true;

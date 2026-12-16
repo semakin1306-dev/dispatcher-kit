@@ -139,6 +139,7 @@ export const newParseState = () => ({ cur: null, ctx: 0, raw: new Map() })
  */
 export function parseLine(m, st = newParseState()) {
   if (!m || typeof m !== "object") return []
+  if (m.type === "system" && m.subtype === "init") st.sid = m.session_id
   if (m.type === "system" && m.subtype === "init") return [{ type: "session", id: m.session_id, model: m.model || "" }]
   if (m.type === "rate_limit_event" && m.rate_limit_info) {
     const r = m.rate_limit_info
@@ -163,7 +164,13 @@ export function parseLine(m, st = newParseState()) {
   }
   if (m.type === "result") {
     const u = m.usage || {}, ok = m.subtype === "success" && !m.is_error
-    return [{ type: "turn.end", ok, why: m.subtype === "success" ? (m.is_error ? "ошибка" : "") : String(m.subtype || "ошибка"), ms: m.duration_ms || 0, cost: m.total_cost_usd || 0,
+    const refused = m.is_error === true && m.subtype === "error_during_execution" && st.sid && st.sid === m.session_id &&
+      m.num_turns === 0 && m.total_cost_usd === 0 && ["rate_limit","insufficient_balance"].includes(m.error?.type) &&
+      Array.isArray(m.permission_denials) && !m.permission_denials.length && JSON.stringify(m.modelUsage) === "{}" &&
+      ["input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens"].every(k => u[k] === 0)
+    const foreign = st.sid && st.sid !== m.session_id
+    return [{ type: "turn.end", ok, ...(foreign && m.session_id ? {foreignSession:true} : {}), ...(refused ? {refusedBeforeStart:true} : {}),
+      why: m.subtype === "success" ? (m.is_error ? "ошибка" : "") : String(m.subtype || "ошибка"), ms: m.duration_ms || 0, cost: m.total_cost_usd || 0,
       usage: { in: u.input_tokens || 0, out: u.output_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0 }, ctxTokens: st.ctx }]
   }
   if (m.type === "control_request" && m.request && m.request.subtype === "can_use_tool") {
@@ -207,7 +214,12 @@ export function start(opts, { spawn, kill = (p) => p && p.kill(), onEvent }) {
   const st = newParseState()
   const emit = (ev) => { try { onEvent(ev) } catch (e) { console.error("событие агента", ev && ev.type, e && e.stack || e) } }
   const write = (obj) => { if (proc.stdin && !proc.stdin.destroyed) proc.stdin.write(JSON.stringify(obj) + "\n") }
-  proc.stdout.on("data", lineSplitter((m) => { for (const ev of parseLine(m, st)) emit(ev) }))
+  const confirmations = new Map()
+  proc.stdout.on("data", lineSplitter((m) => {
+    if (m?.type === "control_response") confirmations.get(m.response?.request_id)?.(m.response.subtype === "success")
+    for (const ev of parseLine(m, st)) emit(ev)
+  }))
+  proc.once("close", () => { for (const done of confirmations.values()) done(false) })
   proc.stderr.on("data", (d) => { const s = String(d).trim(); if (s) emit({ type: "stderr", text: s }) })
   proc.on("error", (e) => emit({ type: "error", message: e.message }))
   proc.on("close", (code) => emit({ type: "exit", code }))
@@ -218,6 +230,18 @@ export function start(opts, { spawn, kill = (p) => p && p.kill(), onEvent }) {
     send: (text) => write(proto.user(text)),
     interrupt: () => write(proto.interrupt()),
     setModel: (model) => write(proto.setModel(model)),
+    confirmModel: model => new Promise((resolve,reject) => {
+      const req = proto.setModel(model)
+      const done = ok => {
+        confirmations.delete(req.request_id)
+        clearTimeout(timer)
+        if (ok) resolve()
+        else reject(Error("Рантайм не подтвердил смену модели"))
+      }
+      const timer = setTimeout(() => done(false),10000)
+      confirmations.set(req.request_id,done)
+      write(req)
+    }),
     answerPermission: (id, d) => { write(proto.permission(id, d, st.raw.get(id))); st.raw.delete(id) },
     answerHook: (id, d) => { write(proto.hook(id, d)); st.raw.delete(id) },
     kill: () => kill(proc),

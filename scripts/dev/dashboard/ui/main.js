@@ -639,7 +639,11 @@ document.addEventListener("submit", async (e) => {
     ta.value = "";
     fitInput(ta);
     try {
-        await call("/api/agent/send", { key, text: text + atts, model: (form.querySelector('[data-r="model"]') || {}).value || "" });
+        const input = text + atts;
+        if (form.lastDelivery?.input !== input) form.lastDelivery = { input, operationId: window.crypto.randomUUID() };
+        const sent = await call("/api/agent/send", { key, operationId: form.lastDelivery.operationId, text: input, model: (form.querySelector('[data-r="model"]') || {}).value || "" });
+        if (sent.waiting) throw Error(sent.message);
+        form.lastDelivery = null;
         pollChats();
     }
     catch (err) {

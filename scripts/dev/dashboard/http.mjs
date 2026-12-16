@@ -1,3 +1,9 @@
+import { quotaHealth } from "../runtime-guards.mjs";
+import { quotaState } from "../runtimes/codex-app.mjs";
+import { report as agentReport, localProfiles } from "./reliability-report.mjs";
+import { accWaves as currentCases, accKey as caseKey, accEntry as caseEntry } from "./accept.mjs";
+import { digestKey, lookup, pending as operationPending } from "./attempts.mjs";
+import { feature } from "./reliability.mjs";
 import { standLink, standRoute } from "./ui/accept-view.js";
 import { loginRecording, frameNames, recordingBusy, videoCaption } from "./recording-view.mjs";
 // http.mjs — маршруты /api/*: состояние для страницы, прогоны, агенты, коммит, влив и выкат, карточки, настройки. В
@@ -37,7 +43,7 @@ import {
     deliver,
     ensureAgent,
     epicOrderWagons,
-    genSlotPrompt,
+    genSlotPrompt, waveOfAgent,
     interruptAgent,
     latestSession,
     push,
@@ -1155,6 +1161,12 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         return send(res, r.code, r.body);
     }
     // Каталог настроек агента: харнесы, провайдеры и модели для окна настроек; чтение — без токена.
+    if (req.method === "GET" && url.pathname === "/api/reliability") {
+        const items = currentCases().flatMap(t => caseEntry(caseKey(t))?.items || []);
+        const result = agentReport(DATA,localProfiles,items);
+        if (feature("routes")) result.quota = quotaHealth(quotaState(null));
+        return send(res,200,result);
+    }
     if (req.method === "GET" && url.pathname === "/api/agent-settings")
         return send(res, 200, agentSettingsCatalog());
     // бэклог сам различает чтение и запись и сам проверяет токен на записи — поэтому до общей проверки ниже
@@ -1502,6 +1514,20 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
                 return send(res, 400, { error: "пустое сообщение" });
             // Сообщение от окна диспетчерской помечается: агент не должен принять его за слово владельца (коммит, влив).
             const text = byDispatcher && !/^\[Диспетчерская/.test(text0) ? "[Диспетчерская, не слово владельца]\n" + text0 : text0;
+            const operationId = b.operationId;
+            if (feature("attempts") && operationId) {
+                if (typeof operationId !== "string" || !/^[a-z0-9._:-]{1,128}$/i.test(operationId))
+                    return send(res,400,{error:"Неверный ID операции"});
+                const old = lookup(DATA,key,operationId);
+                if (old) {
+                    if (old.wave !== waveOfAgent(key) || old.inputHash !== digestKey(text) || old.kind !== (byDispatcher ? "user" : "owner"))
+                        return send(res,409,{error:"Под этим ID уже было другое задание"});
+                    if (old.state !== "returned") return send(res,409,{error:"Операция уже выдавалась. Состояние " + old.state, attempt:old.attempt});
+                    return send(res,200,{...agentPublic(key),duplicate:true,operationId});
+                }
+            }
+            if (feature("attempts") && waveOfAgent(key) && (a?.busy || a?.operation || a?.switching || operationPending(DATA,key)))
+                return send(res,409,{ error:"Дождитесь завершения хода слота" });
             // Владелец ответил сам — его вопросы и карточка «запустить слот» по этому агенту больше не нужны.
             if (!byDispatcher) {
                 const n0 = inboxCards().length;
@@ -1510,7 +1536,7 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
                     saveInbox();
             }
             logEvent(byDispatcher ? "dispatcher.message" : "owner.message", { key, chars: text.length, brief: brief(text) });
-            a = await sendUserText(key, text, { owner: !byDispatcher, by: byDispatcher ? "dispatcher" : "", model: String(b.model || "").replace(/[^a-z0-9.\-]/gi, "") });
+            a = await sendUserText(key, text, { operationId, owner: !byDispatcher, by: byDispatcher ? "dispatcher" : "", model: String(b.model || "").replace(/[^a-z0-9.\-]/gi, "") });
             // Режим «без владельца» включается и выключается словами в чате («я тут»), не только переключателем.
             if (!byDispatcher) {
                 const au = autoOwnerToggle(text);

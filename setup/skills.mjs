@@ -42,3 +42,17 @@ export function installSkills({ runtime = "claude", dir = skillsDir(runtime), ho
   }
   return out
 }
+
+// Сверяем окончательный текст с подставленным путём. Содержимое профиля в отчёт не попадает.
+export function skillAudit(options = {}) {
+  const { src = SKILLS_SRC, home = HOME } = options
+  return installSkills({ ...options, dryRun:true }).map(({name,file,status}) => {
+    if (status === "skipped") return { name,status }
+    if (!fs.existsSync(file)) return { name,status:"missing" }
+    if (status === "same" || status === "kept") return { name,status }
+    const expected = skillText(fs.readFileSync(path.join(src,name,"SKILL.md"),"utf8"),home).split("\n")
+    const actual = fs.readFileSync(file,"utf8").split("\n")
+    const line = expected.findIndex((s,i) => actual[i] !== s)
+    return { name,status:"changed",line:line < 0 ? expected.length+1 : line+1 }
+  })
+}

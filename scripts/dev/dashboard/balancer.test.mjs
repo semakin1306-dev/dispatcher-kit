@@ -87,3 +87,11 @@ test("разрешённое умолчание запускает ревью с
     assert.equal(selected.usedFallback, true);
     assert.deepEqual((await B.runWithFallback(opts)).tried, ["reserve"]);
 });
+
+test("номер строки, счётчик и упоминание квоты не переключают модель", async () => {
+    const { failKind } = await import("./turn-rules.mjs");
+    for (const msg of ["warning: file.ts:429:11","processed 1402 files","quota.ts","quota remaining: 100","HTTP 4290"]) {
+        assert.equal(B.isLimitError(msg), false, msg);
+        assert.equal(failKind(msg), "other", msg);
+    }
+});

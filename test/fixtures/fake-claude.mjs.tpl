@@ -8,7 +8,7 @@ import readline from "node:readline"
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n")
 const sid = "fake-" + process.pid + "-" + Date.now().toString(36)
-let started = false, n = 0
+let started = false, n = 0, refused = false
 const log = process.env.FAKE_CLAUDE_LOG
 const note = (s) => { if (log) fs.appendFileSync(log, s + "\n") }
 note("argv " + JSON.stringify(process.argv.slice(2)) + " cwd " + process.cwd())
@@ -16,6 +16,7 @@ note("argv " + JSON.stringify(process.argv.slice(2)) + " cwd " + process.cwd())
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   let m; try { m = JSON.parse(line) } catch { return }
   if (m.type === "control_request") {
+    if (m.request?.subtype === "set_model") note("model " + m.request.model)
     out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: {} } })
     return
   }
@@ -23,6 +24,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const text = typeof m.message.content === "string" ? m.message.content : JSON.stringify(m.message.content)
   note("user " + text.length + " " + text.slice(0, 120).replace(/\n/g, " "))
   if (!started) { started = true; out({ type: "system", subtype: "init", session_id: sid, model: "fake-model" }) }
+  if (!refused && text.includes("FAKE-REFUSE-ONCE")) {
+    refused = true
+    out({type:"result",subtype:"error_during_execution",session_id:sid,is_error:true,num_turns:0,total_cost_usd:0,
+      error:{type:"rate_limit"},modelUsage:{},permission_denials:[],usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0}})
+    return
+  }
   const id = "msg_" + (++n)
   const wrote = []
   for (const mm of text.matchAll(/FAKE-WRITE (\S+) ([^\n]+)/g)) {
@@ -34,5 +41,5 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   out({ type: "stream_event", event: { type: "message_start", message: { id } } })
   out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: reply } } })
   out({ type: "assistant", message: { id, content: [{ type: "text", text: reply }], usage: { input_tokens: 10, output_tokens: 5 } } })
-  out({ type: "result", subtype: "success", is_error: false, duration_ms: 3, total_cost_usd: 0, usage: { input_tokens: 10, output_tokens: 5 } })
+  out({ type: "result", session_id:sid, subtype: "success", is_error: false, duration_ms: 3, total_cost_usd: 0, usage: { input_tokens: 10, output_tokens: 5 } })
 })

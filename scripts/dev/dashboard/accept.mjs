@@ -1,3 +1,5 @@
+import { feature, collectCases, suggestions, manualCases } from "./reliability.mjs";
+import { DRY } from "./config.mjs";
 import { enabledSaving } from "./economy-switches.mjs";
 import { visualAttachments, loginRecording, frameNames, recordingBusy, recordingKey } from "./recording-view.mjs";
 import { compareFrames, routes, addUsage, visualComplete, visualCriteria } from "./accept-automation.mjs";
@@ -172,6 +174,14 @@ export function acceptGot(cap, txt) {
     e.raw = (p.errors.length ? "Строки, которые не разобрались: " + p.errors.join("; ") + "\n\n" : "") + txt;
     // Повторный чек-лист не сбрасывает ручные отметки владельца по неизменённым пунктам (петля приёмки).
     e.items = carryManualMarks(e.items || [], p.items);
+    if (!DRY && feature("cases") && !p.errors.length && cap.wave) {
+        try {
+            const origin = { epic:epicOfKey(cap.tree), wave:cap.wave, tree:cap.tree };
+            const related = suggestions(manualCases(DATA), p.items);
+            collectCases(DATA,origin,p.items);
+            if (related.length) logEvent("accept.related",{tree:cap.tree,wave:cap.wave,count:related.length});
+        } catch (err) { console.error("Сценарии приёмки:",err.message); }
+    }
     e.gotAt = Date.now();
     e.asking = false;
     accRestray(e);

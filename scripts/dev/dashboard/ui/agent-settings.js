@@ -111,6 +111,7 @@ function formHtml() {
 <select id="setHarness">${harnesses}</select></div>
 <div class="sub">Меняет харнес всех ролей. Ниже можно настроить каждую роль отдельно.</div></div>
 <div class="setsec"><div class="set-h">Роли: харнес, провайдер, модель</div><div class="setgrid">${rows}</div></div>
+<details class="setsec" id="reliability"><summary>Надёжность агентов · навыки, попытки и приёмка</summary><div class="sub"></div></details>
 ${epicSection()}
 ${slots}
 <div class="seterr" id="setErr"${FORM.note ? "" : " hidden"}>${esc(FORM.note)}</div>
@@ -459,6 +460,35 @@ ${needs ? '<div class="sub">Новые значения заработают т�
         return;
     }
     mb.innerHTML = formHtml();
+    const box = $("reliability");
+    box.ontoggle = async () => {
+        if (!box.open) return;
+        const out = box.querySelector("div");
+        out.textContent = "Сверяем профили…";
+        try {
+            const data = await call("/api/reliability");
+            const lines = [];
+            if (data.quota) lines.push("Квота Codex · "+data.quota);
+            for (const x of data.quarantine || []) lines.push("Карантин · "+x.key+" · "+(x.dir || x.error));
+            for (const x of data.audits || []) lines.push("Аудит · "+x.tree+" · "+x.reviewer+" · "+x.done+"/"+x.total+(x.reused ? " из сохранённых" : ""));
+            const names = { changed:"изменён", missing:"отсутствует", kept:"чужой", skipped:"пропущен" };
+            for (const {label,skills} of data.profiles) {
+                const diff = skills.filter(x => x.status !== "same");
+                lines.push(label+" · совпадают "+(skills.length-diff.length)+" из "+skills.length);
+                for (const x of diff) lines.push(x.name+" — "+names[x.status]+(x.line ? ", строка "+x.line : ""));
+            }
+            lines.push("Незакрытые операции · "+data.active.length);
+            for (const x of data.active) lines.push([x.key,x.wave,x.state,x.attempt].join(" · "));
+            lines.push("Расход по последним 8 МБ журнала");
+            for (const x of data.usage) lines.push([x.slot,x.wave,x.tokens+" токенов",x.rereads+"/"+x.reads+" повторных чтений",
+                "восстановление "+x.recovery,"ревью "+x.review,"без замера "+x.unmeasured].join(" · "));
+            for (const x of data.checks) if (x.warnings.length) lines.push(x.key+" "+x.wave+" — "+x.warnings.join(", "));
+            lines.push("Ручные сценарии · "+data.cases+" в базе, "+data.related.length+" для повторной проверки");
+            for (const x of data.related) lines.push([x.first.wave,x.where,x.todo,x.expect,x.owner?"только владелец":""].join(" · "));
+            out.style.whiteSpace = "pre-wrap";
+            out.textContent = lines.join("\n");
+        } catch (e) { out.textContent = e.message; }
+    };
     bindForm();
 }
 

@@ -1,3 +1,7 @@
+import { audit } from "./audit.mjs";
+import { feature } from "./reliability.mjs";
+import { changedFiles, freezeTree, liveId, privateFile, scopeCheck, verifyCopy } from "./audit-tree.mjs";
+import { slotPolicy } from "../areas.mjs";
 import { belongsToWave, reviewScope, wagonParent } from "./review-scope.mjs";
 import { enabledSaving } from "./economy-switches.mjs";
 import { reviewDocs, sameDocs } from "./review-docs.mjs";
@@ -171,7 +175,7 @@ export async function reviewDiff(cwd, { max = REVIEW_DIFF_MAX, wave = "" } = {})
     // Сокращаем только запрос. Неизвестное содержимое и двоичные файлы требуют независимой проверки.
     const risky = names.length > 0 || !patch || reviewRisky(patch) || /^Binary files |^GIT binary patch/m.test(patch);
     const routes = changedRoutes(patch + "\n" + names.filter(f => !/[\r\n]/.test(f)).map(f => "diff --git a/" + f + " b/" + f).join("\n"));
-    return { common, base, what, parts, loose, foreign, risky, routes, size: patch.length, untracked: names.length, stat: [stats.out, loose].filter(Boolean).join("\n"),
+    return { common, base, what, names, parts, loose, foreign, risky, routes, size: patch.length, untracked: names.length, stat: [stats.out, loose].filter(Boolean).join("\n"),
         patch: truncated ? patch.slice(0, max) + "\n… (патч обрезан — уточняй точечно)" : patch, truncated };
 }
 
@@ -189,7 +193,7 @@ export function reviewContext(t, branch = t.branch || t.plannedBranch, foreign =
     const pf = t.train ? wagonPlanFile(t, t.wagon) : planFileOf({ ...t, wave: t.wave || waveOf(branch) });
     if (pf) {
         plan = planBody(pf);
-        if (plan.length > 4000)
+        if (!feature("audit") && plan.length > 4000)
             plan = plan.slice(0, 4000) + "\n… (план обрезан)";
     }
     let prev = "";
@@ -276,9 +280,11 @@ export async function startReviewNow(key, force) {
     }
     const planPath = () => t.train ? wagonPlanFile(t, t.wagon) : planFileOf(t);
     const scope = await reviewScope(t, planPath());
+    const auditing = feature("audit");
     if (!force) {
         const fp = await codeFp(t.path, true), last = [...jobList()].reverse().find((j) => belongsToWave(j, t) && ["ok", "fail"].includes(j.status) && j.review);
-        if (last && last.reviewScope === scope && last.review?.verdict && sameDocs(last, docs) && last.fpStart === last.fpEnd && last.fpEnd === fp)
+        if (last && last.reviewScope === scope && last.review?.verdict &&
+            (!auditing || (last.audit?.complete && last.audit.content === await liveId(t.path))) && sameDocs(last, docs) && last.fpStart === last.fpEnd && last.fpEnd === fp)
             throw new Error(
                 t.tag +
                     ": ревью на этом коде уже есть (вердикт " +
@@ -311,6 +317,24 @@ export async function startReviewNow(key, force) {
             if ((await git(t.path, ["branch", "--show-current"])).out !== br) throw new Error("Сменилась ветка ревью");
             if (await reviewDocs(t.path) !== docs) throw new Error("Документы изменились в очереди ревью");
             if (await reviewScope(t, planPath()) !== scope) throw Error("План или база изменились в очереди ревью");
+            let frozen;
+            const packets = [...parts];
+            if (auditing) {
+                const files = await changedFiles(t.path,diff.base);
+                if (files.some(privateFile)) throw Error("Изменён закрытый файл, требуется ручная проверка");
+                const policy = slotPolicy(t);
+                const deny = [...policy.deny.edit,...policy.editDeny,...(policy.deny.read || [])].map(g => g.replace(/^\//,""));
+                scopeCheck(planPath() ? fs.readFileSync(planPath(),"utf8") : "",t.wagon || t.wave,files,deny);
+                frozen = await freezeTree(DATA,t.path,scope,diff.base);
+                const current = await reviewDiff(t.path,{wave:t.wagon || ""});
+                if (JSON.stringify(diff) !== JSON.stringify(current)) throw Error("Дифф изменился при создании снимка");
+                for (const file of diff.names) {
+                    const bytes = fs.readFileSync(path.join(frozen.dir,file));
+                    if (bytes.includes(0)) throw Error("Новый двоичный файл требует ручной проверки");
+                    packets.push({file,block:"\n"+file+"\n"+bytes.toString("utf8")+"\n"});
+                }
+                job.audit = {base:diff.base,content:frozen.content,id:frozen.id,complete:false,progress:{}};
+            }
             job.recheckIds = ctx.ids;
             job.reviewCards = ctx.findings;
             job.reviewWave = t.wagon || t.wave;
@@ -318,9 +342,10 @@ export async function startReviewNow(key, force) {
             const list = reviewers.length ? reviewers : [{ name: "A", model: "", rt: runtimeFor("review") }];
             const answers = [], stderrNotes = [];
             const { size = 0, risky = true, routes = [], truncated = false, untracked = 0 } = diff || {};
-            const budget = reviewBudget(size);
+            const budget = reviewBudget(auditing && risky ? Math.max(size,8000) : size);
             let firstVerdict = "";
             job.reviewPlan = { size, sentSize: diff?.patch.length || 0, truncated, untracked, tier: budget.tier, risky, routes: routes.length };
+            if (auditing) Object.assign(job.reviewPlan,{sentSize:packets.reduce((n,x) => n+x.block.length,0),truncated:false});
             if (list.length > 1 && (risky || ctx.ids.length)) job.reviewPlan.required = list.map(rv => rv.name);
             logEvent("review.plan", { tree: key, id: job.id, wave: t.wagon || t.wave, ...job.reviewPlan });
             // Промежуточный статус: на 5-й минуте карточка говорит, что ревью идёт, а не молчит до таймаута.
@@ -355,7 +380,7 @@ export async function startReviewNow(key, force) {
             }
             // Пробный вызов каждой модели кворума: упавшую заменяем резервом роли и говорим об этом в вердикте (BL-0211).
             for (const rv of list) {
-                const pr = await probeReviewer({ model: rv.model, rt: rv.rt, cwd: t.path });
+                const pr = await probeReviewer({ model: rv.model, rt: rv.rt, cwd: frozen?.dir || t.path });
                 if (pr.ok)
                     continue;
                 const fb = fallbackModel(rv.name === "B" ? "reviewB" : "review", epicAgent);
@@ -388,7 +413,7 @@ export async function startReviewNow(key, force) {
                         resume, captureSession: true,
                         onUsage: meter(key, "review-" + rv.name, t.wagon || t.wave, job.id, { findingIds: ctx.ids, continued: !!resume }),
                         prompt,
-                        cwd: t.path,
+                        cwd: frozen?.dir || t.path,
                         model: m,
                         rt: rv.rt,
                         readOnly: true,
@@ -397,6 +422,16 @@ export async function startReviewNow(key, force) {
                         timeoutMs: budget.timeoutMs,
                         onProc: (c) => procs.set(slot, c),
                     }).finally(() => procs.delete(slot));
+                    if (frozen) return audit({
+                        identity, snapshot:frozen.id, data:DATA, parts:packets, fast:budget.fast, risky, force, run,
+                        cancelled:() => job.cancelled || job.status !== "running",
+                        render:patch => reviewPrompt({br,plan:ctx.plan,prev:ctx.prev,diff:{...diff,stat:diff.stat.slice(0,2000),patch}}),
+                        progress:p => {
+                            job.audit.progress[rv.name] = p;
+                            job.summary = "Аудит " + rv.name + " " + p.done + "/" + p.total;
+                            logEvent("audit.progress",{tree:key,id:job.id,reviewer:rv.name,model:m,...p});
+                        },
+                    });
                     const once = async () => {
                         const r = await reviewRound({ previous, full: prompt, next: next || prompt, run, cancelled: () => job.cancelled || job.status !== "running" });
                         if (r.ok && r.sessionId && reviewVerdict(r.text) && !job.cancelled) {
@@ -439,6 +474,13 @@ export async function startReviewNow(key, force) {
 
                 const r = picked.result;
                 if (picked.usedFallback) write("резерв ревьюера " + rv.name + ": " + picked.model + "\n");
+                if (frozen && !r.ok) {
+                    await Promise.allSettled(started.values());
+                    throw Error(r.err || "Аудит прерван");
+                }
+                rv.model = picked.model ?? rv.model;
+                if (frozen && answers.some(x => x.rt.name === rv.rt.name && x.model === rv.model))
+                    throw Error("Оба голоса пришли на одну модель, проверьте резерв");
                 answers.push({ ...rv, r });
                 write("── ревьюер " + rv.name + (rv.model ? " · " + rv.model : "") + " ──\n" + String(r.text || "") + "\n");
                 if (rv.name === "A")
@@ -480,10 +522,19 @@ export async function startReviewNow(key, force) {
                 write("── ревьюер V · " + vModel + " ──\n" + vText + "\n");
             }
             clearInterval(tick);
+            if (frozen) {
+                await verifyCopy(frozen);
+                if ((await changedFiles(t.path,diff.base)).some(privateFile)) throw Error("Изменён закрытый файл");
+                if (job.cancelled || await liveId(t.path) !== frozen.content || await reviewScope(t,planPath()) !== scope ||
+                    await reviewDocs(t.path) !== docs || (await git(t.path,["branch","--show-current"])).out !== br)
+                    throw Error("Код или условия ревью изменились");
+                job.audit.complete = true;
+            }
             if (stderrNotes.length)
                 write("── вывод рантайма (stderr) ──\n" + stderrNotes.join("\n") + "\n");
         } };
-    return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step], extra: { auto: true, reviewRoute, reviewDocs: docs } });
+    return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step],
+        extra: { auto: true, reviewRoute, reviewDocs: docs, ...(auditing ? {audit:{complete:false},reviewWave:t.wagon || t.wave} : {}) } });
 }
 
 /** Ревьюер умер за первые секунды (нет профиля/ключа, обрыв) — это не вердикт и не «вопросы к коду». */
@@ -609,6 +660,7 @@ export function reviewToChat(job) {
 }
 
 export function parseReview(job) {
+    if (job.audit && (!job.audit.complete || job.cancelled || job.status !== "ok")) return;
     // Разбор идёт только по ответу: блок вывода рантайма отрезаем, иначе «ВЕРДИКТ:» из рассуждений модели (в stderr)
     // перебивает настоящий, и в замечания слотам уходит черновик из мыслей, а не ревью.
     const log = readLog(job.id).replace(ANSI, "").split(/^── вывод рантайма \(stderr\) ──$/m)[0];

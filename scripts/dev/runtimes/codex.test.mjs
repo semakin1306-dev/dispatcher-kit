@@ -27,6 +27,7 @@ process.stdin.on("data", (d) => { input += d })
 process.stdin.on("end", () => {
   fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ args, input }) + "\\n")
   const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n")
+  if (input === "ОБРЫВ") process.exit(1)
   out({ type: "thread.started", thread_id: thread })
   out({ type: "turn.started" })
   if (input.includes("ЗАВИСНИ")) {
@@ -204,7 +205,7 @@ describe("ходы-процессы на поддельном бинарнике
   test("сбой хода: turn.failed → turn.end ok:false; продолжение известной беседы, сеть из конфига", async () => {
     resetCalls()
     const events = []
-    const h = C.startExec({ cwd, resume: "th-1", systemPrompt: "РОЛЬ", bin: BIN, histRoot: hroot, network: true }, { spawn: cp.spawn, onEvent: (e) => events.push(e) })
+    const h = C.startExec({ cwd, resume: "th-1", systemPrompt: "РОЛЬ", readTokens:2048, bin: BIN, histRoot: hroot, network: true }, { spawn: cp.spawn, onEvent: (e) => events.push(e) })
     h.send("СБОЙ")
     const end = await waitFor(events, (e) => e.type === "turn.end")
     assert.deepEqual([end.ok, end.why], [false, "лимит исчерпан"])
@@ -212,7 +213,20 @@ describe("ходы-процессы на поддельном бинарнике
     const a = calls()[0].args
     assert.ok(a.includes("resume") && !calls()[0].input.includes("РОЛЬ"), "продолжение без подсказки роли")
     assert.ok(a.includes("sandbox_workspace_write.network_access=true"))
+    assert.ok(a.includes("tool_output_token_limit=2048"))
     h.kill(); await waitFor(events, (e) => e.type === "exit")
+  })
+
+  test("защищённый exec не начинает новую беседу при обрыве resume без событий", async () => {
+    resetCalls()
+    const events = []
+    const h = C.startExec({cwd, resume:"th-1", guardAttempts:true, bin:BIN, histRoot:hroot}, {spawn:cp.spawn,onEvent:e=>events.push(e)})
+    h.send("ОБРЫВ")
+    const end = await waitFor(events, e=>e.type === "turn.end")
+    assert.equal(end.ok,false)
+    assert.equal(calls().length,1)
+    h.kill()
+    await waitFor(events,e=>e.type === "exit")
   })
 
   test("нет бинарника: событие error (агент мёртв), а не зависание", async () => {

@@ -1,0 +1,131 @@
+import { writeAtomic } from "./store.mjs"
+import { PROJECT } from "../slots.mjs"
+// Материализуем ровно доступные git файлы рабочего дерева. Индекс и ветку исходной копии не меняем.
+import fs from "node:fs/promises"
+import path from "node:path"
+import { createHash } from "node:crypto"
+import { git } from "./git.mjs"
+import { matchAny } from "./tasks.mjs"
+import { digest } from "./review-session.mjs"
+
+const sensitive = /(^|\/)(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|credentials\.json|auth\.json|[^/]+\.(?:p12|pfx|key))$/i
+export const privateFile = name => matchAny(name,PROJECT.deny.read || []) ||
+  (sensitive.test(name) && !/\.env\.(example|sample|template)$/i.test(name))
+async function names(root,args) {
+  const r = await git(root,args,60000,true)
+  if (!r.ok || r.out.includes("\ufffd")) throw Error("Не удалось получить полный список файлов для аудита")
+  return r.out.split("\0").filter(Boolean)
+}
+export const filesOf = root => names(root,["ls-files","-z","--cached","--others","--exclude-standard"])
+export async function changedFiles(root,base) {
+  const changed = await names(root,["diff","--no-renames","--name-only","-z",base,"--"])
+  const loose = await names(root,["ls-files","--others","--exclude-standard","-z"])
+  return [...new Set([...changed,...loose])].sort()
+}
+
+export function scopeCheck(plan,wave,files,deny = []) {
+  const heads = [...plan.matchAll(/^```dispatcher-scope[^\n]*/gm)]
+  let allowed
+  if (heads.length) {
+    const m = /^```dispatcher-scope[ \t]+(WV-\d{4})[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/m.exec(plan)
+    if (heads.length !== 1 || !m || m[1] !== wave?.toUpperCase()) throw Error("Проверьте номер волны и единственность dispatcher-scope")
+    allowed = JSON.parse(m[2])
+    if (!Array.isArray(allowed) || !allowed.length || allowed.some(g => typeof g !== "string" || !g.trim() || /(^\/|\\|(^|\/)\.\.(\/|$)|[\r\n])/.test(g)))
+      throw Error("Нужен список относительных путей dispatcher-scope")
+  }
+  const bad = files.filter(f => (allowed && !matchAny(f,allowed)) || matchAny(f,deny))
+  if (bad.length) throw Error("За границами волны: " + bad.slice(0,12).join(", "))
+}
+
+async function listCopy(root,dir="") {
+  const result = []
+  for (const e of await fs.readdir(path.join(root,dir),{withFileTypes:true})) {
+    const n = dir ? dir+"/"+e.name : e.name
+    if (e.isDirectory()) result.push(...await listCopy(root,n))
+    else result.push(n)
+  }
+  return result
+}
+
+async function manifest(root,files,dest) {
+  const sum = createHash("sha256")
+  const real = await fs.realpath(root)
+  for (const f of [...new Set(files)].sort()) {
+    if (!f || path.isAbsolute(f) || f.split("/").some(x => !x || x === ".." || x === ".git")) throw Error("Недопустимый путь снимка")
+    const src = path.join(real,f)
+    let st
+    try { st = await fs.lstat(src) } catch (e) { if (e.code === "ENOENT") continue; throw e }
+    if (!st.isFile() || await fs.realpath(src) !== src) throw Error("Для снимка нужен обычный файл без ссылок: "+f)
+    const hash = createHash("sha256")
+    const target = dest && path.join(dest,f)
+    if (target) await fs.mkdir(path.dirname(target),{recursive:true,mode:0o700})
+    const stream = await fs.open(src,"r")
+    try {
+      const out = target && await fs.open(target,"wx",st.mode & 0o111 ? 0o500 : 0o400)
+      try {
+        for await (const chunk of stream.createReadStream({autoClose:false})) {
+          hash.update(chunk)
+          if (out) await out.writeFile(chunk)
+        }
+      } finally { await out?.close() }
+    } finally { await stream.close() }
+    sum.update(JSON.stringify([f,!!(st.mode & 0o111),hash.digest("hex")]))
+  }
+  return sum.digest("hex")
+}
+
+export async function liveId(root) {
+  return manifest(root,(await filesOf(root)).filter(f => !privateFile(f)))
+}
+export async function verifyCopy(snapshot) {
+  const current = await manifest(snapshot.dir,await listCopy(snapshot.dir))
+  if (current !== snapshot.content) throw Error("Снимок изменён во время проверки")
+}
+export async function freezeTree(data,root,scope,base) {
+  const store = path.join(data,"audit","trees")
+  await fs.mkdir(store,{recursive:true,mode:0o700})
+  const content = await liveId(root)
+  const dir = path.join(store,content)
+  const snapshot = {dir,content,id:digest(JSON.stringify([scope,base,content]))}
+  const exists = await fs.lstat(dir).catch(e => { if (e.code !== "ENOENT") throw e })
+  if (!exists) {
+    const tmp = await fs.mkdtemp(path.join(store,"tree-"))
+    const created = await fs.lstat(tmp)
+    let published = false
+    try {
+      const files = (await filesOf(root)).filter(f => !privateFile(f))
+      if (await manifest(root,files,tmp) !== content) throw Error("Во время создания снимка код изменился")
+      try { await fs.rename(tmp,dir); published = true }
+      catch (e) { if (!["EEXIST","ENOTEMPTY"].includes(e.code)) throw e }
+    } finally {
+      if (!published) {
+        const now = await fs.lstat(tmp)
+        if (now.isDirectory() && now.dev === created.dev && now.ino === created.ino)
+          await fs.rm(tmp,{recursive:true,force:true})
+      }
+    }
+  } else if (!exists.isDirectory()) throw Error("Недопустимый каталог снимка")
+  await verifyCopy(snapshot)
+  if (await liveId(root) !== content) throw Error("Во время создания снимка код изменился")
+  return snapshot
+}
+
+// Копия незакоммиченных изменений слота. Манифест содержит также удалённые пути.
+export async function quarantine(data,root,attempt) {
+  const parent = path.join(data,"quarantine")
+  await fs.mkdir(parent,{recursive:true,mode:0o700})
+  const dir = await fs.mkdtemp(path.join(parent,digest(attempt)+"-"))
+  const head = await git(root,["rev-parse","HEAD"])
+  if (!head.ok) throw Error("Нет базы карантина")
+  const files = await changedFiles(root,head.out)
+  const visible = files.filter(f => !privateFile(f))
+  const copy = path.join(dir,"files")
+  await fs.mkdir(copy,{mode:0o700})
+  const content = await manifest(root,visible,copy)
+  await verifyCopy({dir:copy,content})
+  const row = {attempt,base:head.out,content,files:visible,excluded:files.length-visible.length}
+  if (await manifest(root,visible) !== content || JSON.stringify(files) !== JSON.stringify(await changedFiles(root,head.out)))
+    throw Error("Слот изменился во время карантина")
+  await writeAtomic(path.join(dir,"manifest.json"),JSON.stringify(row),{mode:0o400})
+  return path.basename(dir)
+}

@@ -1,3 +1,4 @@
+import { codexEnv, feature } from "../runtime-guards.mjs"
 import { onceUsage } from "./once-usage.mjs"
 // runtimes/index.mjs — интерфейс рантайма агента: выбор адаптера по `PROJECT.agent.runtime`, общие типы событий и разовый
 // запуск (ревью, ретро). Остальной код диспетчерской говорит с агентом только через этот интерфейс и agents.mjs и не знает
@@ -122,7 +123,8 @@ export function onceEnv(rt, extra = {}, env = process.env) {
     }
   }
   else Object.assign(out, proxyEnv())
-  return { ...out, ...extra }
+  const merged = { ...out, ...extra }
+  return rt?.name === 'codex' ? codexEnv(merged) : merged
 }
 
 /**
@@ -160,6 +162,8 @@ export function runOnce({
     return new Promise((resolve) => {
         let child
         try {
+            if (feature("routes") && rt.name === "codex" && model && !c.args.some((v,i) => v === "-m" && c.args[i+1] === model))
+                throw Error("Команда Codex не подтверждает выбранную модель")
             child = spawnFn(c.cmd, c.args, { cwd, windowsHide: true, env: onceEnv(rt, c.env) })
         } catch (e) {
             resolve({ ok: false, text: "", code: null, err: e.message })

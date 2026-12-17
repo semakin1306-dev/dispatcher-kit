@@ -34,6 +34,7 @@ process.stdin.on("end", () => {
 })
 `)
 const LOG = path.join(TMP, "runs.jsonl")
+process.env.DISPATCHER_AGENT_FORWARD_ENV = "FAKE_OC_LOG"
 process.env.FAKE_OC_LOG = LOG
 const BIN = { cmd: process.execPath, pre: [FAKE] }
 const cwd = path.join(TMP, "work")

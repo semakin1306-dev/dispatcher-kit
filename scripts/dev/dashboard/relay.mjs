@@ -1,3 +1,4 @@
+import { requireScenario } from "./efficiency-store.mjs";
 import { factory } from "../factory.mjs";
 import { protect, guardedPath } from "./audit-tree.mjs";
 import { digestKey, lookup } from "./attempts.mjs";
@@ -25,7 +26,7 @@ import { enabledSaving } from "./economy-switches.mjs";
 // - команда оркестратора записывается в журнал до исполнения (cmdBegin) и исполняется один раз на ход, итог — после;
 //   прерванная перезапуском команда не повторяется молча, а возвращается оркестратору отказом;
 // - справку о слоте («факты») пишет диспетчерская по git и прогонам, а не слот: оркестратор сверяет слова слота с ней.
-import { EPIC_CLI, EPIC_FILE, PROJECT, fwd, loadEpics, saveEpics } from "../slots.mjs";
+import { EPIC_CLI, PROJECT, fwd, loadEpics, saveEpics } from "../slots.mjs";
 import {
     MERGE_LABEL,
     ORCH_GATHER_MS,
@@ -64,7 +65,7 @@ import {
     agentSession,
     agents,
     deliver,
-    ensureAgent,
+    ensureAgent, scenarioFor,
     genSlotPrompt,
     holdForOrch,
     holdSlotNotice,
@@ -79,11 +80,12 @@ import {
     turnEdits,
 } from "./agents.mjs";
 import { shardApi } from "./shard.mjs";
-import { firstSlotWait, relayToSlot, rerunByChain, slotIdleNudge, slotIdleText, startHeldByStub } from "./slot-rules.mjs";
+import { slotAlreadyStarted, firstSlotWait, relayToSlot, rerunByChain, slotIdleNudge, slotIdleText, startHeldByStub } from "./slot-rules.mjs";
 import { slotLimitError } from "./agent-places.mjs";
 import { autoChain, autoTrainActive, autoTrainOffFor, nextHint, runTask } from "./autochain.mjs";
 import { commitPlan, fileStamp, writeSlotCommit } from "./native-commit.mjs";
 import { workChanges } from "./changes.mjs";
+import { testFailureAdvice } from "./parsers.mjs";
 import { ANSI, DATA, DRY, FINAL, logEvent, logPath, readLog, settings, short } from "./config.mjs";
 import { naAdvice } from "./na-rules.mjs";
 import { PRESETS, TREES, epicOfKey, epicSlots, isOrch, orchKey, orchOfKey, trainWaveOf, treeByKey, viewEpic } from "./trees.mjs";
@@ -103,7 +105,7 @@ import { dropSnap, isSyncing, kick, rebuild, rebuildFresh, snapNow } from "./sna
 import { bumpVer } from "./events.mjs";
 import { digestSession } from "./digest-ledger.mjs";
 import { DECISION_HELP, FACTS_RULES_FULL, FACTS_RULES_SHORT, RESULTS_BAD_MAX, VERDICT_WORDS, reportMessage, resultsMessage, slotStateLine } from "./prompt.mjs";
-import { STAGES_FILE, SUMMARY_FILE, afterSlotTurn, markReviewAccepted, planExists, planFileOf, planIsStubOf, setSummary } from "./stations.mjs";
+import { STAGES_FILE, SUMMARY_FILE, afterSlotTurn, markStage, planExists, planFileOf, planIsStubOf, setSummary } from "./stations.mjs";
 import { TASKS, matchAny } from "./tasks.mjs";
 import { enabled } from "./modules.mjs";
 const reviewEnabled = () => enabled("review");
@@ -844,7 +846,8 @@ async function mergeWaitOne(key, w0) {
                 "», владельца заново не спрашивай.",
         );
     if (d.act === "merge") {
-        const tt = (p.trees || []).find((x) => x.key === key) || { branch: t.branch }, r = _orchSteps.recipe("merge", { slotKey: key, branch: tt.branch });
+        const tt = (p.trees || []).find((x) => x.key === key) || { branch: t.branch };
+        const r = _orchSteps.recipe("merge", { slotKey: key, branch: tt.branch, pin: p.pin });
         const job = await withDeadline(
             _orchSteps.enqueue({
                 treeKey: r.treeKey,
@@ -853,7 +856,7 @@ async function mergeWaitOne(key, w0) {
                 taskId: "merge",
                 lane: r.lane,
                 steps: r.steps,
-                extra: { pipeline: true, by: "оркестратор по слову владельца (ждал зелёного)" },
+                extra: { pipeline: true, actionPin: p.pin, by: "оркестратор по слову владельца (ждал зелёного)" },
             }),
             ORCH_STEP_MS,
             "постановка влива " + tag,
@@ -1032,7 +1035,8 @@ async function orchGitRun(a, text, fails, flush = () => { }, turn = "") {
                 );
                 continue;
             }
-            const tt = p.trees.find((x) => x.key === t.key), r = _orchSteps.recipe("merge", { slotKey: t.key, branch: tt.branch });
+            const tt = p.trees.find((x) => x.key === t.key);
+            const r = _orchSteps.recipe("merge", { slotKey: t.key, branch: tt.branch, pin: p.pin });
             const job = await step(
                 () =>
                     _orchSteps.enqueue({
@@ -1044,6 +1048,7 @@ async function orchGitRun(a, text, fails, flush = () => { }, turn = "") {
                         steps: r.steps,
                         extra: {
                             pipeline: true,
+                            actionPin: p.pin,
                             by: "оркестратор по слову владельца" + (force ? ", принудительно" : ""),
                         },
                     }),
@@ -1096,8 +1101,7 @@ export function orchOrderCommands(a, text, turn = "") {
 export const ORCH_ACCEPT_RE = /^[\s>*_`-]*ПРИНЯТЬ\s+РЕВЬЮ\s+([ПТ]\d+)[\s.*_`]*$/gim;
 
 /**
- * «ПРИНЯТЬ РЕВЬЮ ПN»: оркестратор проверил замечания и считает их неблокирующими — станция «Ревью» отмечается для
- * текущей ветки слота, автопоезд идёт к коммиту. Отметка повторяемая, поэтому журнал команд (cmdBegin) не нужен.
+ * «ПРИНЯТЬ РЕВЬЮ ПN»: рекомендация оркестратора, не ручная отметка человека.
  */
 export async function orchAcceptReview(a, text) {
     for (const m of String(text || "").matchAll(ORCH_ACCEPT_RE)) {
@@ -1110,14 +1114,8 @@ export async function orchAcceptReview(a, text) {
             continue;
         }
         const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out, k = `${t.key}|${br}`;
-        markReviewAccepted(k, "принято оркестратором " + new Date().toLocaleString("ru-RU"));
-        const active = autoTrainActive(t.key);
-        const next = !active ? "автопоезд выключен, продолжение вручную" :
-            settings.autoCommit === false ? "автокоммит выключен" : "автопоезд проверит оставшиеся станции перед коммитом";
-        say("станция «Ревью» у " + t.tag + " отмечена пройденной, " + next);
-        if (!active) _orchSteps.send(a.key, "[Диспетчерская] " + t.tag + " — ревью принято, " + next + ". Повторять команду не нужно.");
-        if (active)
-            setTimeout(() => autoChain(t.key, "ревью принято оркестратором").catch((e) => console.error("автопоезд:", e.message)), 1500);
+        markStage(k, "review", undefined, "Оркестратор рекомендует принять ревью.");
+        say("рекомендация сохранена; владелец должен проверить дифф и отметить ревью вручную.");
     }
 }
 
@@ -1201,6 +1199,11 @@ export function inboxAfterTurn(a) {
             const decision = DECISION_RE.exec(text.split(/\r?\n/).slice(-6).join("\n"));
             const rd = relayDecision({ body, prev: lr, retry: decision?.[1]?.toUpperCase() === "ПЕРЕПРОГОН", auto: !!t && autoTrainActive(key) && !lastUser?.owner,
                 cur: t ? { fp: t.fp, sha: t.last && t.last.sha } : null, sync: !!lastUser && isSyncAsk(lastUser.text) });
+            if (factory("economy") && rd.relay && t && autoTrainActive(key) && !lastUser?.owner && !decision &&
+                /^\s*(?:СТАТУС\s*:\s*)?ЧАСТИЧНО[.\s—:–-]+(?:запущены проверки|тесты идут|жду проверок|проверки идут)[.!\s]*$/iu.test(body)) {
+                logEvent("relay.skipped",{tree:key,why:"штатное ожидание проверок"});
+                continue;
+            }
             if (rd.hold) {
                 const wave = t.wagon || t.wave || "";
                 holdForOrch(orchOfKey(key), t.tag + " " + wave + " · " + slotStatus(body) + " по докладу слота. Итог проверок отдельно.",
@@ -2162,7 +2165,7 @@ export function failAdvice(j) {
         return { act: "rerun", text: "Код поменялся после падения: перепрогоните, старый красный уже ничего не значит." };
     }
     if (TEST_TASKS.has(j.task) && !specs.length && DIST_TASKS.has(j.task) && t.buildNeeded)
-        return { act: "build", text: "До тестов не дошло (ни одной упавшей спеки): скорее всего не собрано. Соберите и перепрогоните." };
+        return testFailureAdvice(readLog(j.id));
     const reply = inboxCards().find((x) => x.kind === "relay" && x.tree === j.tree && isOrch(x.to) && x.at > (j.reportedAt || j.endedAt || 0));
     if (reply)
         return { act: "relay", ib: reply.id, text: "Агент разобрал падение и ответил оркестратору: передайте ответ (код не менялся — значит, он считает падение не своим или ждёт решения)." };
@@ -2332,7 +2335,7 @@ export function inboxStale(x) {
     switch (x.kind) {
         case "slotstart": {
             const ap = agentPublic(x.tree);
-            return ap.running || ap.hasLast ? "агент уже запущен" : "";
+            return slotAlreadyStarted(ap, snapNow()?.trees?.find(t => t.key === x.tree)) ? "агент уже запущен" : "";
         }
         case "verify": return settings.autoTrain ? "проверит автопоезд" : jobList().some((j) => j.tree === x.tree && j.task !== "build" && j.queuedAt > x.at) ? "тесты запущены" : "";
         case "result": {
@@ -2457,6 +2460,8 @@ export async function sendBatch(tree, extraIds = []) {
 export async function sendToAgent(key, text) {
     if (!agentCwd(key))
         return { code: 404, body: { error: "нет такого агента" } };
+    try { requireScenario(scenarioFor(key)); }
+    catch (e) { return { code: 409, body: { error: e.message } }; }
     let a = agents.get(key);
     if (!a || a.dead)
         a = await ensureAgent(key);
@@ -2725,6 +2730,8 @@ export async function inboxSend(id, now = false, via = "auto") {
         if (pauseRefusalFor(it.tree, "старт слота")) return wait("Эпик на паузе");
         if (drainState()) return wait("Жду завершения перезапуска");
         if (train && !t?.train) return wait("Жду снимок поезда");
+        const scenario = scenarioFor(it.tree);
+        if (scenario?.body && !scenario.approved) return wait("Подтвердите сценарий " + scenario.wave + " в разделе «Эффективность». Слот запустится автоматически.");
         const reason = firstSlotWait(t);
         if (reason) return wait(reason);
         if (train && t.behind > 0) {
@@ -3009,7 +3016,6 @@ export function dropPresets(tree, dead, why) {
     try {
         const reg = loadEpics(), sl = reg.epics.flatMap((e) => e.slots).find((x) => x.slot === tree);
         if (sl && sl.presets && sl.presets.some((p) => dead.some((d) => samePreset(d, p)))) {
-            fs.copyFileSync(EPIC_FILE, EPIC_FILE + ".prev");
             sl.presets = sl.presets.filter((p) => !dead.some((d) => samePreset(d, p)));
             saveEpics(reg);
         }
@@ -3043,6 +3049,13 @@ export function setTestReqs(tree, reqs, by = "просьба агента") {
     if (settings.autoTrain)
         setTimeout(async () => {
             const t = snapNow()?.trees.find(x => x.key === tree);
+            // В строгом плане просьба из чата проходит тот же порядок станций,
+            // иначе тесты успевают стартовать до сборки или во время правок.
+            if (autoTrainActive(tree) && t?.proofChecks?.some(p => p.task === "build" && !p.input)) {
+                if (testReqsOf(tree) === pending)
+                    await autoChain(tree, by).catch(e => console.error("автопоезд, просьба:", e.message));
+                return;
+            }
             const fp = t?.fp && pending.some(r => SUITE_FAM[r.task] && r.input && !r.targetMachine)
                 ? await codeFp(t.path, true).catch(() => null) : null;
             for (const req of pending) {

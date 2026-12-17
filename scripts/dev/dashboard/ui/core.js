@@ -6,7 +6,7 @@ export const commitBusy = (key) => PENDING.has("commit|" + key) || !!((typeof S 
 export const $ = (id) => document.getElementById(id);
 
 // Модули установки приходят в /api/state полем modules: [{ id, on, … }]. Сервер без этого поля — умолчания каталога.
-const MOD_DEFAULT = ["review", "backlog"];
+const MOD_DEFAULT = ["review", "backlog", "trains"];
 export function modOn(id) {
     const list = S && Array.isArray(S.modules) ? S.modules : null;
     if (!list)

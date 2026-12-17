@@ -5,6 +5,7 @@
 // «Семья» спеки — задача, которая её прогоняет (id задачи конфига). Задача участвует, если её разбор знает имена спек
 // (parsers.mjs specAware). Узкие прогоны «только эти спеки» строятся, если задача умеет ввод из имён спек
 // (parsers.mjs specInput); иначе регресс области — задачей целиком, а автоповтор и сужение для неё не делаются.
+import { evidence, mergeEvidence, usable, infrastructureOnly, repairInfra } from "./quarantine-parts.mjs";
 import { Worker } from "node:worker_threads";
 import { importImpact } from "./impact.mjs";
 import { blastRadius } from "./blast.mjs";
@@ -18,7 +19,7 @@ import { readJson, saveJson } from "./store.mjs";
 import path from "node:path";
 import { S } from "./state.mjs";
 import { jobList } from "./jobs.mjs";
-import { DATA, FINAL, logPath, readLog } from "./config.mjs";
+import { DATA, DRY, FINAL, logPath, readLog } from "./config.mjs";
 import { FP_SKIP, SPEC_FILE_RE, ACC_SPEC_RE, SPEC_RE, TASK_AREA, isProduct, snapCache } from "./fingerprint.mjs";
 import { git, stagingTreeSha, untrackedList } from "./git.mjs";
 import { addCard, ibId, saveInbox } from "./inbox.mjs";
@@ -158,7 +159,7 @@ const specText = (abs) => {
 /** Спеки области, задетые правкой: { specs, keys, dropped }. */
 export function relatedSpecs(dir, area, files, cap = 40, wideArea = false, vitest = false) {
     const sources = new Set(), all = areaSpecs(dir, area, 20, sources).filter(f => !ACC_SPEC_RE.test(f) && !(vitest && /(^|\/)tests\/e2e\//.test(f)));
-    if (wideArea) return { specs: all, keys: [], dropped: [], imports: 0, wide: true };
+    if (wideArea) return { specs: all, keys: [], dropped: [], imports: 0, wide: true, reason: "сквозные изменения" };
     const graph = importImpact(sources, all, files.filter(isProduct), f => specText(path.join(dir,f)), area.paths.map(globRoot));
     // Только сами спеки: файл тестовых данных из __tests__/fixtures в списке соседей — прогон, который не стартует никогда.
     const touchedSpecs = files.filter((f) => SPEC_FILE_RE.test(f) && all.includes(f));
@@ -179,7 +180,14 @@ export function relatedSpecs(dir, area, files, cap = 40, wideArea = false, vites
     const specs = [...new Set([...graph.hits, ...touchedSpecs, ...texts.filter(([, t]) => good.some((k) => t.includes(k))).map(([p]) => p)])];
     const unresolved = graph.unknown.filter(f => !good.includes(sbase(f).replace(/\.[^.]+$/, "")));
     const wide = graph.incomplete || unresolved.length > 0;
-    return { specs: wide ? all : specs, keys: good, dropped, imports: graph.hits.length, wide };
+    const brief = xs => xs.slice(0, 5).join(", ") + (xs.length > 5 ? " и ещё " + (xs.length - 5) : "");
+    const reason = [
+        graph.incomplete && "не прочитаны исходники",
+        unresolved.length && "нет связи с тестами для " + brief(unresolved),
+        graph.http && "по HTTP " + graph.http + (graph.paths.length ? " (" + brief(graph.paths) + ")" : ""),
+        graph.modules.length && "расширено до модуля " + brief(graph.modules),
+    ].filter(Boolean).join(" · ");
+    return { specs: wide ? all : specs, keys: good, dropped, imports: graph.imports, wide, reason };
 }
 
 const chunk = Number(process.env.DASH_REGRESS_CHUNK);
@@ -227,6 +235,10 @@ export function regressForTree(files, dir, fp) {
     return plan;
 }
 
+// Путь в журнале Jest может быть относительным к рабочей папке задачи.
+// Явный запуск и фактические результаты не фильтруем.
+const excluded = (task, file) => matchAny(file.replace(/\\/g, "/"), PROJECT.tasks[task]?.regressExclude || []);
+
 export function regressPlan(files, dir) {
     const out = [];
     const radius = radiusOf(files);
@@ -241,12 +253,16 @@ export function regressPlan(files, dir) {
         const vitest = PROJECT.tasks[id].parser === "vitest";
         if ((!si && !vitest) || !dir) continue;
         const rel = relatedSpecs(dir, area, hit, 40, radius.wide, vitest);
+        const before = rel.specs.length;
+        rel.specs = rel.specs.filter(file => !excluded(id, file));
+        if (before !== rel.specs.length)
+            rel.reason = [rel.reason, "исключено по настройкам " + (before - rel.specs.length)].filter(Boolean).join(" · ");
         if (!rel.specs.length)
             continue;
         const why =
             "спеки области «" +
             area.title +
-            "», по импортам " + rel.imports + (rel.wide ? " · расширено до области" : "") + ", всего " +
+            "», по импортам " + rel.imports + (rel.reason ? " · " + rel.reason : "") + (rel.wide ? " · расширено до области" : "") + ", всего " +
             rel.specs.length +
             (rel.keys.length ? "; ключи: " + rel.keys.join(", ") : "") +
             (rel.dropped.length ? "; слишком общие, не взяты: " + rel.dropped.join(", ") : "");
@@ -254,7 +270,7 @@ export function regressPlan(files, dir) {
             // Vitest принимает одну подстроку. Большой набор запускаем штатной задачей той же области без фильтра.
             const roots = area.paths.map(globRoot);
             const full = Object.values(PROJECT.tasks).filter(t => t.parser === "vitest" && !t.input && t.cwd && roots.includes(t.cwd));
-            if ((rel.wide || rel.specs.length > REGRESS_CHUNK) && full.length === 1) {
+            if ((rel.wide || rel.specs.length > REGRESS_CHUNK) && full.length === 1 && !PROJECT.tasks[id].regressExclude?.length) {
                 out.push({task: full[0].id, input: "", why});
             } else {
                 for (const input of new Set(rel.specs.map(sbase))) out.push({task:id,input,why});
@@ -525,15 +541,41 @@ export function loadSpecHist() {
         recent.forEach((x, i) => { q = observe(q, recent.slice(0, i), x); });
         if (q) quarantine[f] = q;
     }
+    const request = path.join(DATA, "replay-quarantine.request");
+    if (!DRY && PROJECT.fullRun?.quarantineParser && fs.existsSync(request)) {
+        const events = [];
+        const oldest = Math.min(...Object.values(quarantine).filter(q => q.active).map(q => q.since));
+        for (const j of jobList()) {
+            if (j.task !== PROJECT.fullRun.task || !usable(j) || !(j.endedAt >= oldest)) continue;
+            if (j.status === "fail" && envFailInLog(j)) continue;
+            events.push(...evidence(j, PROJECT.fullRun.quarantineParser, readLog(j.id), quarantine));
+        }
+        const report = mergeEvidence(quarantine, S.specHist, events);
+        report.infra = repairInfra(quarantine, S.specHist, readLog, Date.now());
+        Promise.all([saveJson(SPEC_HIST_FILE, S.specHist), saveQuarantine()]).then(async () => {
+            await saveJson(request + ".result", report);
+            fs.unlinkSync(request);
+        }).catch(e => console.error("пересчёт карантина", e));
+    }
     if (Object.keys(quarantine).length) saveQuarantine();
 }
 
 export function recordSpecs(job) {
-    if (!TEST_LOG_TASKS.has(job.task) || !["ok", "fail"].includes(job.status))
+    const parser = job.task === PROJECT.fullRun?.task && PROJECT.fullRun?.quarantineParser;
+    if ((!parser && !TEST_LOG_TASKS.has(job.task)) || !usable(job))
         return;
     if (job.status === "fail" && envFailInLog(job))
         return;
-    if (job.cancelled || job.timedOut || job.hung || job.envFail || (job.fpStart && job.fpEnd && job.fpStart !== job.fpEnd)) return;
+    if (parser) {
+        const events = evidence(job, parser, readLog(job.id), quarantine);
+        const result = mergeEvidence(quarantine, S.specHist, events);
+        job.quarantineClosed = result.closed;
+        if (result.added) {
+            saveQuarantine();
+            saveJson(SPEC_HIST_FILE, S.specHist);
+        }
+        return;
+    }
     let changed = false;
     const code = job.baseline ? "stg:" + (job.treeSha || "") : job.train ? "train:" + job.id : job.tree + ":" + (job.fpEnd || job.treeSha || "");
     const add = (f, ok) => {
@@ -550,7 +592,8 @@ export function recordSpecs(job) {
             h.splice(0, h.length - 20);
     };
     const fails = failingSpecs(job.id);
-    fails.forEach((f) => add(f, false));
+    const infra = fails.length ? infrastructureOnly(readLog(job.id)) : new Set();
+    fails.filter(f => !infra.has(f)).forEach((f) => add(f, false));
     passingSpecs(job.id).filter((f) => !fails.includes(f)).forEach((f) => add(f, true));
     if (changed) saveQuarantine();
     clearTimeout(S.specHistTimer);
@@ -589,7 +632,7 @@ export function autoRetry(job) {
     const si = specInput(job.task);
     if (!si)
         return;
-    const mine0 = failingSpecs(job.id).filter((f) => !inheritedRed(job, f));
+    const mine0 = failingSpecs(job.id).filter((f) => !excluded(job.task, f) && !inheritedRed(job, f));
     if (!mine0.length || mine0.length > 8)
         return;
     const day = Date.now() - 24 * 3600e3,
@@ -685,7 +728,7 @@ export const CARRY_MAX_AGE_MS = 24 * 3600e3;
 export function redCarryOf(key, fp = "", { now = Date.now(), exceptJob = "" } = {}) {
     const out = [];
     for (const e of suiteLedger({ key }).values()) {
-        if (e.ok || !e.job || e.job.id === exceptJob || !specInput(e.fam))
+        if (e.ok || !e.job || e.job.id === exceptJob || !specInput(e.fam) || excluded(e.fam, e.spec))
             continue;
         if (fp && e.job.fpEnd === fp)
             continue;
@@ -877,7 +920,7 @@ export function narrowRedRun(tree, taskId, { input, jobs = jobList(), fails = fa
     const j = [...jobs].reverse().find((k) => k.tree === tree && k.task === taskId && ["ok", "fail"].includes(k.status) && (input === undefined || jobCovers(k, { task: taskId, input })));
     if (!j || j.status !== "fail" || ENV_FAIL_RE.test(j.summary || ""))
         return null;
-    const specs = [...new Set(fails(j.id))].sort();
+    const specs = [...new Set(fails(j.id))].filter(f => !excluded(taskId, f)).sort();
     return specs.length ? { task: taskId, input: si.make(specs), specs, from: j.id } : null;
 }
 

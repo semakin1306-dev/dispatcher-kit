@@ -6,6 +6,7 @@
 // ветки). Данные — из HTTP ядра на 127.0.0.1 (GET без токена) и из git папки агента.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { mask } from "../factory.mjs";
 import { DATA, PORT } from "./config.mjs";
 
 
@@ -74,13 +75,13 @@ export function compactState(s, epic = "") {
 }
 
 /** Описание MCP-сервера диспетчерской для рантаймов: команда, аргументы и env с портом, данными и конфигом проекта. */
-export function dashMcpServers({ port = PORT, data = DATA, project = process.env.DISPATCHER_PROJECT || "", node = process.execPath } = {}) {
+export function dashMcpServers({ epic = "", port = PORT, data = DATA, project = process.env.DISPATCHER_PROJECT || "", node = process.execPath } = {}) {
     const file = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "mcp-dash.mjs");
     return {
         dash: {
             command: node,
             args: [file],
-            env: { DASH_PORT: String(port), DASH_DATA: data, ...(project ? { DISPATCHER_PROJECT: project } : {}) },
+            env: { ...(epic ? {DASH_LOG_EPIC:epic} : {}), DASH_PORT: String(port), DASH_DATA: data, ...(project ? { DISPATCHER_PROJECT: project } : {}) },
         },
     };
 }
@@ -106,7 +107,9 @@ const clamp = (n, lo, hi, d) => (Number.isFinite(+n) ? Math.max(lo, Math.min(hi,
 
 /** Ответ инструмента: текст (JSON для состояния и радиуса, лог как есть). */
 export async function callTool(name, args = {}, deps = {}) {
+    const epic = deps.epic || process.env.DASH_LOG_EPIC;
     if (name === "dash_state") {
+        if (epic) args = {...args,epic};
         const s = await getJson("/api/state" + (args.epic ? "?epic=" + encodeURIComponent(args.epic) : ""), deps);
         return { text: JSON.stringify(compactState(s, String(args.epic || "")), null, 1) };
     }
@@ -114,12 +117,21 @@ export async function callTool(name, args = {}, deps = {}) {
         const id = String(args.job || "").trim();
         if (!/^j\d{1,7}$/.test(id))
             throw new Error("номер прогона — jNNN");
+        if (epic) {
+            const job = await getJson("/api/job/" + id, deps);
+            if (job.epic !== epic) {
+                // После переноса слота прежние запуски связаны с ним по ключу дерева.
+                const state = await getJson("/api/state?epic=" + encodeURIComponent(epic),deps);
+                if (!state.trees?.some(t => t.epic === epic && t.kind === "slot" && t.key === job.tree))
+                    throw Error("Нет доступа к журналу другого эпика");
+            }
+        }
         const q = new URLSearchParams();
         if (args.grep) q.set("grep", String(args.grep));
         q.set("ctx", String(clamp(args.ctx, 0, 50, 3)));
         if (args.from !== undefined) q.set("from", String(clamp(args.from, 0, 1e9, 0)));
         q.set("max", String(clamp(args.max, 200, 60000, 6000)));
-        return { text: await getText("/api/log/" + id + "?" + q, deps) };
+        return { text: mask(await getText("/api/log/" + id + "?" + q, deps)) };
     }
     if (name === "blast") {
         // Ленивый импорт: blast тянет снимок и git, а этот модуль стоит в цепочке запуска агента — цикл ни к чему.

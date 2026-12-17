@@ -12,7 +12,8 @@ import { HOME, fwd } from "../scripts/dev/project.mjs"
 
 export const SKILLS_SRC = path.join(HOME, "skills")
 export const HOME_MARK = "<дом диспетчерской>"
-const MARK = "<!-- dispatcher-kit: навык диспетчерской, перезаписывается `node setup.mjs apply` -->"
+const OLD_MARK = "<!-- dispatcher-kit: навык диспетчерской, перезаписывается `node setup.mjs apply` -->"
+const MARK = "<!-- dispatcher-kit: навык диспетчерской, перезаписывается `node setup.mjs install-skills` -->"
 
 /** Каталог навыков рантайма. Под `node --test` без явного каталога — null: тесты не пишут в профиль пользователя. */
 export function skillsDir(runtime = "claude", env = process.env) {
@@ -36,7 +37,7 @@ export function installSkills({ runtime = "claude", dir = skillsDir(runtime), ho
     let cur = null
     try { cur = fs.readFileSync(file, "utf8") } catch { /* навыка ещё нет */ }
     if (cur === text) { out.push({ name, file: fwd(file), status: "same" }); continue }
-    if (cur !== null && !cur.includes(MARK)) { out.push({ name, file: fwd(file), status: "kept" }); continue }
+    if (cur !== null && !cur.includes(MARK) && !cur.includes(OLD_MARK)) { out.push({ name, file: fwd(file), status: "kept" }); continue }
     if (!dryRun) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text) }
     out.push({ name, file: fwd(file), status: "written" })
   }

@@ -137,3 +137,13 @@ describe("подготовка и окружение слота", () => {
         assert.equal(areaRefusal({ tag: "П1", area: "api" }, "api-test"), "");
     });
 });
+
+test("пустая сессия до выдачи первого вагона не снимает карточку", async () => {
+    const { slotAlreadyStarted } = await import("./slot-rules.mjs");
+    const a = {hasLast:true}, t = {train:true,head:"WV-0001",wagon:"WV-0001",wagons:[{wave:"WV-0001"}],issued:"",ahead:0};
+    assert.equal(slotAlreadyStarted(a,t),false);
+    for(const delta of [{issued:t.head},{ahead:1},{train:false},{wagon:""},{head:"WV-0002"}])
+        assert.equal(slotAlreadyStarted(a,{...t,...delta}),true);
+    for(const delta of [{running:true},{busy:true},{pending:1},{last:{}}])
+        assert.equal(slotAlreadyStarted({...a,...delta},t),true);
+})

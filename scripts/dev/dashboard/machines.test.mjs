@@ -250,3 +250,24 @@ test("своп этой машины читается из /proc/meminfo: strain
     const ld = makeLocalLoad(() => 1000)();
     assert.match(String(ld.memTotalGB), /^\d/, "нагрузка этой машины по-прежнему считается");
 });
+
+test("Три эпика делят одну машину с двумя местами и единой очередностью по времени ожидания", async () => {
+    const {priority} = await import("./efficiency.mjs");
+    let t = NOW0;
+    const now = () => t;
+    const api = createMachinesApi({machines:{local:LOCAL,box:box()},now,localLoad:localLoad(now),emit:()=>{}});
+    const opts = {only:["box"],ageMs:90000};
+    const list = ["a","b","c"].map((epic,i)=>({epic,id:"job-"+i,queuedAt:t-(i+1)*70000}));
+    list.sort((a,b)=>priority(a,t)-priority(b,t));
+    assert.deepEqual(list.map(j=>j.epic),["c","b","a"]);
+    api._noteLoad("box",ld(t));
+    assert.equal(api.slotReserve(list[0].id,"main",opts),0);
+    t+=60000;
+    api._noteLoad("box",ld(t));
+    assert.equal(api.slotReserve(list[1].id,"main",opts),1);
+    t+=60000;
+    api._noteLoad("box",ld(t));
+    assert.equal(api.slotReserve(list[2].id,"main",opts),-1);
+    api.slotRelease(list[0].id);
+    assert.equal(api.slotReserve(list[2].id,"main",opts),0);
+});

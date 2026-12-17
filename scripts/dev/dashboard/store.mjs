@@ -39,8 +39,10 @@ const syncDir = (file) => {
 
 export function writeAtomicSync(file, data, opts = {}) {
     const tmp = tmpOf(file);
+    let created = false;
     try {
-        const fd = fs.openSync(tmp, "w", opts.mode);
+        const fd = fs.openSync(tmp, "wx", opts.mode);
+        created = true;
         try {
             fs.writeFileSync(fd, data);
             fs.fsyncSync(fd);
@@ -62,7 +64,7 @@ export function writeAtomicSync(file, data, opts = {}) {
     }
     catch (e) {
         try {
-            fs.unlinkSync(tmp);
+            if (created) fs.unlinkSync(tmp);
         }
         catch { }
         throw e;
@@ -72,8 +74,10 @@ export function writeAtomicSync(file, data, opts = {}) {
 
 export async function writeAtomic(file, data, opts = {}) {
     const tmp = tmpOf(file);
+    let created = false;
     try {
-        const fh = await fs.promises.open(tmp, "w", opts.mode);
+        const fh = await fs.promises.open(tmp, "wx", opts.mode);
+        created = true;
         try {
             await fh.writeFile(data);
             await fh.sync();
@@ -94,7 +98,7 @@ export async function writeAtomic(file, data, opts = {}) {
         }
     }
     catch (e) {
-        await fs.promises.unlink(tmp).catch(() => { });
+        if (created) await fs.promises.unlink(tmp).catch(() => { });
         throw e;
     }
     syncDir(file);

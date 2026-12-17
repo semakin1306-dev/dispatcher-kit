@@ -266,7 +266,7 @@ export function accAdvance(acc, tree, shas, pf, now = Date.now()) {
  * (приёмка их не перезапускала и показывала владельцу пустую станцию).
  */
 export function accWaveOnStand(t = {}) {
-    if (t.train)
+    if (t.train || t.wagonOf)
         return (t.standWaves || []).includes(t.wave);
     return !!(t.stages || []).find((s) => s.id === "stand" && s.done);
 }

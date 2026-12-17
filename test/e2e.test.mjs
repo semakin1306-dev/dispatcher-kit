@@ -36,6 +36,7 @@ Object.assign(ENV, {
   DISPATCHER_PROJECT: CONFIG, DISPATCHER_HOME: path.join(TMP, "no-home.json"), DISPATCHER_SKILLS_DIR: path.join(TMP, "skills"), FAKE_CLAUDE_LOG: path.join(TMP, "fake-claude.log"),
   GIT_AUTHOR_NAME: "e2e", GIT_AUTHOR_EMAIL: "e2e@example.com", GIT_COMMITTER_NAME: "e2e", GIT_COMMITTER_EMAIL: "e2e@example.com",
   PATH: BIN + path.delimiter + process.env.PATH,
+  DISPATCHER_AGENT_FORWARD_ENV: "FAKE_CLAUDE_LOG",
 })
 
 const sh = (cmd, args, cwd = TMP, env = ENV) => {
@@ -80,7 +81,7 @@ test("сквозной прогон: настройка → сервер → э�
     assert.ok(r.ask.some((q) => q.id === "areas") && r.ask.some((q) => q.id === "autonomy"))
   })
 
-  await t.test("setup.mjs apply с ответами и --branches пишет конфиг, ветки-роли и навыки; doctor зелёный", () => {
+  await t.test("setup.mjs apply с ответами и --branches пишет конфиг, ветки-роли без навыков; установка навыков отдельная; doctor зелёный", () => {
     const answers = {
       "agent.runtime": "claude",
       "git.pushDeploys": false,
@@ -108,6 +109,9 @@ test("сквозной прогон: настройка → сервер → э�
     fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 2) + "\n")
     assert.match(r.stdout, /Ветка-роль staging → origin\/develop: создана/)
     assert.equal(git(REPO, "rev-parse", "--abbrev-ref", "staging@{upstream}"), "origin/develop")
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.equal(fs.existsSync(ENV.DISPATCHER_SKILLS_DIR), false, "apply не трогает профиль")
+    node("setup.mjs", "install-skills")
     const skill = fs.readFileSync(path.join(TMP, "skills", "new-slot", "SKILL.md"), "utf8")
     assert.ok(skill.includes(fwd(HOME) + "/scripts/dev/epic.mjs") && !skill.includes("<дом диспетчерской>"), "навык — с путём дома диспетчерской")
     const d = JSON.parse(spawnSync(process.execPath, ["setup.mjs", "doctor", "--json"], { cwd: HOME, env: ENV, encoding: "utf8", windowsHide: true }).stdout)
@@ -245,7 +249,10 @@ test("сквозной прогон: настройка → сервер → э�
     const hard = pre.checks.filter((c) => c.ok === false && !["regress", "review", "sec", "done"].includes(c.id))
     assert.deepEqual(hard, [], "жёстких отказов нет: " + JSON.stringify(pre.checks))
     t.diagnostic("проверки влива: " + pre.checks.map((c) => (c.ok === false ? "✗ " : c.ok ? "✓ " : "· ") + c.id).join(", "))
-    const m = await post("/api/pipeline", { action: "merge", slot, force: !pre.ok })
+    assert.equal((await post("/api/pipeline", { action: "merge", slot })).code, 409)
+    const stale = { ...pre.pin, base: "0".repeat(40) }
+    assert.equal((await post("/api/pipeline", { action: "merge", slot, pin: stale })).code, 409)
+    const m = await post("/api/pipeline", { action: "merge", slot, pin: pre.pin, force: !pre.ok })
     assert.equal(m.code, 200, JSON.stringify(m.body))
     const j = await jobDone(m.body.id)
     assert.equal(j.status, "ok", JSON.stringify(j))

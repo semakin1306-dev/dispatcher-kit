@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import net from "node:net";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -175,7 +176,7 @@ test("dash-sentry.mjs --dry-run: тот же процесс держит пор�
     }
 });
 
-test("restart-dashboard.mjs: сервер не ответил на /api/drain 3 раза — выход 2, сервер не тронут", { timeout: 90000 }, async () => {
+test("restart-dashboard.mjs: неподтверждённый слушатель остаётся жив, даже с устаревшим --force", { timeout: 90000 }, async () => {
     const fake = spawn(process.execPath, ["-e", FAKE], { stdio: ["ignore", "pipe", "inherit"] });
     let out = "";
     fake.stdout.on("data", (d) => {
@@ -197,7 +198,7 @@ test("restart-dashboard.mjs: сервер не ответил на /api/drain 3 
         alive = false;
     });
     try {
-        const r = spawn(process.execPath, [RESTART, "--skip-checks"], {
+        const r = spawn(process.execPath, [RESTART, "--skip-checks", "--force"], {
             env: { ...process.env, DASH_PORT: port, DASH_DIR: dir, DASH_DATA: dir, DASH_DRAIN_PAUSE_MS: "50" },
             stdio: ["ignore", "pipe", "pipe"],
         });
@@ -212,10 +213,60 @@ test("restart-dashboard.mjs: сервер не ответил на /api/drain 3 
         assert.equal(code, 2, log);
         assert.equal(alive, true, "подставной сервер убит:\n" + log);
         assert.match(log, /--force/);
-        assert.equal((out.match(/^drain \{"on":true/gm) || []).length, 3, out);
+        assert.equal((out.match(/^drain \{"on":true/gm) || []).length, 0, out);
     }
     finally {
         fake.kill();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("restart-dashboard.mjs start/restart/status/stop: управление своим реальным сервером", { timeout: 45000 }, async () => {
+    const reservation = net.createServer();
+    await new Promise((ready, fail) => {
+        reservation.once("error", fail);
+        reservation.listen(0, "127.0.0.1", ready);
+    });
+    const port = reservation.address().port;
+    await new Promise((done) => reservation.close(done));
+    const dir = mkdtempSync(join(tmpdir(), "local-control-"));
+    const root = resolve(HERE, "../../..");
+    const env = {
+        ...process.env, DASH_DIR: root, DASH_DATA: dir, DASH_DRY: "1", DASH_PORT: String(port),
+        DISPATCHER_HOME: join(dir, "no-home.json"), DISPATCHER_PROJECT: join(root, "test/fixtures/project.demo.json"),
+    };
+    const run = (op) => new Promise((done, fail) => {
+        const p = spawn(process.execPath, [RESTART, op, "--wait-min=0.1"], { env, stdio: ["ignore", "pipe", "pipe"] });
+        let out = "";
+        p.stdout.on("data", (x) => { out += x; });
+        p.stderr.on("data", (x) => { out += x; });
+        p.on("error", fail);
+        p.on("exit", (code) => done({ code, out }));
+    });
+    try {
+        const started = await run("start");
+        assert.equal(started.code, 0, started.out + readFileSync(join(dir, "server.err.log"), "utf8"));
+        const status = await run("status");
+        assert.equal(status.code, 0, status.out);
+        assert.match(status.out, /работает, pid/);
+        const journal = join(dir, "runs.json");
+        writeFileSync(journal, "{испорченный JSON");
+        const refused = await run("restart");
+        assert.equal(refused.code, 3, refused.out);
+        assert.equal((await run("status")).out, status.out);
+        rmSync(journal);
+        const restarted = await run("restart");
+        assert.equal(restarted.code, 0, restarted.out);
+        assert.match(restarted.out, /слияния и модули сервера — ок/);
+        assert.match(restarted.out, /сухая проверка журналов/);
+        assert.doesNotMatch(restarted.out, /тесты диспетчерской/);
+        assert.notEqual((await run("status")).out, status.out);
+        const stopped = await run("stop");
+        assert.equal(stopped.code, 0, stopped.out);
+        assert.match(stopped.out, /остановлена/);
+        assert.match((await run("status")).out, /не запущена/);
+    } finally {
+        await run("stop");
         rmSync(dir, { recursive: true, force: true });
     }
 });

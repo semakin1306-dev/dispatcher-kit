@@ -190,3 +190,12 @@ test("сводка диспетчерской только для своего �
   for (const suffix of ["-other", " > out", " --write"]) assert.equal(guardedBash(c, cmd + suffix), true)
   assert.equal(guardedBash(ctx(), cmd), true)
 })
+
+test("Пакет Codex проходит только при разрешении каждого файла", () => {
+  const batch = (files,options) => decide(ctx(options),{kind:"edit",input:{files}})
+  assert.equal(batch(["a.ts","b.ts"]),"allow")
+  assert.equal(batch(["a.ts","b.ts"],{full:false}),null)
+  assert.equal(batch(["a.ts","../b.ts"]),null)
+  assert.ok(batch(["a.ts",path.join(DATA,"b.ts")]).deny)
+  assert.ok(batch(["a.ts","b.ts"],{project:{protected:["b.ts"]}}).deny)
+})

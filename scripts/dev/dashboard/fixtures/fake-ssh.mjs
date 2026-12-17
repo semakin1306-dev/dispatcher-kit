@@ -29,7 +29,10 @@ export function fakeSsh(tmp) {
     const file = path.join(tmp, "fake-ssh.mjs"), home = path.join(tmp, "home"), log = path.join(tmp, "ssh.log");
     fs.mkdirSync(home, { recursive: true });
     fs.writeFileSync(file, SCRIPT);
-    Object.assign(process.env, { FAKE_SSH_LOG: log, FAKE_SSH_BASH: FAKE_BASH, FAKE_SSH_HOME: fwd(home) });
+    Object.assign(process.env, {
+        DISPATCHER_TRANSPORT_FORWARD_ENV: "FAKE_SSH_LOG,FAKE_SSH_BASH,FAKE_SSH_HOME,FAKE_SSH_FAIL",
+        FAKE_SSH_LOG: log, FAKE_SSH_BASH: FAKE_BASH, FAKE_SSH_HOME: fwd(home),
+    });
     const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
     return { ssh: { file: process.execPath, pre: [fwd(file)] }, home, log, calls };
 }

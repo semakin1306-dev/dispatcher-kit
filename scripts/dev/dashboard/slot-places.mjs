@@ -32,7 +32,7 @@ export function profilesOf(machines) {
         profiles[id] = {
             label: m.label || id, lanes: m.lanes || null, places: Array.from({ length: n }, (_, i) => i),
             rule: local ? LOCAL_RULE : REMOTE_RULE, spillMs: local && remote.length && !pref(id) ? SPILL_MS : 0,
-            laneMax: m.laneMax || null,
+            laneMax: m.laneMax || null, lastFreeGB: m.lastFreeGB || 0,
         };
     }
     return { tiers, profiles };
@@ -82,7 +82,17 @@ export function pickPlace(kind, ctx) {
     const { now = Date.now(), fullRun = false, jobAgeMs = 0, heavy = false, needs = [], only = null, machines = {}, tiers = TIERS, profiles = PROFILES } = ctx || {};
     if (fullRun)
         return null;
-    for (const mk of tiers) {
+    // В полном прогоне сначала заполняем свободные машины пропорционально
+    // доступным местам дорожки. При равенстве сохраняем порядок проекта.
+    const load = id => {
+        const p = profiles[id];
+        const capacity = Math.min(p?.places.length || 0, p?.laneMax?.[kind] ?? Infinity);
+        const held = machines[id]?.reserved || [];
+        return capacity ? Math.max(held.length / p.places.length,
+            held.filter(x => x.kind === kind).length / capacity) : Infinity;
+    };
+    const order = ctx?.spread ? [...tiers].sort((a,b) => load(a) - load(b)) : tiers;
+    for (const mk of order) {
         if (only && !only.includes(mk))
             continue;
         const P = profiles[mk], m = machines[mk];
@@ -103,8 +113,12 @@ export function pickPlace(kind, ctx) {
         const res = m.reserved || [], busy = new Set(res.map((x) => x.idx));
         if (P.laneMax && P.laneMax[kind] !== undefined && res.filter((x) => x.kind === kind).length >= P.laneMax[kind])
             continue;
+        // После уменьшения лимита занятые места с большими номерами тоже считаются.
+        if (res.length >= P.places.length) continue;
         const idx = P.places.find((i) => !busy.has(i));
         if (idx === undefined)
+            continue;
+        if (P.lastFreeGB && busy.size + 1 === P.places.length && free < P.lastFreeGB)
             continue;
         const st = strain(ld);
         if (st === "hard")

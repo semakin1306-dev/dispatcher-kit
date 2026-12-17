@@ -126,6 +126,9 @@ test("окружение команды: адрес стенда, волны, м
     const env = A.acceptEnv(ws, { items: "\\[i2\\]", standUrl: "https://stand.example.com", specs: () => ["e2e/x.spec.ts"] });
     assert.equal(env.DISPATCHER_STAND_URL, "https://stand.example.com");
     assert.equal(env.DISPATCHER_ACCEPT_WAVES, "WV-0001 WV-0002");
+    const deployment = {treeSha:"a123456789"};
+    assert.equal(A.acceptEnv(ws, {deployment}).DISPATCHER_STAND_SHA, deployment.treeSha);
+    assert.equal(A.acceptEnv(ws, {deployment, standUrl:"https://other.invalid"}).DISPATCHER_STAND_SHA, undefined);
     assert.equal(env.DISPATCHER_ACCEPT_ITEMS, "\\[i2\\]");
     assert.equal("DISPATCHER_ACCEPT_SPEC" in env, false, "у демо-проекта нет accept.specGlob");
     assert.equal("DISPATCHER_ACCEPT_ITEMS" in A.acceptEnv(ws, { standUrl: "" }), false);

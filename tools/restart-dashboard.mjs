@@ -3,7 +3,7 @@
 //
 //   node tools/restart-dashboard.mjs                — дождаться тишины (до 90 мин) и перезапустить
 //   node tools/restart-dashboard.mjs --wait-min=30  — свой предел ожидания; не дождались — подготовка снимается, код 2
-//   node tools/restart-dashboard.mjs --force        — оборвать идущее и перезапустить сразу (только когда сервер завис)
+//   node tools/restart-dashboard.mjs start|status|stop — управлять только подтверждённым экземпляром
 //   node tools/restart-dashboard.mjs --skip-checks  — без проверок перед перезапуском (только если сломана сама проверка)
 //   node tools/restart-dashboard.mjs --reason="…"   — причина: попадёт в событие server.start нового сервера
 //   node tools/restart-dashboard.mjs --no-wait-run  — не ждать конца полного прогона перед подготовкой к перезапуску
@@ -12,8 +12,8 @@
 // перезапуску их не пустила бы) → подготовка (drain) → дождаться конца идущих задач → перезапуск. Подготовка живёт только
 // в памяти сервера: новый сервер стартует без неё, а агенты, работавшие до перезапуска, поднимаются сами.
 //
-// Перед перезапуском — тесты (node --test) и сухая проверка журналов: сломанный код не должен подняться вместо живого
-// сервера (код 3, сервер не трогается). Неответ /api/drain несколько раз подряд — не «тихо»: код 2, идущее не обрывается.
+// Перед перезапуском проверяем слияния, загрузку модулей и журнал в сухом режиме; полный набор тестов — отдельно.
+// Ошибка проверки оставляет старый сервер работать (код 3). Неответ /api/drain не считается тишиной (код 2).
 // Окружение то же, что у сервера: DISPATCHER_PROJECT, DASH_PORT, DASH_DATA.
 import { execFileSync, spawn } from "node:child_process"
 import fs from "node:fs"
@@ -21,8 +21,8 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { DRAIN_PAUSE_MS, drainRetry, fullRunLive, pageToken } from "../scripts/dev/dashboard/restart-rules.mjs"
 import { DATA, PORT } from "../scripts/dev/dashboard/config.mjs"
-import { portOpen, portPid } from "./port-pid.mjs"
-import { killPosixTree } from "../scripts/dev/dashboard/proc-tree.mjs"
+import { portOpen } from "./port-pid.mjs"
+import { askLocalStop, verifiedLocalControl } from "../scripts/dev/dashboard/local-control.mjs"
 import { homeEntryOf, homeExists, homeFile, loadHome, projectFile } from "../scripts/dev/project.mjs"
 
 // Процесс проекта дома ведёт хаб (scripts/dev/hub/server.mjs): перезапуск отсюда столкнулся бы с ним на порту, а
@@ -33,17 +33,14 @@ if (homeExists() && homeEntryOf(loadHome({ file: homeFile() }), projectFile())) 
 }
 
 const DIR = process.env.DASH_DIR || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const B = "http://127.0.0.1:" + PORT, force = process.argv.includes("--force"), sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const B = "http://127.0.0.1:" + PORT, sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const reasonArg = (process.argv.find((a) => a.startsWith("--reason=")) || "").slice("--reason=".length).trim()
 const waitMin = Number((process.argv.find((a) => a.startsWith("--wait-min=")) || "").split("=")[1]) || 90
 
-/** pid сервера на порту диспетчерской: null — порт свободен, -1 — занят, владельца не узнать. */
-const listener = () => portPid(PORT)
+const ops = new Set(["start", "status", "stop", "restart"])
+const op = ops.has(process.argv[2]) ? process.argv[2] : "restart"
 const portUp = () => portOpen(PORT)
-const killPid = (pid) => {
-  if (!(pid > 0)) return
-  try { if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); else killPosixTree(pid) } catch { /* уже остановлен */ }
-}
+const controlStatus = () => verifiedLocalControl(DATA, PORT)
 
 let T = null
 const token = async () => T || (T = pageToken(await (await fetch(B + "/", { signal: AbortSignal.timeout(8000) })).text()))
@@ -66,16 +63,16 @@ class Quit { constructor(code) { this.code = code } }
 // отсоединённым процессом вне службы, а служба осталась бы остановленной или подняла бы второй экземпляр на занятом порту.
 // Пример: DASH_SERVICE_RESTART="systemctl --user restart dispatcher-dashboard"
 const SERVICE_RESTART = process.env.DASH_SERVICE_RESTART || ""
-async function serviceRestart() {
+async function serviceRestart(previous) {
   console.log("перезапуск через службу: " + SERVICE_RESTART)
-  try { execFileSync("sh", ["-c", SERVICE_RESTART], { stdio: "inherit" }) } catch { console.log("команда перезапуска службы упала"); throw new Quit(1) }
+  try { execFileSync("sh", ["-c", SERVICE_RESTART], { stdio: "inherit" }) }
+  catch { console.log("команда перезапуска службы упала"); throw new Quit(1) }
   for (let i = 0; i < 40; i++) {
+    const instance = await controlStatus()
+    if (instance && (!previous || instance.key !== previous.key)) { console.log("сервер поднят службой, pid", instance.pid); return }
     await sleep(1000)
-    let up = false
-    try { up = (await fetch(B + "/api/state", { signal: AbortSignal.timeout(4000) })).ok } catch { /* ещё поднимается */ }
-    if (up) { console.log("сервер поднят службой, pid", await listener()); return }
   }
-  console.log("служба не подняла сервер за 40 с: см. журнал службы (journalctl --user -u <служба>)")
+  console.log("служба не подняла подтверждённый сервер: см. журнал службы (journalctl --user -u <служба>)")
   throw new Quit(1)
 }
 const drainPause = Number(process.env.DASH_DRAIN_PAUSE_MS) || DRAIN_PAUSE_MS
@@ -92,7 +89,7 @@ const drainOrQuit = async () => {
       r.errors.length +
       " раза подряд (" +
       r.errors[r.errors.length - 1] +
-      "): перезапуск не делаю — идущее не оборвётся. Повторите позже или --force, если сервер завис.",
+      "): перезапуск не делаю — идущее не оборвётся. Повторите позже или проверьте свою службу.",
   )
   throw new Quit(2)
 }
@@ -147,47 +144,20 @@ function checks() {
   }
   if (bad) { console.log("Перезапуск отменён: " + bad + ". Живой сервер не тронут."); process.exit(3) }
   console.log("проверка перед перезапуском: слияния и модули сервера — ок")
-  const checkEnv = { ...process.env }
-  for (const k of ["DASH_DATA", "DASH_DRY", "DASH_PORT", "DASH_EPIC_FILE", "DISPATCHER_PROJECT", "DISPATCHER_MAIN", "DISPATCHER_WT"]) delete checkEnv[k]
-  // Кнопка «перезапуск» поднимает этот скрипт через systemd-run, а у такого юнита окружение голое: в PATH нет nvm.
-  // Тесты подготовки слота зовут `node` (шаг «node -e 0») — без него 12 тестов падают с кодом 127, и перезапуск
-  // отменяется, хотя код в порядке (02.12.2026). Поэтому node, которым запущен скрипт, ставим первым в PATH.
-  checkEnv.PATH = [path.dirname(process.execPath), checkEnv.PATH].filter(Boolean).join(path.delimiter)
-  const dataArg = ["--data=" + DATA]
-  for (const [name, args, env] of [
-    ["тесты диспетчерской", ["--test"], checkEnv],
-    [
-      "сухая проверка журналов loops.check.mjs",
-      ["scripts/dev/dashboard/loops.check.mjs", "--quiet", ...dataArg],
-      process.env,
-    ],
-  ]) {
-    let res
-    try {
-      res = execFileSync(process.execPath, args, {
-        cwd: DIR,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        env,
-      })
-    } catch (e) {
-      const output = String(e.stdout || "")
-      const failed = output.search(/^\s*not ok /m)
-      if (failed >= 0 && failed < output.length - 4000) process.stdout.write(output.slice(failed, failed + 2000) + "\n")
-      process.stdout.write(output.slice(-4000) + String(e.stderr || "").slice(-2000))
-      console.log(
-        "Перезапуск отменён: " +
-          name +
-          " — не прошла (код " +
-          (e.status ?? "?") +
-          "). Почините код и повторите; --skip-checks — только если сломана сама проверка.",
-      )
-      process.exit(3)
-    }
-    console.log(
-      "проверка перед перезапуском: " + name + " — ок" + (/loops\.check/.test(name) ? "\n  " + res.trim() : ""),
-    )
+  const name = "сухая проверка журналов loops.check.mjs"
+  try {
+    const res = execFileSync(process.execPath, ["scripts/dev/dashboard/loops.check.mjs", "--quiet", "--data=" + DATA], {
+      cwd: DIR,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    console.log("проверка перед перезапуском: " + name + " — ок\n  " + res.trim())
+  } catch (e) {
+    process.stdout.write(String(e.stdout || "").slice(-4000) + String(e.stderr || "").slice(-2000))
+    console.log("Перезапуск отменён: " + name + " — не прошла (код " + (e.status ?? "?") + ").")
+    console.log("Почините код и повторите; --skip-checks — только если сломана сама проверка.")
+    process.exit(3)
   }
 }
 
@@ -202,80 +172,97 @@ async function waitFullRun() {
     const r = pub.run || pub
     if (!said) { console.log("Идёт полный прогон " + (r.id || "") + ": жду его конца перед подготовкой к перезапуску (до " + waitMin + " мин)."); said = true }
     if (Date.now() > until) {
-      console.log("Полный прогон не кончился за " + waitMin + " мин: перезапуск не делаю. Повторите позже, --no-wait-run или --force.")
+      console.log("Полный прогон не кончился за " + waitMin + " мин: перезапуск не делаю. Повторите позже.")
       throw new Quit(2)
     }
     await sleep(30000)
   }
 }
 
-async function main() {
-  const pid = await listener()
-  if (pid) {
-    if (!force) {
-      if (!process.argv.includes("--no-wait-run")) await waitFullRun()
-      let st = await drainOrQuit()
-      if (!st.idle) {
-        console.log("Жду свободного окна без остановки очередей и автоходов (до " + waitMin + " мин).")
-        const until = Date.now() + waitMin * 60000
-        let last = ""
-        while (!st.idle) {
-          const now =
-            "прогонов " +
-            st.busyJobs.length +
-            " (" +
-            st.busyJobs.map((j) => j.id + " " + j.task).join(", ") +
-            "), агентов " +
-            st.busyAgents.length +
-            (st.busyAgents.length ? " (" + st.busyAgents.map((a) => a.key).join(", ") + ")" : "") +
-            ", в очереди " +
-            st.queued
-          if (now !== last) { console.log("  " + new Date().toTimeString().slice(0, 8) + " идёт: " + now); last = now }
-          if (Date.now() > until) {
-            try { await drain(false) } catch { /* сервер не отвечает */ }
-            console.log("Не дождался тишины за " + waitMin + " мин: подготовка снята, сервер работает дальше. Повторите позже или --force.")
-            throw new Quit(2)
-          }
-          await sleep(10000)
-          st = await drainOrQuit()
-        }
-      }
-      console.log("Тихо: перезапускаю (очередь переживёт перезапуск).")
-    } else console.log("--force: идущие прогоны и ответы агентов оборвутся.")
-    // Маркер безопасного перезапуска: служба убивает процесс SIGINT (как Ctrl+C), и новый boot иначе посчитает
-    // это ручным обрывом. Boot читает маркер и снимает его; он же гасит ложную тревогу «перезапуск не через кнопку».
-    try {
-      fs.mkdirSync(DATA, { recursive: true })
-      fs.writeFileSync(path.join(DATA, "restart-safe.json"), JSON.stringify({ at: Date.now(), by: "restart-dashboard", reason: reasonArg || "" }))
-    } catch { /* маркер не обязателен: без него будет тревога, но перезапуск не сорвётся */ }
-    if (SERVICE_RESTART) return await serviceRestart()
-    if (pid < 0) { console.log("порт " + PORT + " занят, но чей процесс его держит, узнать не удалось — остановите сервер сами."); throw new Quit(1) }
-    killPid(pid)
-    for (let i = 0; i < 360 && (await portUp()); i++) { await sleep(500); if (i === 40 || i === 200) killPid(pid) }
-    if (await portUp()) { console.log("не удалось остановить старый сервер"); throw new Quit(1) }
-    await sleep(1500)
+async function waitForIdle() {
+  let st = await drainOrQuit()
+  if (st.idle) return
+  console.log("Жду завершения работы (до " + waitMin + " мин).")
+  const until = Date.now() + waitMin * 60000
+  while (!st.idle) {
+    if (Date.now() > until) {
+      try { await drain(false) } catch { /* сервер не отвечает */ }
+      console.log("Не дождался свободного окна: сервер оставлен работать.")
+      throw new Quit(2)
+    }
+    await sleep(1000)
+    st = await drainOrQuit()
   }
-  if (SERVICE_RESTART) return await serviceRestart()
-  const reason = reasonArg || (force ? "--force (restart-dashboard)" : pid ? "перезапуск со сливом (restart-dashboard)" : "запуск restart-dashboard: сервер не работал")
+}
+
+async function stopInstance(own) {
+  if (!(await askLocalStop(own))) {
+    try { await drain(false) } catch { /* сервер не отвечает */ }
+    console.log("Сервер уже занят: остановка отменена.")
+    throw new Quit(2)
+  }
+  for (let i = 0; i < 40; i++) {
+    const current = await controlStatus()
+    if ((current && current.key !== own.key) || (!current && !(await portUp()))) return
+    await sleep(500)
+  }
+  console.log("Не дождался остановки: процессы принудительно не завершаю.")
+  throw new Quit(2)
+}
+
+async function main() {
+  const own = await controlStatus()
+  if (!own && await portUp()) {
+    console.log("Порт " + PORT + " занят неподтверждённым процессом: ничего не меняю.")
+    throw new Quit(2)
+  }
+  if (op === "status") { console.log(own ? "Диспетчерская работает, pid " + own.pid : "Диспетчерская не запущена."); return }
+  if (op === "start" && own) { console.log("Диспетчерская уже работает, pid " + own.pid); return }
+  if (op === "stop" && !own) { console.log("Диспетчерская не запущена."); return }
+  if (own) {
+    if (!process.argv.includes("--no-wait-run")) await waitFullRun()
+    await waitForIdle()
+    // Не продолжать, если за время ожидания сервер успел смениться.
+    if ((await controlStatus())?.key !== own.key) throw new Quit(2)
+    if (op === "restart") {
+      try {
+        fs.mkdirSync(DATA, { recursive: true })
+        fs.writeFileSync(path.join(DATA, "restart-safe.json"), JSON.stringify({ at: Date.now(), by: "restart-dashboard", reason: reasonArg || "" }))
+      } catch { /* маркер необязателен */ }
+      if (SERVICE_RESTART) return await serviceRestart(own)
+    }
+    await stopInstance(own)
+    console.log("Диспетчерская остановлена.")
+    if (op === "stop") return
+  }
+  if (await portUp()) {
+    console.log("Порт " + PORT + " занят: запуск отменён.")
+    throw new Quit(2)
+  }
+  if (SERVICE_RESTART && op === "restart") return await serviceRestart()
+  const reason = reasonArg || (own ? "перезапуск со сливом (restart-dashboard)" : "запуск диспетчерской")
   fs.mkdirSync(DATA, { recursive: true })
   const out = fs.openSync(path.join(DATA, "server.log"), "a"), err = fs.openSync(path.join(DATA, "server.err.log"), "a")
-  spawn(process.execPath, ["scripts/dev/dashboard/server.mjs"], {
-    cwd: DIR,
-    detached: true,
-    windowsHide: true,
-    stdio: ["ignore", out, err],
-    env: { ...process.env, DASH_PORT: String(PORT), DASH_START_REASON: reason.slice(0, 300) },
-  }).unref()
-  for (let i = 0; i < 40; i++) {
+  let child
+  try {
+    child = spawn(process.execPath, ["scripts/dev/dashboard/server.mjs"], {
+      cwd: DIR, detached: true, windowsHide: true, stdio: ["ignore", out, err],
+      env: { ...process.env, DASH_PORT: String(PORT), DASH_START_REASON: reason.slice(0, 300) },
+    })
+  } finally { fs.closeSync(out); fs.closeSync(err) }
+  let launchError = null
+  child.once("error", (e) => { launchError = e })
+  child.unref()
+  for (let i = 0; i < 40 && !launchError; i++) {
+    const instance = await controlStatus()
+    if (instance?.pid === child.pid) { console.log("сервер поднят, pid", instance.pid); return }
+    if (instance || child.exitCode !== null) break
     await sleep(1000)
-    let up = false
-    try { up = (await fetch(B + "/api/state", { signal: AbortSignal.timeout(4000) })).ok } catch { /* ещё поднимается */ }
-    if (up) { console.log("сервер поднят, pid", await listener()); return }
   }
-  console.log("сервер не поднялся за 40 с: см. " + path.join(DATA, "server.err.log"))
+  console.log("Не поднялся подтверждённый экземпляр: " + (launchError?.message || path.join(DATA, "server.err.log")))
   throw new Quit(1)
 }
 
-if (!process.argv.includes("--skip-checks")) checks()
-else console.log("--skip-checks: проверки перед перезапуском пропущены.")
+if (process.argv.includes("--force")) console.log("--force больше не завершает процессы принудительно.")
+if (op === "restart" && !process.argv.includes("--skip-checks")) checks()
 try { await main() } catch (e) { if (e instanceof Quit) process.exitCode = e.code; else throw e }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // setup.mjs — стартовая настройка диспетчерской под проект. Три шага, их ведёт агент по SETUP.md:
 //   detect  — что о проекте видно без вопросов и что осталось спросить у человека;
-//   apply   — из ответов собрать dispatcher.project.json и стартовые переключатели, разложить навыки агента;
+//   apply   — из ответов собрать dispatcher.project.json и стартовые переключатели;
 //   doctor  — проверить установку.
 // Второй и следующие проекты — `add`: те же detect и apply, но конфиг ложится в projects/<id>/ и вписывается в дом
 // (dispatcher.home.json); `list` и `remove` — список проектов дома и снятие проекта из дома (данные не трогаются).
@@ -11,12 +11,14 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   CORE_PORT_FROM, HOME_FILE_NAME, HUB_PORT, ID_RE, SCHEMA, formatIssues, fwd, homeDir, homeExists, homeFile,
-  legacyProjectFile, loadHome, loadProject, normalizeProject, projectFile, validateProject,
+  legacyProjectFile, loadHome, loadProject, normalizeProject, projectFile, validateHome, validateProject,
 } from "./scripts/dev/project.mjs"
 import { samePath } from "./scripts/dev/paths.mjs"
 import { detectFacts, suggestAnswers, toId } from "./setup/detect.mjs"
 import { SHARED_IDS, buildProject, forHome, loadQuiz, mergeAnswers, planQuestions } from "./setup/build.mjs"
-import { ensureRoleBranches, formatDoctor, formatHomeDoctor, runDoctor, runHomeDoctor } from "./setup/doctor.mjs"
+import { dirState, ensureRoleBranches, formatDoctor, formatHomeDoctor, runDoctor, runHomeDoctor } from "./setup/doctor.mjs"
+import { readSettings, validateSettings } from "./scripts/dev/dashboard/settings.mjs"
+import { writeAtomicSync, writeJsonSync } from "./scripts/dev/dashboard/store.mjs"
 import { installSkills, skillsDir } from "./setup/skills.mjs"
 
 /** Прежние ответы человека — чтобы повторная настройка не переспрашивала: папка project/ рядом с конфигом (вне git). */
@@ -36,7 +38,9 @@ const USAGE = `Настройка диспетчерской под проект
   node setup.mjs add --repo <путь к проекту> --answers <файл.json> [--id <id>] [--light] [--force] [--branches] [--dry-run]
       Второй и следующий проект: без --answers — что спросить (общее — машины, агент, предел — берётся из дома);
       с --answers — конфиг в projects/<id>/ и строка в dispatcher.home.json. Первый add создаёт дом, а прежний
-      dispatcher.project.json входит в него ссылкой, без переноса. --light — лёгкий режим (в разработке).
+      dispatcher.project.json входит в него ссылкой, без переноса. --light — базовый путь и ревью; остальные модули подключаются явно.
+
+  node setup.mjs install-skills [--project <id>]  явно установить навыки в профиль рантайма
 
   node setup.mjs list [--json]                  проекты дома: id, порт, конфиг
   node setup.mjs remove --id <id>               снять проект с дома (конфиг, данные и ветки не трогаются)
@@ -60,7 +64,45 @@ export function parseArgs(argv) {
 
 const readJsonFile = (file) => JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""))
 const readPrev = (file) => { try { return readJsonFile(file) } catch { return {} } }
-const writeJson = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n") }
+const writeJson = (file, value) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  writeJsonSync(file, value, { space: 2, nl: true, mode: 0o600 })
+}
+
+function regularSnapshot(file) {
+  let st
+  try { st = fs.lstatSync(file) } catch (e) { if (e.code === "ENOENT") return null; throw e }
+  if (!st.isFile()) throw new Error("ожидался обычный файл: " + fwd(file))
+  return { bytes: fs.readFileSync(file), mode: st.mode & 0o777 }
+}
+
+/** Предупреждаем об известных препятствиях до записи. В случае сбоя откатываем заменённые файлы. */
+function writeConfigSet(entries) {
+  const staged = entries.map((e) => {
+    const p = dirState(path.dirname(e.file))
+    if (!p.ok) throw new Error(fwd(e.file) + ": " + p.why)
+    return { ...e, previous: regularSnapshot(e.file) }
+  })
+  const done = [], backups = []
+  for (const e of staged) if (e.backup && e.previous) backups.push(fwd(backupCopy(e.file)))
+  try {
+    for (const e of staged) {
+      writeJson(e.file, e.value)
+      done.push(e)
+    }
+  } catch (err) {
+    const failed = []
+    for (const e of done.reverse()) {
+      try {
+        if (e.previous) writeAtomicSync(e.file, e.previous.bytes, { mode: e.previous.mode })
+        else fs.unlinkSync(e.file)
+      } catch { failed.push(fwd(e.file)) }
+    }
+    if (failed.length) throw new Error(err.message + "; не восстановлены: " + failed.join(", "))
+    throw err
+  }
+  return [...backups, ...staged.map((e) => fwd(e.file))]
+}
 
 function requireRepo(args) {
   if (typeof args.repo !== "string") throw new Error("нужен путь к проекту: --repo <путь>")
@@ -98,7 +140,7 @@ function formatDetect(r) {
 /**
  * Шаг 2. Возвращает, что записано; при ошибках бросает исключение со списком.
  * file — куда писать конфиг; skip — незаданные вопросы (общее дома); shape — правка собранного конфига перед проверкой
- * (у проекта дома — снять общее); skills: false — навыки раскладывает вызывающий (add — после записи дома).
+ * (у проекта дома — снять общее); extraWrites — дополнительные файлы этой установки, публикуемые последними.
  */
 /**
  * Резервная копия файла рядом: `.prev` — самый первый прежний вариант (в нём может лежать конфиг, написанный руками),
@@ -108,15 +150,17 @@ function formatDetect(r) {
 function backupCopy(file) {
   if (!fs.existsSync(file)) return ""
   const first = file + ".prev"
-  if (!fs.existsSync(first)) { fs.copyFileSync(file, first); return first }
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "-")
-  const copy = file + ".prev-" + stamp
-  fs.copyFileSync(file, copy); return copy
+  for (let n = 0; ; n++) {
+    const copy = n === 0 ? first : first + "-" + stamp + (n > 1 ? "-" + n : "")
+    try { fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL); return copy }
+    catch (e) { if (e.code !== "EEXIST") throw e }
+  }
 }
 
 export function apply({
   repo, given, force = false, branches = false, dryRun = false, acceptSuggested = false, env = process.env,
-  file = projectFile(env), answersFile = answersFileFor(env, file), skip = [], shape = (p) => p, skills = true,
+  file = projectFile(env), answersFile = answersFileFor(env, file), skip = [], shape = (p) => p, extraWrites = [],
 }) {
   const facts = detectFacts(repo, { env })
   if (!facts.git.isRepo) throw new Error(`${facts.repo} — не репозиторий git`)
@@ -144,18 +188,23 @@ export function apply({
 
   const normalized = normalizeProject(project, { baseDir: path.dirname(file), file })
   const settingsFile = path.join(normalized.repo.data, "settings.json")
-  const written = []
-  if (dryRun) return { project, settings, warnings, written, file: fwd(file), dryRun: true, branches: [], skills: [] }
-  if (fs.existsSync(file)) {
-    if (!force) throw new Error(`конфиг уже есть: ${fwd(file)}\nПерезаписать — флаг --force (прежний сохранится рядом: ${path.basename(file)}.prev, следующий — .prev-<время>).`)
-    const b = backupCopy(file); if (b) written.push(fwd(b))
+  for (const dir of [normalized.repo.worktrees, normalized.repo.data]) {
+    const st = dirState(dir)
+    if (!st.ok) throw new Error(fwd(dir) + ": " + st.why)
   }
-  writeJson(file, project); written.push(fwd(file))
-  writeJson(answersFile, human); written.push(fwd(answersFile))
-  if (!fs.existsSync(settingsFile)) { writeJson(settingsFile, settings); written.push(fwd(settingsFile)) }
-  // навыки — в каталог рантайма агента, с путём этого дома диспетчерской вместо заглушки
-  const sk = skills ? installSkills({ runtime: normalized.agent.runtime, dir: skillsDir(normalized.agent.runtime, env) }) : []
-  return { project, settings, warnings, written, file: fwd(file), dryRun: false, branches: branches ? ensureRoleBranches(normalized) : [], skills: sk }
+  const st = readSettings(settingsFile)
+  if (st.status === "invalid") throw new Error(fwd(settingsFile) + ": " + st.issues.join("; "))
+  const checked = validateSettings(settings)
+  if (checked.issues.length) throw new Error("стартовые переключатели: " + checked.issues.join("; "))
+  if (dryRun) return { project, settings, warnings, written: [], file: fwd(file), dryRun: true, branches: [], skills: [] }
+  if (fs.existsSync(file) && !force)
+    throw new Error(`конфиг уже есть: ${fwd(file)}\nПерезаписать — флаг --force (прежний сохранится рядом: ${path.basename(file)}.prev, следующий — .prev-<время>).`)
+  const entries = [{ file: answersFile, value: human }]
+  if (st.status === "missing") entries.push({ file: settingsFile, value: settings })
+  entries.push({ file, value: project, backup: true }, ...extraWrites)
+  if (new Set(entries.map((e) => path.resolve(e.file))).size !== entries.length) throw new Error("пути файлов установки совпадают")
+  const written = writeConfigSet(entries)
+  return { project, settings, warnings, written, file: fwd(file), dryRun: false, branches: branches ? ensureRoleBranches(normalized) : [], skills: [] }
 }
 
 // ───────────────────────────── дом: второй и следующие проекты ─────────────────────────────
@@ -231,18 +280,15 @@ export function addProject({
   const remoteMachines = Object.values((home.shared && home.shared.machines) || {}).some((m) => m && m.ssh)
   if (!given) return { ...plan, ...detect({ repo, fresh, env, file, answersFile, skip: SHARED_IDS }), mode: light ? "light" : "full" }
 
+  if (!same) home.projects.push({ id: pid, file: homeRel(dir, file), port })
+  const { errors } = validateHome(home, { baseDir: path.dirname(hf) })
+  if (errors.length) throw new Error("дом не прошёл проверку:\n" + formatIssues(errors))
   const r = apply({
     repo, given: { ...given, ...(light ? { mode: "light" } : {}) }, force: force && !!same, branches, dryRun, acceptSuggested, env,
-    file, answersFile, skip: SHARED_IDS, shape: (p) => forHome(p, { remoteMachines }), skills: false,
+    file, answersFile, skip: SHARED_IDS, shape: (p) => forHome(p, { remoteMachines }),
+    extraWrites: [{ file: hf, value: home, backup: true }],
   })
-  if (!same) home.projects.push({ id: pid, file: homeRel(dir, file), port })
-  if (dryRun) return { ...plan, ...r, home }
-  if (existing) { const b = backupCopy(hf); if (b) r.written.push(fwd(b)) }
-  writeJson(hf, home)
-  r.written.push(fwd(hf))
-  // рантайм проекта — с общим из дома: навыки ложатся туда, где их ищет агент именно этого проекта
-  const rt = loadProject({ file, fresh: true, env }).agent.runtime
-  return { ...plan, ...r, home, skills: installSkills({ runtime: rt, dir: skillsDir(rt, env) }) }
+  return { ...plan, ...r, home }
 }
 
 /** Снять проект с дома: строка из dispatcher.home.json; конфиг, данные, папки слотов и ветки остаются. */
@@ -292,7 +338,7 @@ async function doctorNow(args, env = process.env) {
     const json = { ok: d.ok, checks: d.checks, projects: d.projects.map((p) => ({ id: p.id, port: p.port, ok: p.ok, checks: p.checks, modules: p.modules })) }
     return { ok: d.ok, text: args.json ? JSON.stringify(json, null, 2) : formatHomeDoctor(d) }
   }
-  const d = await runDoctor({ net: !!args.net })
+  const d = await runDoctor({ file: projectFile(env), env, net: !!args.net })
   return { ok: d.ok, text: args.json ? JSON.stringify({ ok: d.ok, checks: d.checks, modules: d.modules }, null, 2) : formatDoctor(d) }
 }
 
@@ -322,7 +368,7 @@ async function main(argv) {
     const opts = { repo: requireRepo(args), id: typeof args.id === "string" ? args.id : "", light: !!args.light, fresh: !!args.fresh }
     if (typeof args.answers !== "string") {
       const r = addProject(opts)
-      const head = `Проект дома: ${r.id} (порт ${r.port}${r.mode === "light" ? ", лёгкий режим — в разработке" : ""}), конфиг ${r.file}\n` +
+      const head = `Проект дома: ${r.id} (порт ${r.port}${r.mode === "light" ? ", лёгкий режим" : ""}), конфиг ${r.file}\n` +
         (r.homeCreated ? `Дома ещё нет — add создаст ${r.homeFile}` + (r.adopted ? `; прежний dispatcher.project.json войдёт в него проектом \`${r.adopted}\`` : "") + ".\n" : "") +
         "Общее (машины, агент, предел агентов) — из дома, эти вопросы не задаются.\n\n"
       console.log(args.json ? JSON.stringify(r, null, 2) : head + formatDetect(r))
@@ -337,6 +383,20 @@ async function main(argv) {
     const d = await doctorNow({})
     console.log(d.text)
     return d.ok ? 0 : 1
+  }
+  if (cmd === "install-skills") {
+    const env = process.env
+    let file = projectFile(env)
+    if (!env.DISPATCHER_PROJECT && homeExists(env)) {
+      const home = loadHome({ file: homeFile(env) })
+      const selected = home.projects.find((p) => p.id === args.project)
+      if (!selected) throw new Error("укажите проект дома: --project <id>")
+      file = selected.file
+    }
+    const { agent } = loadProject({ file, fresh: true, env })
+    if (!["claude", "codex"].includes(agent.runtime)) throw new Error("установка навыков поддерживает Claude Code и Codex")
+    printSkills(installSkills({ runtime: agent.runtime, dir: skillsDir(agent.runtime, env) }))
+    return 0
   }
   if (cmd === "list") {
     const rows = listProjects()

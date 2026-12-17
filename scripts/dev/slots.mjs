@@ -5,12 +5,11 @@
 //
 // Реестр эпиков — один файл epics.json в папке слотов: { active, epics: [{ id, title, status, orch: { branch, path },
 // slots: [...] }] }. Перед каждой записью прежняя версия сохраняется рядом как .prev.
-import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { HOME, fwd, loadProject } from "./project.mjs"
 import { toClaudeRules } from "./runtimes/claude-policy.mjs"
-import { readJson, writeJsonSync } from "./dashboard/store.mjs"
+import { epicRegistry } from "./epic-registry.mjs"
 
 export { HOME, fwd }
 /** Прежнее имя дома диспетчерской; оставлено для модулей, которые его читают. */
@@ -60,16 +59,13 @@ export function ansi(color, text) {
 
 export const EPIC_FILE = process.env.DASH_EPIC_FILE || path.join(WT, "_epics", "epics.json")
 
-export function saveEpics(reg) {
-  fs.mkdirSync(path.dirname(EPIC_FILE), { recursive: true })
-  if (fs.existsSync(EPIC_FILE)) fs.copyFileSync(EPIC_FILE, EPIC_FILE + ".prev")
-  writeJsonSync(EPIC_FILE, reg, { space: 2, nl: true })
-}
-
-/** Реестр эпиков. Файла ещё нет — пустой реестр; при чтении ничего не пишется, а битый файл откладывается как .corrupt-*. */
-export function loadEpics() {
-  return readJson(EPIC_FILE, { active: null, epics: [] })
-}
+const registry = epicRegistry(EPIC_FILE)
+export const {
+  load: loadEpics,
+  save: saveEpics,
+  status: registryStatus,
+  acknowledge: acknowledgeRegistry,
+} = registry
 
 /** Активный эпик: названный в реестре, иначе первый открытый, иначе первый; в пустом реестре — null. */
 export function activeEpic(reg = loadEpics()) {

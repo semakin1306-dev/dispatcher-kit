@@ -1,11 +1,8 @@
-// worktree-hygiene.mjs — уборка лишних папок слотов: слотов, поездов и оркестраторов диспетчерской, которые не нужны ни одному
-// открытому эпику и не в списке «оставить». Что считать своим, решает ownership.mjs: основная папка, служебные папки
-// и любые рабочие копии, заведённые не диспетчерской (вне папки слотов или не по её правилу имён), не убираются никогда —
-// их план только показывает как чужие. Незакоммиченное уходит в git stash, папка — git worktree remove, ветка
-// удаляется, только если целиком влита в staging.
+// Уборка снимает только подтверждённые чистые worktree. Локальные данные и ветки не удаляются.
 import { execFile } from "node:child_process";
 import { MAIN, WT, loadEpics } from "../slots.mjs";
-import { OWN, splitWorktrees } from "../ownership.mjs";
+import { OWN, ownerOf, splitWorktrees } from "../ownership.mjs";
+import { canonPath } from "../paths.mjs";
 
 // Папки, которые оставить всегда; человек дополняет список настройкой keepWorktrees.
 const KEEP_DEFAULT = [];
@@ -34,8 +31,8 @@ export function parseWorktrees(text) {
 const keepOf = (k) => (Array.isArray(k) ? k : KEEP_DEFAULT);
 
 /** Лишние рабочие копии (только свои слоты, см. ownership.mjs). epics — весь реестр: закрытые эпики называют свои папки. */
-export function extraWorktrees(list, epics, { wtRoot = WT, keep, main = MAIN } = {}) {
-    return splitWorktrees(list, epics, { wtRoot, main, keep: keepOf(keep) }).extra;
+export function extraWorktrees(list, epics, { wtRoot = WT, keep, main = MAIN, isOwned } = {}) {
+    return splitWorktrees(list, epics, { wtRoot, main, keep: keepOf(keep), isOwned }).extra;
 }
 
 /** План уборки: все копии репозитория, лишние (с числом невлитых коммитов ветки) и чужие — только для показа. */
@@ -59,7 +56,7 @@ export async function hygienePlan(epics, { wtRoot = WT, main = MAIN, keep } = {}
             w.ahead = 0;
         }
     }
-    return { total: all.length, extra, foreign, main, at: Date.now() };
+    return { total: all.length, extra, foreign, main, wtRoot, at: Date.now() };
 }
 
 export const hygieneNow = { total: 0, extra: 0, foreign: 0, at: 0, running: false };
@@ -71,52 +68,27 @@ export async function hygieneRefresh({ keep, epics = loadEpics().epics } = {}) {
     return p;
 }
 
-/** Убрать лишние из плана hygienePlan; чужие (plan.foreign) не трогаются. */
-export async function hygieneRun(plan) {
+/** Убрать подтверждённые чистые папки, не меняя ветки или stash. Активность сверяется непосредственно перед командой. */
+export async function hygieneRun(plan, { isActive = () => false, gitRun = git } = {}) {
     const out = { removed: 0, branches: 0, stashed: 0, failed: 0, log: [] }, main = plan.main || MAIN;
     for (const w of plan.extra) {
         const name = w.p.split(/[\\/]/).pop();
-        // Пункт плана без отметки splitWorktrees (план собран руками или в обход правила) не убираем: иначе чужая копия
-        // ушла бы в stash и удаление.
-        if (w.own !== OWN.SLOT) {
-            out.failed++;
-            out.log.push("✗ " + name + ": не папка слота диспетчерской — не трогаю");
-            continue;
-        }
-        // Отсоединённый HEAD с коммитами вне веток: удаление папки уносит рефлог — единственную ссылку на них.
-        if (w.detached && w.detachedCommits !== 0) {
-            out.failed++;
-            out.log.push("✗ " + name + ": detached HEAD" + (w.detachedCommits ? " с " + w.detachedCommits + " коммитами вне веток" : " — коммиты не посчитать") + ", папка оставлена");
-            continue;
-        }
-        const st = await git(["status", "--porcelain"], w.p, 120000);
-        if (st.ok && st.out) {
-            const s = await git(["stash", "push", "-u", "-q", "-m", "уборка папок " + new Date().toISOString().slice(0, 10) + ": " + name + (w.br ? " (" + w.br + ")" : "")], w.p, 300000);
-            if (s.ok)
-                out.stashed++;
-            else {
-                out.failed++;
-                out.log.push("✗ " + name + ": незакоммиченное не сохранилось — папка оставлена");
-                continue;
-            }
-        }
-        const rm = await git(["worktree", "remove", "--force", w.p], main, 600000);
-        if (!rm.ok) {
-            out.failed++;
-            out.log.push("✗ " + name + ": " + rm.err.slice(0, 160));
-            continue;
-        }
+        const skip = (why) => { out.failed++; out.log.push("✗ " + name + ": " + why + " — оставлена"); };
+        const owned = () => ownerOf(w.p, { main, wtRoot: plan.wtRoot || WT }) === OWN.SLOT;
+        if (w.own !== OWN.SLOT || !owned() || isActive(w)) { skip("нет отметки владения или папка занята"); continue; }
+        const before = await gitRun(["rev-parse", "--verify", "HEAD"], w.p);
+        if (!before.ok || !w.head || before.out !== w.head) { skip("HEAD сменился или неизвестен"); continue; }
+        // У detached HEAD может быть уникальная история в рефлоге: уборка не должна её терять.
+        const branch = await gitRun(["symbolic-ref", "--quiet", "HEAD"], w.p);
+        if (!branch.ok || !w.br || branch.out !== "refs/heads/" + w.br) { skip("ветка сменилась или неизвестна"); continue; }
+        const st = await gitRun(["status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"], w.p);
+        if (!st.ok || st.out) { skip(st.ok ? "есть несохранённые или игнорируемые файлы" : "git status не выполнен"); continue; }
+        // Несохранённые изменения, возникшие между проверкой и удалением, дополнительно защищает сам Git.
+        if (!owned() || isActive(w) || canonPath(w.p) === canonPath(main)) { skip("папка занята или не принадлежит диспетчерской"); continue; }
+        const rm = await gitRun(["worktree", "remove", w.p], main, 600000);
+        if (!rm.ok) { skip(rm.err.slice(0, 160)); continue; }
         out.removed++;
-        if (w.br && w.ahead === 0) {
-            const b = await git(["branch", "-D", w.br], main);
-            if (b.ok)
-                out.branches++;
-        }
-        else if (w.br && w.ahead === null)
-            out.log.push("ветка оставлена (не удалось посчитать невлитые коммиты): " + w.br);
-        else if (w.br)
-            out.log.push("ветка оставлена (невлитых коммитов " + w.ahead + "): " + w.br);
+        out.log.push("ветка оставлена: " + w.br);
     }
-    await git(["worktree", "prune"], main);
     return out;
 }

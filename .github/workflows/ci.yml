@@ -25,6 +25,21 @@ jobs:
       # Зависимостей нет: только встроенные модули Node.
       - run: node --test
 
+  ui-scope-check:
+    name: области видимости модулей UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Acorn только для этого прогона
+        run: npm install --prefix "$RUNNER_TEMP/dk-parser" --no-audit --no-fund --no-package-lock --ignore-scripts acorn@8.15.0 # publish-check: allow — имя пакета npm с зафиксированной версией
+      - run: |
+          export DK_ACORN="$RUNNER_TEMP/dk-parser/node_modules/acorn/dist/acorn.mjs"
+          test -f "$DK_ACORN"
+          node --test scripts/dev/dashboard/ui-modules.test.mjs
+
   publish-check:
     name: ворота публикации
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 import { factory } from "../factory.mjs";
-import { inspectWave } from "./evidence.mjs";
+import { inspectWave, proofChecks, proofNeeds, reviewProof } from "./evidence.mjs";
 import { specsForWave } from "./accept-rules.mjs";
 import { feature, waveAudit } from "./reliability.mjs";
 import { waveChecks } from "./wave-manifest.mjs";
@@ -191,7 +191,9 @@ export const manualKeyOf = (k) => {
 };
 
 /** Ручная отметка станции: true — пройдена, false — снята, null — вернуть авто; note — пояснение (видно в станции). */
-export function markStage(k0, stage, value, note) {
+export const codeBoundStage = (stage) => ["build", "tests", "guards", "regress"].includes(stage);
+
+export function markStage(k0, stage, value, note, reviewStamp = "", codeStamp = "") {
     const k = manualKeyOf(k0);
     S.manual[k] = { ...(S.manual[k] || {}) };
     if (typeof note === "string")
@@ -200,12 +202,14 @@ export function markStage(k0, stage, value, note) {
         delete S.manual[k][stage];
     else if (value === true || value === false)
         S.manual[k][stage] = value;
-    writeJsonSync(STAGES_FILE, S.manual, 1);
-}
-
-export function markReviewAccepted(k0, note) {
-    const k = manualKeyOf(k0);
-    S.manual[k] = { ...(S.manual[k] || {}), review: true, review_note: note };
+    if (codeBoundStage(stage) && value !== undefined) {
+        if (value === true && codeStamp) S.manual[k][stage + "_fp"] = codeStamp;
+        else delete S.manual[k][stage + "_fp"];
+    }
+    if (stage === "review" && value !== undefined) {
+        if (value === true && reviewStamp) S.manual[k].review_stamp = reviewStamp;
+        else delete S.manual[k].review_stamp;
+    }
     writeJsonSync(STAGES_FILE, S.manual, 1);
 }
 
@@ -508,7 +512,7 @@ export async function withStages(t, merges) {
         t.ownerQ = oq ? oq.text : null;
     }
     if (!bn.needed && t.exists && hasCode)
-        auto.build = "сборка не нужна: правка не касается областей со сборкой";
+        auto.build = notRequired("сборка не нужна: правка не касается областей со сборкой");
     const bj = [...jobList()].reverse().find((j) => j.tree === t.key && j.task === "build" && ["ok", "fail"].includes(j.status));
     let bfresh = bj && bj.status === "ok" ? jobFresh(bj, t) : "no";
     // Код менялся после сборки, но не в её входах (тесты, документы): сборка годна, отметка сборки переносится на новый код.
@@ -539,12 +543,15 @@ export async function withStages(t, merges) {
     }
     // Тесты волны: пресеты слота, иначе тесты по умолчанию из конфига (без ввода), иначе первый гард — чтобы станции было что ждать.
     const planFile = t.train ? wagonPlanFile(t, t.wagon) : planFileOf(t);
+    t.proofChecks = [];
     t.presets = PRESETS[t.key] || [];
     if (!t.readOnly && t.kind === "slot" && planFile) {
         try {
             const after = t.train ? t.wagons?.find(w => w.wave === t.wagon)?.after : t.after;
-            t.presets = waveChecks(fs.readFileSync(planFile, "utf8"), t.wagon || t.wave, PROJECT.tasks, t.presets,
+            const plan = fs.readFileSync(planFile, "utf8");
+            t.presets = waveChecks(plan, t.wagon || t.wave, PROJECT.tasks, t.presets,
                 t.train ? t.trainArea : t.area, after);
+            if (factory("proof")) t.proofChecks = proofChecks(plan,t,jobList(),proofNeeds(plan,t));
         } catch (e) { t.planError = "План волны — " + e.message.slice(0, 170); }
     }
     const entries0 = t.presets.length ? t.presets : TEST_DEFAULT.length ? TEST_DEFAULT : GUARDS.slice(0, 1).map((task) => ({ task, input: "" }));
@@ -556,6 +563,8 @@ export async function withStages(t, merges) {
     const L = suiteLedger(t), cur = await curSnapOf(t), entries = entries0;
     t.suites = [];
     const states = entries.map((p) => {
+        const exact = t.proofChecks.find(x => x.task === p.task && x.input === (p.input || ""));
+        if (exact) return exact.state;
         const j = answerOf(p.task, p.input || "");
         // Красный прогон на коде, который потом менялся, — «stale», а не «fail»: агент мог уже починить. Красное только от staging
         // (те же спеки красные на самом staging) ветке не вменяется.
@@ -568,7 +577,9 @@ export async function withStages(t, merges) {
         }
         return st;
     });
-    let tv = states.includes("fail") ? "fail" : states.every((x) => x === "ok") ? "green" : states.includes("none") ? "none" : states.includes("nobuild") ? "nobuild" : "stale";
+    for (const p of t.proofChecks) states.push(p.state);
+    let tv = states.includes("fail") ? "fail" : !states.length ? "notneeded" : states.every((x) => x === "ok") ? "green"
+        : states.includes("none") ? "none" : states.includes("nobuild") ? "nobuild" : "stale";
     // Зелёное при уже идущем прогоне той же задачи — ещё не итог: ждём новый результат.
     if (tv === "green" && jobList().some((j) => j.tree === t.key && ["running", "queued", "waiting"].includes(j.status) && entries.some((p) => p.task === j.task)))
         tv = "stale";
@@ -594,8 +605,12 @@ export async function withStages(t, merges) {
                 ? "сборка была на другом коде: файлы менялись после неё. Соберите заново."
                 : "",
     };
+    const missing = t.proofChecks.filter(x => x.state === "none");
+    if (missing.length && tv === "none") t.verdict.note = "Нужен точный прогон по плану — " + missing.map(p => p.task + (p.input ? "=" + p.input : "")).join(", ");
     if (tv === "green")
         auto.tests = `зелёные на текущем коде: ${taskIds.join(", ")}`;
+    else if (tv === "notneeded")
+        auto.tests = notRequired("нет настроенных тестов для этого слота");
     {
         // Просьбы перепрогнать (строки ПРОГНАТЬ): пока не выполнены, станция не пройдена. После коммита и доклада ГОТОВО волна
         // заморожена — просьба уходит поезду влива, а отметка остаётся.
@@ -614,17 +629,17 @@ export async function withStages(t, merges) {
         const has = (re) => t.touched.some((f) => re.test(f));
         const patch = t.readOnly || !t.touched.length ? "" : String((await git(t.path, ["diff", "-U0", "staging...HEAD"], 30000)).out || "");
         const secretHits = scanSecrets(patch);
-        auto.secrets = has(/(^|\/)(\.env($|\.)|credentials|secrets?|id_rsa|id_ed25519|\.pem$|\.p12$)/i) || secretHits.length ? "" : "секретов в правке нет";
+        auto.secrets = has(/(^|\/)(\.env($|\.)|credentials|secrets?|id_rsa|id_ed25519|\.pem$|\.p12$)/i) || secretHits.length ? "" : notRequired("секретов в правке нет");
         if (secretHits.length) t.secretHits = secretHits;
         const badWords = scanReadability(patch, PROJECT.stations.copyTerms);
-        auto.copy = has(/(^|\/)src\/content\//) || has(/(^|\/)(copy|texts|messages|i18n|locales)(\/|\.)/i) || badWords.length ? "" : "читательских текстов не касались";
+        auto.copy = has(/(^|\/)src\/content\//) || has(/(^|\/)(copy|texts|messages|i18n|locales)(\/|\.)/i) || badWords.length ? "" : notRequired("читательских текстов не касались");
         if (badWords.length) t.badWords = badWords;
         const mig = migrationRollback(patch);
-        auto.migrations = mig.touched ? (mig.ok ? "миграции обратимы: найден down/rollback" : "") : "миграций и SQL нет";
+        auto.migrations = mig.touched ? (mig.ok ? "миграции обратимы: найден down/rollback" : "") : notRequired("миграций и SQL нет");
         const ui = screensTouched(t.touched);
-        auto.a11y = ui ? "" : "экранов не касались — доступность не проверяется";
-        auto.perf = ui || has(/(^|\/)(vite|astro|webpack|rollup)\.config\.|(^|\/)package\.json$/) ? "" : "бандл и страницы не трогались";
-        auto.rollback = "решается перед выкатом в прод";
+        auto.a11y = ui ? "" : notRequired("экранов не касались — доступность не проверяется");
+        auto.perf = ui || has(/(^|\/)(vite|astro|webpack|rollup)\.config\.|(^|\/)package\.json$/) ? "" : notRequired("бандл и страницы не трогались");
+        auto.rollback = notRequired("решается перед выкатом в прод");
     }
     t.prodTouched = productFiles(touched).length;
     t.accTouched = touched.some((f) => ACC_SPEC_RE.test(f));
@@ -651,9 +666,11 @@ export async function withStages(t, merges) {
         }
         t.verdict.gnote = t.verdict.guards === "stale" ? "гарды были зелёными на другом коде: файлы менялись после прогона. Прогоните заново." : "";
         if (t.verdict.guards === "green")
-            auto.guards = need ? "гарды зелёные на текущем коде: " + GUARDS.map(label).join(", ") : "продуктовый код не тронут — гарды не нужны (их проверит поезд влива)";
+            auto.guards = need ? "гарды зелёные на текущем коде: " + GUARDS.map(label).join(", ")
+                : notRequired("продуктовый код не тронут — гарды не нужны (их проверит поезд влива)");
         else if (t.verdict.guards === "notneeded")
-            auto.guards = t.readOnly ? "слоту разведки гарды не нужны" : !GUARDS.length ? "в конфиге проекта нет гардов" : "продуктовый код не тронут — гарды не нужны";
+            auto.guards = notRequired(t.readOnly ? "слоту разведки гарды не нужны"
+                : !GUARDS.length ? "в конфиге проекта нет гардов" : "продуктовый код не тронут — гарды не нужны");
     }
     {
         // Регресс — соседи по тронутым путям. Красное, которое есть и на самом staging (сверка прогоном staging), унаследовано и
@@ -735,7 +752,7 @@ export async function withStages(t, merges) {
         if (t.verdict.regress === "green")
             auto.regress = "соседи зелёные на текущем коде (красное staging не в счёт): " + t.regress.map((x) => x.label + (x.input ? " " + x.input : "")).join("; ");
         else if (t.verdict.regress === "notneeded" && hasCode)
-            auto.regress = t.readOnly ? "слоту разведки регресс не нужен" : "тронутые пути не задевают соседей";
+            auto.regress = t.readOnly ? notRequired("слоту разведки регресс не нужен") : notRequired("тронутые пути не задевают соседей");
     }
     {
         // Ревью: последний прогон ревьюера; если у него нет вердикта (оборвался), берётся последний с вердиктом на том же коде.
@@ -757,6 +774,11 @@ export async function withStages(t, merges) {
                 carried = moved;
             }
         }
+        t.reviewProofIssue = "";
+        if (factory("proof") && hasCode && !t.readOnly && t.kind === "slot" && (!t.train || t.wagon)) {
+            t.reviewProofIssue = reviewProof(rj,t.reviewScope) || (rf ? "" : "После ревью изменился код или документация");
+            if (t.reviewProofIssue && rv?.verdict === "ЗА") rf = false;
+        }
         t.review = rj
             ? {
                   verdict: (rv && rv.verdict) || null,
@@ -768,7 +790,7 @@ export async function withStages(t, merges) {
               }
             : null;
         if (t.readOnly)
-            auto.review = "разведке ревью не нужно";
+            auto.review = notRequired("разведке ревью не нужно");
         else if (rf && rv && rv.verdict === "ЗА")
             auto.review = carried.length
                 ? "независимый ревьюер «ЗА» (" +
@@ -784,18 +806,18 @@ export async function withStages(t, merges) {
     if (t.specOnly && t.verdict) {
         t.verdict.regress = "notneeded";
         t.verdict.rnote = "";
-        auto.regress = "быстрый путь: правка только спек — соседей не задевает";
+        auto.regress = notRequired("быстрый путь: правка только спек — соседей не задевает");
         t.buildNeeded = false;
         if (t.verdict.build !== "ok") {
             t.verdict.build = "notneeded";
             t.verdict.bnote = "";
         }
-        auto.build = auto.build || "быстрый путь: правка только спек — сборка не нужна";
-        if (t.reviewDocs === "") auto.review = auto.review || "быстрый путь: правка только спек — ревью не нужно";
+        auto.build = auto.build || notRequired("быстрый путь: правка только спек — сборка не нужна");
+        if (t.reviewDocs === "") auto.review = auto.review || notRequired("быстрый путь: правка только спек — ревью не нужно");
         if (!t.presets.length && touched.every((f) => ACC_SPEC_RE.test(f) || DOC_RE.test(f))) {
             t.verdict.tests = "notneeded";
             t.verdict.note = "";
-            auto.tests = "быстрый путь: спеки приёмки идут на стенде, а не здесь";
+            auto.tests = notRequired("быстрый путь: спеки приёмки идут на стенде, а не здесь");
         }
     }
     t.summary = S.summaries[t.key]
@@ -832,13 +854,13 @@ export async function withStages(t, merges) {
     if (t.readOnly && t.verdict) {
         t.verdict.tests = "notneeded";
         t.verdict.note = "";
-        auto.tests = "слоту разведки тесты не нужны: кода он не пишет";
+        auto.tests = notRequired("слоту разведки тесты не нужны: кода он не пишет");
     }
     // У вагона без своих тестов станция «Тесты» не нужна; гарды поезда — отдельная станция.
     if (t.train && !t.presets.length && t.verdict) {
         t.verdict.tests = "notneeded";
         t.verdict.note = "";
-        auto.tests = "у вагона " + (t.wagon || "") + " нет своих тестов — станция не нужна (гарды — своя станция)";
+        auto.tests = notRequired("у вагона " + (t.wagon || "") + " нет своих тестов — станция не нужна (гарды — своя станция)");
     }
     t.syncAsk = syncAskOf(t.key);
     t.syncMark = syncMarkOf(t.key);
@@ -881,13 +903,15 @@ export async function withStages(t, merges) {
     }
     const mk = S.manual[manualKeyOf(`${t.key}|${t.branch}`)] || {};
     dropEmptyChecks(t, auto, mk);
-    t.stages = stagesOf(t, auto, mk);
     if (t.planError && !landed) {
         t.verdict.tests = "fail";
         t.verdict.note = t.planError;
-        const stage = t.stages.find(s => s.id === "tests");
-        if (stage) Object.assign(stage, { done: false, note: t.planError });
+        auto.tests = { outcome: "failed", hint: t.planError };
     }
+    if (mk.review === true && mk.review_stamp)
+        t.manualReviewStamp = await manualReviewStamp(t.path);
+    t.stationResults = deriveStationResults(t, auto, mk, landed);
+    t.stages = t.stationResults.filter((x) => !x.optional);
     return t;
 }
 
@@ -929,7 +953,7 @@ export const mergeLanded = (t, m) => !!m && !(t.ahead > 0);
  * Свои авто-отметки сильнее «влито»; «не нужна» остаётся «не нужна».
  */
 export function mergedCarry(t, auto, m) {
-    if (!(m && !(t.ahead > 0) && !t.dirtyTracked))
+    if (!(m && !(t.ahead > 0) && !t.dirtyTracked && !t.dirtyUntracked))
         return;
     const v = t.verdict;
     for (const k of ["tests", "guards", "regress"])
@@ -952,7 +976,7 @@ export function mergedCarry(t, auto, m) {
 export function markMergedTree(t, { sha = null, at = Date.now() } = {}) {
     if (!t || t.kind !== "slot" || !(t.ahead > 0))
         return t;
-    const clean = !t.dirtyTracked, v = { ...(t.verdict || {}) };
+    const clean = !t.dirtyTracked && !t.dirtyUntracked, v = { ...(t.verdict || {}) };
     if (clean) {
         for (const k of ["tests", "guards", "regress"])
             if (v[k] !== "notneeded")
@@ -963,10 +987,13 @@ export function markMergedTree(t, { sha = null, at = Date.now() } = {}) {
         v.merged = true;
     }
     const carry = clean ? ["build", "tests", "guards", "regress", "review"] : [];
-    const stages = (t.stages || []).map((s) => s.done || s.source === "manual" ? s
-        : s.id === "staging" ? { ...s, done: true, source: "auto", hint: "влито: " + (sha ? sha.slice(0, 10) : "только что") + " (снимок ещё сверит)" }
-            : carry.includes(s.id) ? { ...s, done: true, source: "auto", hint: "влито в staging: проверки шли до влива" } : s);
-    return { ...t, ahead: 0, verdict: v, stages, conflict: null, merge: { sha, ct: at, all: [sha, ...((t.merge && t.merge.all) || [])].filter(Boolean), optimistic: true } };
+    const update = (s) => s.done || s.source === "manual" ? s
+        : s.id === "staging" ? { ...s, done: true, outcome: "passed", source: "auto", hint: "влито: " + (sha ? sha.slice(0, 10) : "только что") + " (снимок ещё сверит)" }
+            : carry.includes(s.id) ? { ...s, done: true, outcome: "passed", source: "auto", hint: "влито в staging: проверки шли до влива" } : s;
+    const stages = (t.stages || []).map(update);
+    const stationResults = t.stationResults?.map(update);
+    return { ...t, ahead: 0, verdict: v, stages, ...(stationResults ? { stationResults } : {}),
+        conflict: null, merge: { sha, ct: at, all: [sha, ...((t.merge && t.merge.all) || [])].filter(Boolean), optimistic: true } };
 }
 
 /**
@@ -996,72 +1023,66 @@ export function screensTouched(touched = []) {
 export const STATION_MODULE = { review: "review", stand: "release", prod: "release", site: "release", accept: "accept" };
 export const stationOn = (id) => !STATION_MODULE[id] || enabled(STATION_MODULE[id]);
 
-/** Станции дерева по порядку STATIONS: ручная отметка сильнее авто; открытый вопрос владельцу — «?» на станции «План». */
-/**
- * Галочка мягкой станции без проверки: это не «проверено», а «проверять нечего» — авто-причина говорит об этом
- * прямо. Тексты — ровно те, что кладут `auto.secrets/copy/a11y/perf/migrations/rollback` выше.
- */
-export const NOTHING_TO_CHECK = new RegExp(
-    "^(" +
-        "секретов в правке нет|" +
-        "читательских текстов не касались|" +
-        "экранов не касались[^·]*|" +
-        "бандл и страницы не трогались|" +
-        "миграций и SQL нет|" +
-        "решается перед выкатом в прод|" +
-        "сборка не нужна.*|" +
-        "продуктовый код не тронут — гарды не нужны.*|" +
-        "слоту разведки гарды не нужны|" +
-        "слоту разведки тесты не нужны.*|" +
-        "слоту разведки регресс не нужен|" +
-        "у вагона .+ нет своих тестов — станция не нужна.*|" +
-        "разведке ревью не нужно|" +
-        "тронутые пути не задевают соседей|" +
-        "в конфиге проекта нет гардов|" +
-        "быстрый путь:.*" +
-        ")$",
-);
+/** Явное решение о неприменимости. Текст можно менять, он не влияет на допуск. */
+export const notRequired = (hint) => ({ outcome: "not_required", hint });
 
-export function stagesOf(t, auto, mk) {
-    const list = STATIONS.filter((s) => stationOn(s.id)).map((s) => {
+/** Полный набор результатов для допуска. UI скрывает неприменимые станции независимо от проверок. */
+export function deriveStationResults(t, auto, mk, landed = false) {
+    // Строгий отчёт обязателен и при ручной отметке на том же снимке.
+    if (!landed && t.reviewProofIssue) {
+        const hint = t.reviewProofIssue + (mk.review === true ? ". Ручная отметка сохранена, для влива нужен отчёт ревьюера" : "");
+        auto = { ...auto, review: { outcome: "failed", hint } };
+    }
+    return STATIONS.map((s) => {
+        if (!stationOn(s.id))
+            return { id: s.id, label: s.label, done: true, optional: true, source: "none", ...notRequired("модуль отключён") };
         if (PROJECT.stations.beforeBuild.includes(s.id)) {
             const state = earlyState(jobList(), t.key, s.id, t.fp);
-            return { id:s.id, label:s.label, ...state, source:state.done ? "auto" : "none", optional: !t.hasCode || t.readOnly };
+            const optional = !t.hasCode || t.readOnly;
+            const outcome = optional ? "not_required" : state.done ? "passed" : state.outcome || "pending";
+            return { id: s.id, label: s.label, ...state, outcome, source: state.done ? "auto" : "none", optional };
         }
-        const man = mk[s.id], a = auto[s.id] || "";
-        // Мягкая станция (секреты, тексты, доступность, перф, миграции, откат) не блокирует, пока не доказано,
-        // что правка её касается: авто-факт появляется только тогда (см. withStages) — иначе вагон просто идёт дальше.
-        const done = man === true || (man !== false && (!!a || (!!s.soft && !(s.id in auto))));
-        // «Проверять нечего» — не мягкая станция с бледной галочкой, а станция, которой в работе ветки нет:
-        // дальше она не выводится вовсе. Ручная отметка владельца возвращает станцию в путь.
-        const optional = done && man !== true && !!a && NOTHING_TO_CHECK.test(a);
+        const staleReview = s.id === "review" && mk.review === true && !(t.manualReviewStamp && t.manualReviewStamp === mk.review_stamp);
+        const staleCheck = codeBoundStage(s.id) && mk[s.id] === true && !(t.fp && t.fp === mk[s.id + "_fp"]);
+        const staleMark = staleReview || staleCheck;
+        const man = staleMark ? undefined : mk[s.id], entry = auto[s.id];
+        const a = typeof entry === "string" ? entry : entry?.hint || "";
+        const result = entry && typeof entry === "object" ? entry.outcome : entry ? "passed" : "pending";
+        const failed = t.verdict?.[s.id] === "fail" || (s.id === "review" && t.review?.fresh && t.review?.verdict === "ПРОТИВ");
+        const outcome = entry?.outcome === "failed" ? "failed"
+            : man === true ? "overridden" : man === false ? "failed"
+                : result === "pending" && failed ? "failed" : result;
+        const optional = outcome === "not_required";
+        const done = ["passed", "not_required", "overridden"].includes(outcome);
         const q = s.id === "plan" && !!t.ownerQ;
+        const noteKey = { tests: "note", build: "bnote", guards: "gnote", regress: "rnote" }[s.id];
         return {
             id: s.id,
             label: s.label,
+            outcome,
             done,
             optional,
             q,
             source: man === true || man === false ? "manual" : a ? "auto" : "none",
             hint: q
                 ? "вопрос владельцу: " + t.ownerQ.slice(0, 600)
-                : man === true
+                : man === true && outcome === "overridden"
                   ? "отмечено вручную"
                   : man === false
                     ? `снято вручную${a ? " (авто: " + a + ")" : ""}`
                     : a ||
                       (s.id === "secrets" && t.secretHits ? "в диффе похоже на секрет: " + t.secretHits.join(", ") : "") ||
                       (s.id === "copy" && t.badWords ? "в тексте: " + t.badWords.join(", ") : "") ||
-                      (s.id === "tests" && t.verdict && t.verdict.note) ||
-                      (s.id === "build" && t.verdict && t.verdict.bnote) ||
-                      (s.id === "guards" && t.verdict && t.verdict.gnote) ||
-                      (s.id === "regress" && t.verdict && t.verdict.rnote) ||
+                      (staleReview ? "ручное ревью устарело: откройте текущий дифф" : "") ||
+                      (staleCheck ? "ручная отметка устарела: проверьте текущий код" : "") ||
+                      t.verdict?.[noteKey] ||
                       `не пройдено · авто: ${s.how}`,
         };
     });
-    // Владелец 05.12.2026: «станции, которые не участвуют в работе ветки, просто убираем». optional — авто-отметка
-    // прямо говорит «проверять нечего» (нет миграций, не тронуты экраны, сборка/тесты/ревью/регресс не нужны и т.п.).
-    return list.filter((x) => !x.optional);
+}
+
+export function stagesOf(t, auto, mk) {
+    return deriveStationResults(t, auto, mk).filter((x) => !x.optional);
 }
 
 export const SUMMARY_FILE = path.join(DATA, "summaries.json");
@@ -1509,6 +1530,29 @@ export function siteFor(t) {
     };
 }
 
+/** Штамп ручного ревью охватывает фиксированные коммиты источника и базы; грязное дерево не принимается. */
+export async function manualReviewStamp(cwd, run = git) {
+    const [status, head, base] = await Promise.all([
+        run(cwd, ["status", "--porcelain", "--untracked-files=all"]),
+        run(cwd, ["rev-parse", "HEAD"]),
+        run(cwd, ["rev-parse", "refs/heads/staging"]),
+    ]);
+    const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+    if (!status.ok || status.out || !head.ok || !base.ok || !oid.test(head.out) || !oid.test(base.out)) return "";
+    return head.out + ":" + base.out;
+}
+
+async function manualReviewInfo(t) {
+    const stamp = await manualReviewStamp(t.path);
+    const unavailable = { blocks: [{ kind: "empty", text: "Нет полного диффа для ручного ревью. Нужна чистая ветка и доступная база." }] };
+    if (!stamp) return unavailable;
+    const [head, base] = stamp.split(":");
+    const diff = await git(t.path, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", base + "..." + head, "--"], 30000);
+    if (!diff.ok || !diff.out || diff.out.length > 120000 || await manualReviewStamp(t.path) !== stamp)
+        return unavailable;
+    return { reviewStamp: stamp, blocks: [{ kind: "pre", title: "Дифф " + head.slice(0, 12), text: diff.out }] };
+}
+
 /** Содержимое станции по клику: общая часть (отметка, источник, идущий прогон) и блоки станции. */
 export async function stationInfo(t, id) {
     const st = (t.stages || []).find((x) => x.id === id);
@@ -1541,6 +1585,9 @@ export async function stationInfo(t, id) {
         case "guards":
             r = guardsFor(t);
             break;
+        case "review":
+            r = await manualReviewInfo(t);
+            break;
         case "commit":
             r = await commitFor(t);
             break;
@@ -1558,5 +1605,5 @@ export async function stationInfo(t, id) {
             break;
         default: r = { blocks: [] };
     }
-    return { ...base, ...r };
+    return { ...base, ...r, ...(codeBoundStage(id) ? { codeStamp: t.fp || "" } : {}) };
 }

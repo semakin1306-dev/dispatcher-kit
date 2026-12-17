@@ -8,6 +8,7 @@ import { ownerQuestions, drainReason } from "./dashboard/status-scope.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { DATA, PORT } from "./dashboard/config.mjs";
+import { readEventJournal } from "./dashboard/event-journal.mjs";
 
 const argv = process.argv.slice(2), val = (k, d) => {
     const i = argv.indexOf(k);
@@ -56,14 +57,7 @@ const recentEnd = jobs.filter((j) => ["ok", "fail", "skipped", "interrupted"].in
 
 const events = (() => {
     try {
-        return fs.readFileSync(path.join(DASH, "events.jsonl"), "utf8").trim().split("\n").slice(-6000).map((l) => {
-            try {
-                return JSON.parse(l);
-            }
-            catch {
-                return null;
-            }
-        }).filter((e) => e && Date.now() - e.at < SINCE);
+        return readEventJournal(path.join(DASH, "events.jsonl")).rows.slice(-6000).filter((e) => Date.now() - e.at < SINCE);
     }
     catch {
         return [];

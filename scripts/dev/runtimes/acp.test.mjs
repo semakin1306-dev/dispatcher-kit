@@ -40,6 +40,7 @@ async function handle(m) {
   if (m.method === "session/close") return out({ jsonrpc: "2.0", id: m.id, result: {} })
   if (m.method === "session/prompt") {
     busy++; const text = (m.params.prompt || []).map((b) => b.text || "").join("")
+    if (text.includes("БЕЗ ПРОГРЕССА")) return
     upd({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "думаю " } })
     if (text.includes("МЕДЛЕННО")) await new Promise((r) => setTimeout(r, 300))
     upd({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "и отвечаю" } })
@@ -57,6 +58,7 @@ process.stdin.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\\n"
 `, "utf8")
 
 const LOG = path.join(TMP, "log.ndjson")
+process.env.DISPATCHER_AGENT_FORWARD_ENV = "FAKE_ACP_LOG FAKE_ACP_MODE"
 process.env.FAKE_ACP_LOG = LOG
 const BIN = { cmd: process.execPath, pre: [FAKE] }
 
@@ -69,14 +71,18 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n")
 async function handle(m) {
   if (m.method === "initialize") return out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } })
   if (m.method === "session/resume") {
-    if (mode === "fail") return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "Internal error", data: { details: "session is already owned by an active write handle" } } })
+    if (mode !== "resume") return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "Internal error", data: { details: "session is already owned by an active write handle" } } })
     return out({ jsonrpc: "2.0", id: m.id, result: { configOptions: [] } })
   }
   if (m.method === "session/new") return out({ jsonrpc: "2.0", id: m.id, result: mode === "fail" ? {} : { sessionId: "s-new" } })
   if (m.method === "session/set_config_option") return out({ jsonrpc: "2.0", id: m.id, result: {} })
   if (m.method === "session/close") return out({ jsonrpc: "2.0", id: m.id, result: {} })
   if (m.method === "session/prompt") {
-    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "продолжаю" } } } })
+    const text = mode === "fresh" ? m.params.prompt[0].text : "продолжаю"
+    out({ jsonrpc: "2.0", method: "session/update", params: {
+      sessionId: m.params.sessionId,
+      update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text } }
+    } })
     return out({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } })
   }
 }
@@ -169,6 +175,49 @@ describe("ACP-рантайм", () => {
     const end = await c.waitFor((e) => e.type === "turn.end")
     assert.equal(end.ok, true, "в продолженной сессии ход идёт")
     h.kill()
+  })
+
+  test("неудачное продолжение: новая сессия получает инструкции роли", { timeout: 5000 }, async () => {
+    const c = collect()
+    const h = start({ bin: BIN2, resume: "старый-id", systemPrompt: "Инструкции роли", env: { FAKE_ACP_MODE: "fresh" } }, c)
+    try {
+      assert.equal((await c.waitFor(e => e.type === "session")).id, "s-new")
+      h.send("новая задача")
+      await c.waitFor(e => e.type === "turn.end")
+      assert.equal(c.events.find(e => e.type === "text")?.text, "Инструкции роли\n\nновая задача")
+      assert.ok(c.events.some(e => e.type === "stderr" && e.text.includes("новая сессия")))
+    } finally { h.kill() }
+  })
+
+  test("ожидание разрешения приостанавливает контроль прогресса ACP", { timeout: 5000 }, async () => {
+    const c = collect()
+    const h = start({ turnIdleMs: 300, cancelGraceMs: 40 }, c)
+    try {
+      await c.waitFor(e => e.type === "session")
+      h.send("ждём решение")
+      const p = await c.waitFor(e => e.type === "permission")
+      await new Promise(r => setTimeout(r, 450))
+      assert.ok(!c.events.some(e => e.type === "turn.end"))
+      assert.ok(h.answerPermission(p.id, { allow: true }))
+      assert.equal((await c.waitFor(e => e.type === "turn.end")).ok, true)
+    } finally { h.kill() }
+  })
+
+  test("без прогресса ACP отменяет ход, закрывает процесс и не повторяет очередь", { timeout: 5000 }, async () => {
+    const c = collect()
+    const h = start({ turnIdleMs: 150, cancelGraceMs: 30 }, c)
+    try {
+      await c.waitFor(e => e.type === "session")
+      h.send("БЕЗ ПРОГРЕССА")
+      h.send("не повторять автоматически")
+      const end = await c.waitFor(e => e.type === "turn.end")
+      assert.equal(end.ok, false)
+      assert.match(end.why, /нет прогресса/)
+    assert.equal(end.outcomeUncertain, true)
+      await c.waitFor(e => e.type === "exit")
+      assert.ok(c.events.some(e => e.type === "stderr" && e.text.includes("не отправлены")))
+      assert.equal(c.events.filter(e => e.type === "turn.end").length, 1)
+    } finally { h.kill() }
   })
 
   test("провал рукопожатия снимает процесс: сессия не остаётся занятой", async () => {

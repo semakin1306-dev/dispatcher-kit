@@ -22,7 +22,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PROJECT } from "../slots.mjs";
-import { logEvent } from "./config.mjs";
+import { DATA, logEvent } from "./config.mjs";
+import { machineLimits } from "./machine-limits.mjs";
 import { setDigestDirs } from "./digest.mjs";
 import { createHostTracker } from "./host-health.mjs";
 import { availMem } from "./free-mem.mjs";
@@ -227,13 +228,17 @@ const tailOf = (s, n = 1500) => String(s || "").trim().slice(-n);
  * ssh — чем ходить: { file, pre } (тесты подставляют поддельный ssh); spawnFn — запуск процессов (как spawner.spawn);
  * gate — ворота ssh для git push; watch — запускать пробы здоровья по таймеру.
  */
-export function createMachinesApi({ machines = PROJECT.machines, project = PROJECT.name, ssh = { file: "ssh", pre: [] }, connectTimeoutS = 10, spawnFn = spawn,
+export function createMachinesApi({ machines = PROJECT.machines, limitsFile = null, project = PROJECT.name, ssh = { file: "ssh", pre: [] }, connectTimeoutS = 10, spawnFn = spawn,
     gate = () => sshGate, now = Date.now, emit = logEvent, localLoad = makeLocalLoad(now), probeEveryMs = 8000, watch = false, serviceTries = 15 } = {}) {
     const ids = Object.keys(machines).filter((id) => id !== "local" && machines[id] && machines[id].ssh);
     for (const id of ids)
         if (!SSH_HOST_RE.test(machines[id].ssh))
             throw new Error("machines." + id + ".ssh: нужен алиас из ~/.ssh/config, а не «" + machines[id].ssh + "»");
     const { tiers, profiles } = profilesOf(Object.fromEntries([...ids, "local"].map((id) => [id, machines[id] || {}])));
+    const limits = machineLimits(machines, limitsFile, id => {
+        profiles[id].places = Array.from({length: machines[id].workers}, (_, i) => i);
+        profiles[id].laneMax = machines[id].laneMax || null;
+    });
     const tracker = createHostTracker({ emit: (type, d) => emit(type, d), now });
     const ld = {}, res = new Map(), probing = new Set(), digestDirs = new Set(), timers = [];
     // git push ходит тем же ssh с теми же флагами, что и прогоны (в тестах — поддельный ssh из параметра ssh).
@@ -241,7 +246,7 @@ export function createMachinesApi({ machines = PROJECT.machines, project = PROJE
 
     /** Процесс → { code, out, err } — общий запуск ядра (services.mjs) с подменяемым spawn. */
     const run = (file, args, o = {}) => runProcess(file, args, { ...o, spawnFn });
-    const sshRun = (mk, script, o = {}) => run(ssh.file, [...(ssh.pre || []), ...sshOpts(connectTimeoutS), machines[mk].ssh, "bash -s"], { ...o, input: script });
+    const sshRun = (mk, script, o = {}) => run(ssh.file, [...(ssh.pre || []), ...sshOpts(connectTimeoutS), machines[mk].ssh, "bash -s"], { ...o, input: script, role: "transport" });
     /** git push сам открывает ssh — пропускаем его через те же ворота, что и ssh. */
     const gated = (fn) => new Promise((resolve) => {
         const h = gate().enter(() => {
@@ -265,7 +270,7 @@ export function createMachinesApi({ machines = PROJECT.machines, project = PROJE
             const local = mk === "local";
             ms[mk] = { online: local || online(mk), off: false, ld: local ? localLoad() : ld[mk], caps: {}, reserved: [...res.values()].filter((x) => x.mk === mk) };
         }
-        return { now: now(), fullRun: false, jobAgeMs: opts.ageMs || 0, heavy: !!opts.heavy, needs: opts.needs || [], only: opts.only || null, machines: ms, tiers, profiles };
+        return { now: now(), fullRun: false, jobAgeMs: opts.ageMs || 0, spread: !!opts.spread, heavy: !!opts.heavy, needs: opts.needs || [], only: opts.only || null, machines: ms, tiers, profiles };
     }
 
     /** Снимок папки слота коммитом через временный индекс (копия настоящего — с битами sparse): ветка и индекс не трогаются. */
@@ -365,7 +370,7 @@ export function createMachinesApi({ machines = PROJECT.machines, project = PROJE
                     m.ssh + ":" + common.trim(),
                     "+" + snap.sha + ":" + runRefOf(key, idx),
                 ],
-                { env: gitSshEnv, timeoutMs: 600000 },
+                { env: gitSshEnv, timeoutMs: 600000, role: "transport" },
             ),
         );
         if (p.code) {
@@ -440,6 +445,7 @@ export function createMachinesApi({ machines = PROJECT.machines, project = PROJE
         on: true,
         why: "",
         machineIds: ids,
+        updateLimits: limits.update,
         slotFree: (lane, opts) => !!pickPlace(lane, ctx(opts)),
         slotReserve(jobId, lane, opts) {
             const p = pickPlace(lane, ctx(opts));
@@ -471,6 +477,7 @@ export function createMachinesApi({ machines = PROJECT.machines, project = PROJE
                 label: label(mk),
                 online: mk === "local" || online(mk),
                 workers: profiles[mk].places.length,
+                limits: limits.view(mk),
                 lanes: profiles[mk].lanes,
                 laneMax: profiles[mk].laneMax || null,
                 reserved: [...res.values()].filter((x) => x.mk === mk).length,
@@ -496,7 +503,7 @@ export function createMachinesApi({ machines = PROJECT.machines, project = PROJE
 
 /** Включить модуль: реализация машин из конфига ставится в shardApi(), пробы здоровья — по таймеру. */
 export function initMachines(opts = {}) {
-    const api = createMachinesApi({ watch: true, ...opts });
+    const api = createMachinesApi({ watch: true, limitsFile: opts.machines ? null : path.join(DATA, "machine-limits.json"), ...opts });
     setShardApi(api);
     return api;
 }

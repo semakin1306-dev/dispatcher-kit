@@ -7,7 +7,8 @@ import { factory, scrub } from "../factory.mjs"
 import { WT, WT_OVERRIDDEN, PROJECT } from "../slots.mjs"
 import crypto from "node:crypto"
 import fs from "node:fs"
-import { writeAtomicSync } from "./store.mjs"
+import { appendEvent, trimJsonl } from "./event-journal.mjs"
+import { DEFAULT_SETTINGS } from "./settings.mjs"
 import { eventEpic } from "./epic-journal.mjs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -45,18 +46,7 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
  * по ответу об автономии. selfCommit — коммиты агента слота: word | station | free (commit-rules.mjs).
  */
 export const SETTINGS_FILE = path.join(DATA, "settings.json")
-export const settings = {
-  autoResults: true,
-  autoTrain: false,
-  autoCommit: false,
-  autoMerge: false,
-  autoSyncConflict: false,
-  fullPermissions: false,
-  selfCommit: "word",
-  retroAuto: false,
-  tgBot: false,
-  commitTrailer: "",
-}
+export const settings = { ...DEFAULT_SETTINGS }
 
 // Журнал прогонов: runs.jsonl, только дозапись. Каждая смена записи прогона — строка; при старте побеждает последняя
 // строка по id. В памяти — последние KEEP_JOBS прогонов, на диске — все.
@@ -75,7 +65,11 @@ export function logEvent(type, data = {}) {
   if (factory("redact")) data = scrub(data)
   let epic = null
   if (eventEpicOf) try { epic = eventEpic(data, eventEpicOf) } catch { epic = null }
-  fs.appendFile(EVENTS_JSONL, JSON.stringify(epic ? { at: Date.now(), type, epic, ...data } : { at: Date.now(), type, ...data }) + "\n", () => { })
+  try {
+    appendEvent(EVENTS_JSONL, epic ? { at: Date.now(), type, epic, ...data } : { at: Date.now(), type, ...data })
+  } catch (e) {
+    console.error("событие не записано (" + type + "):", e.message)
+  }
 }
 
 export const EPIC_EVENTS_KEEP_DAYS = Number(process.env.DASH_EPIC_KEEP_DAYS) || 60
@@ -86,8 +80,13 @@ export function rotateLogs(retry = 0) {
   if (DRY) return
   const cut = Date.now() - LOG_KEEP_DAYS * 86400e3
   let n = 0, mb = 0
-  const ev = trimJsonl(EVENTS_JSONL, cut, { epicCut: Date.now() - EPIC_EVENTS_KEEP_DAYS * 86400e3 })
-  if (ev.busy && retry < 5) setTimeout(() => rotateLogs(retry + 1), 60000).unref()
+  let ev = { dropped: 0, kept: 0 }
+  try {
+    ev = trimJsonl(EVENTS_JSONL, cut, { epicCut: Date.now() - EPIC_EVENTS_KEEP_DAYS * 86400e3 })
+  } catch (e) {
+    console.error("ротация events.jsonl не выполнена:", e.message)
+    if (retry < 5) setTimeout(() => rotateLogs(retry + 1), 60000).unref()
+  }
   if (retry) return
   try {
     for (const f of fs.readdirSync(LOGS)) {
@@ -109,17 +108,7 @@ export function rotateLogs(retry = 0) {
   }
 }
 
-/** Оставить в журнале строки не старше `cut`; строки с полем epic — не старше `epicCut`. Строка без времени не трогается. */
-export function trimJsonl(file, cut, { epicCut = null } = {}) {
-  let text
-  try { text = fs.readFileSync(file, "utf8") } catch { return { dropped: 0, kept: 0 } }
-  const at = (l) => { try { const o = JSON.parse(l); return { t: Number(o.at) || null, ep: !!o.epic } } catch { return { t: null, ep: false } } }
-  const lines = text.split("\n").filter(Boolean)
-  const keep = lines.filter((l) => { const { t, ep } = at(l); return t == null || t >= (ep && epicCut != null ? Math.min(cut, epicCut) : cut) })
-  if (keep.length === lines.length) return { dropped: 0, kept: lines.length }
-  try { writeAtomicSync(file, keep.length ? keep.join("\n") + "\n" : "") } catch { return { dropped: 0, kept: lines.length, busy: true } }
-  return { dropped: lines.length - keep.length, kept: keep.length }
-}
+export { trimJsonl }
 
 export const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g
 export const logPath = (id) => path.join(LOGS, `${id}.log`)

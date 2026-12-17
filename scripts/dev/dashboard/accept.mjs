@@ -554,8 +554,10 @@ export async function acceptAutoRun() {
 // ───────────────────────────── прогон приёмки ─────────────────────────────
 
 /** Окружение команды приёмки для волн ws. items — регулярка меток при перепрогоне части пунктов. */
-export function acceptEnv(ws, { items = "", standUrl = STAND_URL, specs = (t) => specsOf(t) } = {}) {
+export function acceptEnv(ws, { items = "", standUrl = STAND_URL, deployment = lastStand(), specs = (t) => specsOf(t) } = {}) {
     const env = { DISPATCHER_STAND_URL: standUrl, DISPATCHER_ACCEPT_WAVES: ws.map((t) => normWave(t.wave || t.branch || t.key)).filter(Boolean).join(" ") };
+    const sha = deployment?.treeSha || deployment?.sha;
+    if (standUrl === STAND_URL && /^[a-f0-9]{7,64}$/i.test(sha || "")) env.DISPATCHER_STAND_SHA = sha;
     if (PROJECT.accept.specGlob)
         env.DISPATCHER_ACCEPT_SPEC = [...new Set(ws.flatMap(specs))].join(" ");
     if (items)
@@ -922,6 +924,7 @@ export function uiAuditWave(key, wave) {
                 }
                 if (PROJECT.accept?.autoRun && !partial && run.status === "ok" && visualComplete(e, job)) {
                     e.verdict = "accepted";
+                    logEvent("accept.verdict",{tree:current.key,wave:current.wave,verdict:e.verdict,auto:true});
                     e.autoClosed = "Все сценарии пройдены, визуальные пункты подтверждены · " + picked.model;
                     e.visualVerdict = job;
                 }
@@ -1706,7 +1709,7 @@ export async function acceptOp(b, epic = "") {
             e.comment = b.comment.slice(0, 4000);
         e.sentAt = null;
         saveAcc();
-        logEvent("accept.verdict", { tree: t.key, verdict: e.verdict });
+        logEvent("accept.verdict", { tree: t.key, wave:t.wave, verdict: e.verdict });
         return { code: 200, body: { ok: true } };
     }
     if (op === "comment") {

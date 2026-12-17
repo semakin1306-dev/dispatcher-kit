@@ -6,18 +6,58 @@ import { slotPolicy } from "../areas.mjs"
 import { git } from "./git.mjs"
 import { TASKS } from "./tasks.mjs"
 import { PROJECT } from "../slots.mjs"
+import { waveChecks } from "./wave-manifest.mjs"
 import { criteriaBody, parseChecklist } from "./accept-rules.mjs"
 import { writeAtomicSync } from "./store.mjs"
 import { xray, summary, scanPatch } from "./xray.mjs"
+
+function proofLinks(plan) {
+  const rows = [...plan.matchAll(/^```dispatcher-proof[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm)]
+  if (rows.length !== (plan.match(/^```dispatcher-proof/gm) || []).length || rows.length > 1) throw Error("Проверьте блок dispatcher-proof")
+  const links = rows.length ? JSON.parse(rows[0][1]) : []
+  if (!Array.isArray(links)) throw Error("В dispatcher-proof нужен список")
+  return links
+}
+
+// Разовые запросы остаются в оценке станции. Для строгого отчёта берём реестр и текущий план.
+export function proofNeeds(plan,t) {
+  let tests = t.presets || []
+  if (/^```dispatcher-(wave|checks)/m.test(plan)) {
+    const after = t.train ? t.wagons?.find(w => w.wave === t.wagon)?.after : t.after
+    tests = waveChecks(plan,t.wagon || t.wave,PROJECT.tasks,tests.filter(p => !p.extra),t.train ? t.trainArea : t.area,after,true)
+  }
+  if (!tests.length) tests = PROJECT.stations.tests.filter(id => TASKS[id] && !TASKS[id].input).map(task => ({task}))
+  const required = [...PROJECT.stations.beforeBuild,...PROJECT.stations.guards,...(t.buildNeeded ? ["build"] : [])]
+  return [...tests.map(({task,input}) => ({task,input})),...required.map(task => ({task}))]
+}
+
+// Общий прогон не заменяет точную запись, которую потом потребует receipts.
+export function proofChecks(plan,t,jobs,needs = []) {
+  // Отпечаток кода пропускает документы. Для доказательств учитываем и последний
+  // известный полный снимок слота. Перед вливом attest сверяет его с диском заново.
+  const wave = (t.wagon || t.wave).toUpperCase()
+  const latest = jobs.findLast(j => j.tree === t.key && j.fpEnd === t.fp &&
+    ((j.factoryWave === wave && j.factoryEnd) || (j.task === "review" && j.audit?.complete && j.audit.content)))
+  const content = latest?.factoryEnd || latest?.audit?.content
+  const checks = []
+  for (const link of [...proofLinks(plan),...needs]) {
+    const task = link?.task, input = link?.input ?? ""
+    const matches = p => p.task === task && (p.input || "") === input
+    if (!(t.presets.some(matches) || needs.some(matches)) || checks.some(matches)) continue
+    const j = jobs.findLast(j => j.tree === t.key && matches(j))
+    const current = !!t.fp && j?.fpStart === t.fp && j.fpEnd === t.fp && j.factoryWave === (t.wagon || t.wave).toUpperCase()
+    const valid = current && !j.cancelled && !j.envFail && !j.infra && !j.dry && !j.skipped && !j.force && !j.quarantine
+    const ok = valid && j.status === "ok" && j.code === 0 && j.factoryStart && j.factoryEnd === j.factoryStart && j.factoryEnd === content && j.factoryLog?.chars && j.factoryLog.hash
+    checks.push({task,input,state:ok ? "ok" : valid && j.status === "fail" ? "fail" : "none"})
+  }
+  return checks
+}
 
 export function criteria(plan,wave,scan) {
   const block = criteriaBody(plan,wave.toUpperCase())
   const {items,errors} = block ? parseChecklist("```checklist\n"+block+"\n```") : {items:[],errors:[]}
   if (errors.length || (block && !items.length) || (!block && /^```checklist/m.test(plan))) throw Error("Не удалось разобрать критерии волны")
-  const rows = [...plan.matchAll(/^```dispatcher-proof[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm)]
-  if (rows.length !== (plan.match(/^```dispatcher-proof/gm) || []).length || rows.length > 1) throw Error("Проверьте блок dispatcher-proof")
-  const links = rows.length ? JSON.parse(rows[0][1]) : []
-  if (!Array.isArray(links)) throw Error("В dispatcher-proof нужен список")
+  const links = proofLinks(plan)
   const seen = new Set()
   for (const x of links) {
     if (!x || typeof x.file !== "string" || !x.file || typeof x.task !== "string" || !x.task || typeof (x.input ?? "") !== "string")
@@ -64,21 +104,26 @@ export async function inspectWave(data,t,plan,base) {
   return {scan:summary(scan),...criteria(plan,t.wagon || t.wave,scan)}
 }
 
-export async function attest({data,t,file,review,jobs,read,scope,expected}) {
-  if (!file || t.planError || !t.wave && !t.wagon) throw Error("Нужен корректный план волны")
+export function reviewProof(review,scope) {
   const a = review?.audit
   if (!a?.complete || !a.strict || review.status !== "ok" || review.review?.verdict !== "ЗА" || review.reviewScope !== scope)
-    throw Error("Нужно полное ревью 12/12 по текущему плану")
+    return ("Нужно полное ревью 12/12 по текущему плану")
   if (!a.votes?.length || a.votes.some(x => x.done !== x.total || !x.total || !x.allPassed || x.marks !== "+".repeat(12)))
-    throw Error("Нет подтверждения всех фрагментов")
+    return ("Нет подтверждения всех фрагментов")
   if (review.reviewPlan?.risky && (new Set(a.votes.map(x => x.role)).size < 2 || new Set(a.votes.map(x => x.runtime+"/"+x.model)).size < 2))
-    throw Error("Для риска нужны два независимых голоса")
+    return ("Для риска нужны два независимых голоса")
+  return ""
+}
+
+export async function attest({data,t,file,review,jobs,read,scope,expected}) {
+  if (!file || t.planError || !t.wave && !t.wagon) throw Error("Нужен корректный план волны")
+  const reason = reviewProof(review,scope)
+  if (reason) throw Error(reason)
+  const a = review.audit
   const plan = fs.readFileSync(file,"utf8")
   const {scan,links,manual} = await inspectWave(data,t,plan,a.base)
-  const tests = t.presets?.length ? t.presets : PROJECT.stations.tests.filter(id => TASKS[id] && !TASKS[id].input).map(task => ({task}))
-  const required = [...PROJECT.stations.beforeBuild,...PROJECT.stations.guards,...(t.buildNeeded ? ["build"] : [])]
   if (links.some(x => !Object.hasOwn(TASKS,x.task) && x.task !== "build")) throw Error("Неизвестная задача в dispatcher-proof")
-  const needs = [...required.map(task => ({task})),...tests.map(({task,input}) => ({task,input})),...links]
+  const needs = [...proofNeeds(plan,t),...links]
   const records = receipts(t.key,jobs,needs,a.content,read,t.wagon || t.wave)
   const head = await git(t.path,["rev-parse","HEAD"])
   if (expected) {

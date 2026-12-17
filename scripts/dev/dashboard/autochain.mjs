@@ -1,3 +1,5 @@
+import {buildDecision,recentFailure} from "./efficiency.mjs";
+import {buildStampOf} from "./fingerprint.mjs";
 import { factory } from "../factory.mjs";
 // autochain.mjs — автопоезд: после прогона ставит следующую станцию слота, толкает застрявших, замораживает слот после
 // коммита, сужает набор спек до упавших.
@@ -104,13 +106,27 @@ export async function runTaskNow(key, taskId, input, by, more) {
     const tree = treeByKey(key), task = TASKS[taskId];
     if (!tree || !task)
         throw new Error("неизвестный слот или задача");
+    if (factory("economy") && DIST_TASKS.has(taskId) && taskId!=="build" && !more.force && tree.kind==="slot" && !more.targetMachine) {
+        const snap=snapNow()?.trees.find(x=>x.key===key);
+        if (snap?.buildNeeded) {
+            const fp=await codeFp(tree.path,true);
+            const decision=buildDecision(snap,fp,buildStampOf(key),jobList());
+            if (decision!=="ready") {
+                logEvent("efficiency.dist",{tree:key,task:taskId,decision});
+                if (by!=="автопоезд") throw Error("Сначала нужна актуальная сборка слота. После неё повторите проверку.");
+                if(decision==="build" && TASKS.build) await runTask(key,"build","",by);
+                return null;
+            }
+        }
+    }
     const dup = jobList().find((j) => j.tree === key && j.task === taskId && j.targetMachine === more.targetMachine &&
         (j.input || "") === (task.input ? input || "" : "") && ["queued", "waiting", "running"].includes(j.status));
     if (dup)
         return dup;
     // Явная строка «ПРОГНАТЬ» собирает фильтр только из себя: чужие имена прошлого падения не подмешиваем (BL-0213).
-    const ownFilterOnly = by === "просьба оркестратора" && !!(task.input && String(input || "").trim());
-    if (ownFilterOnly && !more.envRetryOf && !more.retryOf && !more.force && !more.targetMachine && !NO_GATE.has(taskId)) {
+    const exact = by === "автопоезд" && more.proofCheck && factory("proof");
+    const ownFilterOnly = exact || by === "просьба оркестратора" && !!(task.input && String(input || "").trim());
+    if (ownFilterOnly && !exact && !more.envRetryOf && !more.retryOf && !more.force && !more.targetMachine && !NO_GATE.has(taskId)) {
         const fp = await codeFp(tree.path, true);
         const current = snapNow()?.trees.find(x => x.key === key && x.fp === fp);
         const prev = jobList().findLast(j => j.tree === key && j.task === taskId && j.input === input &&
@@ -176,6 +192,13 @@ export async function runTaskNow(key, taskId, input, by, more) {
                 return null;
             }
         }
+        if(factory("economy") && by==="автопоезд" && !more.force && !more.retryOf){
+            const incident=recentFailure(jobList(),key,taskId,inp,fp);
+            if(incident){
+                logEvent("efficiency.grouped",{tree:key,task:taskId,source:incident.id});
+                return null;
+            }
+        }
         const gate = (x) =>
             runGate({
                 jobs: jobList(),
@@ -188,7 +211,7 @@ export async function runTaskNow(key, taskId, input, by, more) {
                 realFail,
                 inherited: (j) => onlyStagingRed(j.id),
                 freshOk: (k) => {
-                    if (PROJECT.stations.beforeBuild.includes(taskId)) return false;
+                    if (PROJECT.stations.beforeBuild.includes(taskId) || (factory("economy") && taskId==="build" && buildStampOf(key)?.fp!==fp)) return false;
                     const tt = snapNow() && snapNow().trees.find((x) => x.key === key);
                     return !!tt && tt.fp === fp && jobFresh(k, tt) === "ok";
                 },
@@ -470,8 +493,8 @@ async function autoChainStep(key, why, tries, keep) {
         if (a)
             push(a, { id: "ch-" + a.rev + Math.random().toString(36).slice(2, 4), t: "status", text: "Автопоезд (" + why + "): " + x });
     };
-    const run = async (task, input) => {
-        const j = await runTask(key, task, input || "", "автопоезд").catch((e) => {
+    const run = async (task, input, more = {}) => {
+        const j = await runTask(key, task, input || "", "автопоезд", more).catch((e) => {
             console.error("автопоезд:", e.message);
             return null;
         });
@@ -513,9 +536,23 @@ async function autoChainStep(key, why, tries, keep) {
         note(TASKS[task].label, task);
         return run(task);
     }
-    if (t.buildNeeded && v.build !== "ok") {
+    // Отдельное доказательство сборки нужно и при устаревшем dist с зелёной старой сборкой.
+    // Дожидаемся его до любых тестов, включая просьбы оркестратора.
+    const buildProof = t.proofChecks?.find(p => p.task === "build" && !p.input);
+    if (buildProof?.state === "fail") return noteStuck("build","сборка по плану не прошла, нужен разбор ошибки");
+    const buildState = factory("economy") && TASKS.build ? buildDecision(t,t.fp,buildStampOf(key),jobList()) : "ready";
+    if (buildState==="failed") return noteStuck("build","сборка на этом коде не прошла, сначала нужен разбор ошибки");
+    if (buildState==="pending") return;
+    if (buildProof?.state === "none" && v.tests !== "notneeded") {
+        const last = jobList().findLast(j => j.tree === key && j.fpEnd === t.fp && (j.factoryEnd || j.audit?.content));
+        if (!once("proof-build-" + (last?.factoryEnd || last?.audit?.content || t.fp))) return;
+        note("точная сборка по плану перед тестами", "build");
+        return run("build", "", {proofCheck:true});
+    }
+    if (buildState==="build" || (t.buildNeeded && v.build !== "ok")) {
         if (!once("build"))
             return;
+        if (buildState==="build" && v.build==="ok") logEvent("efficiency.dist",{tree:key,decision:"build"});
         note("сборка", "build");
         return run("build");
     }
@@ -561,6 +598,16 @@ async function autoChainStep(key, why, tries, keep) {
             return;
         }
     }
+    const proofs = (t.proofChecks || []).filter(p => p.state === "none");
+    if (proofs.length && v.tests !== "notneeded" && !t.planError) {
+        if (!once("proof-" + JSON.stringify(proofs))) return;
+        for (const p of proofs) {
+            note("точный прогон по плану — " + p.task + (p.input ? "=" + p.input : ""), "tests");
+            await run(p.task, p.input, {proofCheck:true});
+        }
+        return;
+    }
+    if (t.proofChecks?.some(p => p.state === "fail")) return;
     if (testsDue(v.tests, presets.map(presetFresh), !!t.specOnly && v.tests === "notneeded")) {
         if (!once("tests"))
             return;

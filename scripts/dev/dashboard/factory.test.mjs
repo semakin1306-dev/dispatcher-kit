@@ -8,7 +8,7 @@ import { once } from "node:events"
 import { factory, diskGate, diskState, mask, scrub, safeLines } from "../factory.mjs"
 import { protect, liveId } from "./audit-tree.mjs"
 import { xray } from "./xray.mjs"
-import { inspectWave, attest, criteria, receipts } from "./evidence.mjs"
+import { inspectWave, attest, criteria, receipts, proofChecks, proofNeeds, reviewProof } from "./evidence.mjs"
 import { choose, telemetry } from "./factory-health.mjs"
 import { inspectProvider } from "../runtimes/codex-app.mjs"
 import { cage, fenced, workers, sandboxStatus } from "./sandbox.mjs"
@@ -174,4 +174,47 @@ test("изоляция записи, соседних каталогов и фо
   assert.ok(!fs.existsSync(path.join(root,"orphan")))
   const ro = cage({...policy,readOnly:true},"/bin/sh",["-c","touch prohibited"],{cwd:root})
   assert.notEqual(spawnSync(ro.cmd,ro.args,ro.opts).status,0)
+})
+
+test("Доказательство двух критериев требует одного точного прогона на текущем коде", () => {
+  const p = {task:"jest",input:"sample"}
+  const t = {presets:[p],key:"slot",wave:"wv-0001",fp:"abc"}
+  const plan = "```dispatcher-proof\n"+JSON.stringify([p,p,{task:"other"}])+"\n```"
+  const j = {...p,tree:t.key,status:"ok",code:0,fpStart:t.fp,fpEnd:t.fp,factoryWave:"WV-0001",factoryStart:"x",factoryEnd:"x",factoryLog:{chars:1,hash:"x"}}
+  for (const diff of [{input:"sample|other"},{fpEnd:"old"},{factoryWave:"WV-0002"},{factoryLog:null},{factoryEnd:"changed"},{force:true}])
+    assert.deepEqual(proofChecks(plan,t,[{...j,...diff}]),[{...p,state:"none"}])
+  const newer = {...j,task:"regress",factoryStart:"y",factoryEnd:"y"}
+  assert.equal(proofChecks(plan,t,[j,newer])[0].state,"none")
+  assert.equal(proofChecks(plan,t,[j,{...newer,tree:"other"}])[0].state,"ok")
+  assert.equal(proofChecks(plan,t,[j,{...newer,task:"review",factoryEnd:null,audit:{complete:true,content:"y"}}])[0].state,"none")
+  assert.deepEqual(proofChecks(plan,t,[j]),[{...p,state:"ok"}])
+  assert.deepEqual(proofChecks(plan,t,[j,{...j,status:"fail",code:1}]),[{...p,state:"fail"}])
+})
+
+test("Для влива нужна полная проверка текущего плана независимо от ручной отметки", () => {
+  const vote = {done:1,total:1,allPassed:true,marks:"+".repeat(12)}
+  const job = {status:"ok",review:{verdict:"ЗА"},audit:{complete:true,strict:true,votes:[vote]},reviewScope:"now"}
+  assert.equal(reviewProof(job,"now"),"")
+  assert.match(reviewProof(job,"other"),/12\/12/)
+  assert.match(reviewProof(null,"now"),/12\/12/)
+  assert.match(reviewProof({...job,review:{verdict:"ВОПРОСЫ"}},"now"),/12\/12/)
+  assert.ok(reviewProof({...job,audit:{...job.audit,votes:[]}},"now"))
+})
+
+test("Разовый фильтр не становится обязательным, проверка из плана остаётся обязательной", () => {
+  const plan = "```dispatcher-checks WV-0001\napi-test=sample\n```"
+  const t = {wave:"wv-0001",presets:[{task:"api-test",input:"old",extra:true},{task:"api-test",input:"sample",extra:true},{task:"api-test",input:"baseline"}]}
+  const needs = proofNeeds(plan,t)
+  assert.deepEqual(needs.filter(p=>p.task==="api-test").map(p=>p.input),["baseline","sample"])
+})
+
+test("сканер показывает размер пропущенного исходника и его участие в изменениях",async t => {
+  setup(t)
+  const {root,put} = repository()
+  put("large.js","export const large = 1\n//"+"x".repeat(1500000))
+  put("huge.js","x".repeat(2097153))
+  const scan = await xray(root,["huge.js"])
+  assert.ok(scan.files.some(f => f.file === "large.js" && f.symbols.some(([name]) => name === "large")))
+  assert.equal(scan.skipped,1)
+  assert.deepEqual(scan.skippedFiles,[{file:"huge.js",bytes:2097153,changed:true,reason:"больше 2 МиБ"}])
 })

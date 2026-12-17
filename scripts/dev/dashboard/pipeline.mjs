@@ -28,7 +28,7 @@ import { S } from "./state.mjs";
 import { shardApi } from "./shard.mjs";
 import { snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
-import { accEntry, accKey, accWaves } from "./accept.mjs";
+import { accAll, accKey, accWaves } from "./accept.mjs";
 import { epicOfSlot, slotOf } from "./agents.mjs";
 import { DATA, MAIN_WT, logEvent, readLog } from "./config.mjs";
 import { TREES, epicOfKey, openEpics, treeByKey } from "./trees.mjs";
@@ -49,7 +49,7 @@ const { enqueue, remoteCmdFor, remoteOn, spawnStep } = late("runner.mjs", ["enqu
 /** Гарды проекта — задачи станции «Гарды» (stations.guards). */
 const guardIds = () => PROJECT.stations.guards.filter((id) => TASKS[id]);
 const upName = (up) => String(up || "").slice(REMOTE.length + 1);
-const { noteConflict, planFileOf, wagonPlanFile } = late("stations.mjs", ["noteConflict","planFileOf","wagonPlanFile"]);
+const { manualReviewStamp, noteConflict, planFileOf, wagonPlanFile } = late("stations.mjs", ["manualReviewStamp","noteConflict","planFileOf","wagonPlanFile"]);
 const procs = lateObject("runner.mjs", "procs");
 /** Задача taskId зелёная на дереве treeSha: прогон начинался на чистой папке (иначе дерево не то, что проверяли). */
 export const lastOk = (treeKey, taskId, treeSha) => jobList().some((j) => j.tree === treeKey && j.task === taskId && j.status === "ok" && j.cleanAtStart && j.treeSha === treeSha);
@@ -226,13 +226,10 @@ async function mergedTreeChecksRun(t) {
 /** Действия конвейера: влив в staging — ядро; выкат стенда и прода — модуль release. */
 export const PIPELINE_ACTIONS = ["merge", "deploy-staging", "release"];
 
-/**
- * Станция пройдена, если она есть и done. Станции нет — она снята как ненужная (stagesOf отбрасывает optional),
- * значит влив не блокирует. Иначе карточка говорит «регресс пройден», а preflight красит влив красным.
- */
-export const stageSatisfied = (stages, id) => {
-    const s = (stages || []).find((x) => x && x.id === id);
-    return s ? !!s.done : true;
+/** Допуск опирается на явный вердикт, а не список отрисованных станций. */
+export const stageSatisfied = (results, id) => {
+    const outcome = (results || []).find((x) => x && x.id === id)?.outcome;
+    return ["passed", "not_required", "overridden"].includes(outcome);
 };
 export const releaseAction = (action) => action === "deploy-staging" || action === "release";
 
@@ -240,7 +237,67 @@ export const releaseAction = (action) => action === "deploy-staging" || action =
  * Проверки перед действием конвейера → { checks, ok, trees, pl }: ok — ни одна проверка не false (null — предупреждение).
  * Идёт с приоритетом git: человек ждёт ответа на нажатие, фоновые git-команды снимка подождут.
  */
-export const preflight = (action, slotKey, opt = {}) => withGitPriority(() => preflightRun(action, slotKey, opt));
+const oid = (s) => typeof s === "string" && /^[0-9a-f]{40}$/.test(s);
+const ref = (cwd, name) => git(cwd, ["rev-parse", "--verify", name + "^{commit}"]);
+const latestStand = () => (jobList() || []).findLast(j => j.task === "deploy-staging");
+
+export function releaseAcceptance(rows) {
+    const entries = accAll();
+    const decisions = rows ?? (enabled("accept") ? accWaves().map(t => ({ tag: t.tag, verdict: entries[accKey(t)]?.verdict })) : []);
+    const rejected = decisions.filter(d => d.verdict === "rejected").map(d => d.tag);
+    const accepted = decisions.filter(d => d.verdict === "accepted").length;
+    return { rejected, accepted, total: decisions.length };
+}
+
+export function assertNoRejectedStand() {
+    const { rejected } = releaseAcceptance();
+    if (rejected.length) throw Error("Выкат запрещён: отклонена приёмка " + rejected.join(", "));
+}
+
+export function sameActionPin(a, b) {
+    return !!a && !!b && a.source === b.source && a.base === b.base && a.branch === b.branch && a.stand === b.stand;
+}
+
+/** Снимок допустимых входов: ссылки веток не подставляются в команды выполнения. */
+export async function actionPin(action, slotKey) {
+    const stage = await ref(MAIN, "refs/heads/staging");
+    if (!stage.ok || !oid(stage.out)) return null;
+    if (action === "deploy-staging") return { source: stage.out };
+    if (action === "release") {
+        const main = await ref(MAIN, "refs/heads/main"), stand = latestStand();
+        return main.ok && oid(main.out) && stand?.status === "ok" && stand.deployedCommit === stage.out
+            ? { source: stage.out, base: main.out, stand: stand.id } : null;
+    }
+    if (action !== "merge") return null;
+    const [checkout, branchNow] = await Promise.all([ref(MAIN, "HEAD"), git(MAIN, ["branch", "--show-current"])]);
+    if (!checkout.ok || checkout.out !== stage.out || !branchNow.ok || branchNow.out !== "staging") return null;
+    const slot = treeByKey(slotKey);
+    if (!slot) return null;
+    const head = await ref(slot.path, "HEAD"), branch = await git(slot.path, ["branch", "--show-current"]);
+    if (!head.ok || !oid(head.out) || !branch.ok || !branch.out || ["main", "staging"].includes(branch.out)) return null;
+    const live = await ref(MAIN, "refs/heads/" + branch.out);
+    return live.ok && live.out === head.out ? { source: head.out, base: stage.out, branch: branch.out } : null;
+}
+
+export async function assertActionPin(action, slotKey, pin, read = actionPin) {
+    if (!sameActionPin(pin, await read(action, slotKey)))
+        throw Error("Коммит, база или выкат стенда изменились. Откройте проверку заново.");
+}
+
+export const preflight = (action, slotKey, opt = {}) => withGitPriority(async () => {
+    if (releaseAction(action) && !enabled("release")) return preflightRun(action, slotKey, opt);
+    const pin = await actionPin(action, slotKey);
+    const p = await preflightRun(action, slotKey, opt);
+    if (!sameActionPin(pin, await actionPin(action, slotKey))) {
+        const detail = action === "release"
+            ? "Нужен успешный выкат текущего SHA на стенд. После обновления повторите выкат и приёмку."
+            : "Не удалось подтвердить неизменность коммитов. Откройте проверку заново.";
+        p.checks.push(chk("pin", false, "Подтверждённая версия", detail));
+        return { ...p, ok: false, pin: null };
+    }
+    p.checks.push(chk("pin", true, "Код: " + pin.source.slice(0, 12) + (pin.base ? " · база: " + pin.base.slice(0, 12) : "")));
+    return { ...p, pin };
+});
 
 /**
  * Гарды зелёные на коде с отпечатком fp: каждый гард проекта прошёл на этом коде (или на дереве поезда).
@@ -320,25 +377,26 @@ async function preflightRun(action, slotKey, opt = {}) {
             }
         }
         {
-            const st = snapNow() && snapNow().trees.find((x) => x.key === slotKey), rg = st && (st.stages || []).find((x) => x.id === "regress");
+            const st = snapNow() && snapNow().trees.find((x) => x.key === slotKey), rg = st?.stationResults?.find((x) => x.id === "regress");
+            const current = !!(t?.exists && st?.fp && st.fp === await codeFp(t.path, true));
             if (t?.exists) {
-                const current = st && st.fp === await codeFp(t.path, true);
                 for (const id of PROJECT.stations.beforeBuild) {
-                    const station = st?.stages?.find(x => x.id === id);
-                    c.push(chk(id, !!(current && station?.done), TASKS[id].label, current ? station?.hint || "нужна проверка" : "Код изменился после снимка. Дождитесь обновления проверок"));
+                    const station = st?.stationResults?.find(x => x.id === id);
+                    c.push(chk(id, current && stageSatisfied(st.stationResults, id), TASKS[id].label,
+                        current ? station?.hint || "нужна проверка" : "Код изменился после снимка. Дождитесь обновления проверок"));
                 }
                 for (const id of ["build", "tests"]) {
-                    const station = st?.stages?.find(x => x.id === id);
-                    c.push(chk(id, !!current && stageSatisfied(st.stages, id), id === "tests" ? "актуальные тесты слота" : "актуальная сборка слота",
+                    const station = st?.stationResults?.find(x => x.id === id);
+                    c.push(chk(id, current && stageSatisfied(st.stationResults, id), id === "tests" ? "актуальные тесты слота" : "актуальная сборка слота",
                         current ? station?.hint || "обновите проверки" : "Код изменился после снимка. Дождитесь обновления проверок"));
                 }
             }
-            // Станции нет в списке — значит, она снята как «проверять нечего» (stagesOf отбрасывает optional).
-            // Раньше preflight требовал станцию и красил влив красным, хотя карточка уже говорила «регресс пройден».
-            const rgDone = stageSatisfied(st && st.stages, "regress");
-            c.push(chk("regress", rgDone, "регресс по тронутым путям пройден (или снят вручную)", rg && !rg.done ? rg.hint : !rg ? "станции нет: тронутые пути не задевают соседей" : ""));
-            const rw = st && (st.stages || []).find((x) => x.id === "review");
-            let rwDone = stageSatisfied(st && st.stages, "review") && !!st && st.reviewDocs != null && st.reviewDocs === await reviewDocs(t.path);
+            const rgDone = current && stageSatisfied(st?.stationResults, "regress");
+            c.push(chk("regress", rgDone, "регресс по тронутым путям пройден (или снят вручную)", rgDone ? "" : rg?.hint || "нет результата регресса"));
+            const rw = st?.stationResults?.find((x) => x.id === "review");
+            let rwDone = current && stageSatisfied(st?.stationResults, "review") && !!st && st.reviewDocs != null && st.reviewDocs === await reviewDocs(t.path);
+            if (rwDone && rw?.outcome === "overridden")
+                rwDone = !!st.manualReviewStamp && st.manualReviewStamp === await manualReviewStamp(t.path);
             const reviewed = st?.review?.jobId && jobList().find(j => j.id === st.review.jobId);
             if (rwDone && reviewed?.audit) {
                 const file = st.train ? wagonPlanFile(st,st.wagon) : planFileOf(st);
@@ -348,6 +406,7 @@ async function preflightRun(action, slotKey, opt = {}) {
             if (factory("proof")) {
                 let proof = "", why = "";
                 try {
+                    if (st?.reviewProofIssue) throw Error(st.reviewProofIssue);
                     if (!st || !rwDone) throw Error("Нет актуального ревью");
                     const file = st.train ? wagonPlanFile(st,st.wagon) : planFileOf(st);
                     proof = await attest({data:DATA,t:st,file,review:reviewed,jobs:jobList(),read:readLog,scope:await reviewScope(st,file)});
@@ -360,13 +419,13 @@ async function preflightRun(action, slotKey, opt = {}) {
                     chk(
                         "review",
                         rwDone,
-                        "независимое ревью «ЗА» на нынешнем коде (или принято вручную)",
+                        factory("proof") ? "независимое ревью 12/12 с вердиктом «ЗА» на текущем коде" : "независимое ревью «ЗА» на нынешнем коде (или принято вручную)",
                         rw && !rw.done
                             ? st.review && st.review.verdict
                                 ? "ревьюер: " + st.review.verdict + (st.review.fresh ? "" : ", код с тех пор менялся")
                                 : "ревью ещё не было: «▶ Ревью» на линии слота"
                             : !rw
-                              ? "станции нет: ревью не требуется"
+                              ? "нет результата ревью"
                               : "",
                     ),
                 );
@@ -440,20 +499,11 @@ async function preflightRun(action, slotKey, opt = {}) {
             ),
         );
         if (enabled("accept")) {
-            const ws = accWaves(),
-                okN = ws.filter((t) => (accEntry(accKey(t)) || {}).verdict === "accepted").length,
-                bad = ws.filter((t) => (accEntry(accKey(t)) || {}).verdict === "rejected").map((t) => t.tag);
-            c.push(
-                chk(
-                    "accept",
-                    ws.length && okN === ws.length ? true : null,
-                    ws.length
-                        ? `приёмка на стенде: принято ${okN} из ${ws.length} волн` +
-                              (bad.length ? `; НЕ приняты: ${bad.join(", ")}` : "") +
-                              (okN < ws.length ? " — выкат без полной приёмки на ваше решение" : "")
-                        : "волн, ждущих приёмки, нет",
-                ),
-            );
+            const { rejected, accepted, total } = releaseAcceptance();
+            c.push(chk("accept", rejected.length ? false : total > 0 && accepted === total ? true : null,
+                total ? `приёмка на стенде: принято ${accepted} из ${total} волн` : "волн, ждущих приёмки, нет",
+                rejected.length ? "Выкат запрещён: отклонена приёмка " + rejected.join(", ") :
+                    accepted < total ? "Нет полной приёмки в панели; требуется ручное подтверждение на стенде." : ""));
         }
         const p = PROJECT.release.prod;
         c.push(
@@ -473,15 +523,6 @@ async function preflightRun(action, slotKey, opt = {}) {
     return { checks: c, ok: c.every((x) => x.ok !== false), trees, pl };
 }
 
-/** Шаг после влива: записать sha merge-коммита в задачу (job.mergeSha[branch]) — по нему приёмка и выкат узнают волну. */
-export const mergeShaStep = (branch, cwd = MAIN) => ({ show: "merge-коммит " + branch, cwd, js: async (w, job) => {
-        const r = await git(cwd, ["rev-parse", "HEAD"]), sha = r.ok ? String(r.out || "").trim() : "";
-        if (/^[0-9a-f]{40}$/.test(sha)) {
-            (job.mergeSha ||= {})[branch] = sha;
-            w("merge-коммит " + branch + ": " + sha + "\n");
-        }
-    } });
-
 export const mergeAbortStep = (cwd) => ({ cmd: "git", args: ["merge", "--abort"], show: "git merge --abort", cwd });
 /**
  * Что вливать: проверенный sha, если он есть, иначе имя ветки. Автовлив передаёт sha, на котором станции зелёные:
@@ -493,12 +534,20 @@ export const mergeTarget = (branch, sha = "") => (/^[0-9a-f]{40}$/.test(String(s
  * Рецепт задачи раннера для действия конвейера → { cwd, label, lane, treeKey, steps } или null (действия нет: модуль
  * release выключен, команда не задана, нет прод-ветки). Влив и выкат — дорожка ops, по одному за раз.
  */
-export function recipe(action, { slotKey, branch, sha = "" }) {
+async function cleanHead(cwd, branch, commit) {
+    const [head, current, status] = await Promise.all([
+        ref(cwd, "HEAD"), git(cwd, ["branch", "--show-current"]), git(cwd, ["status", "--porcelain", "--untracked-files=no"]),
+    ]);
+    if (!head.ok || head.out !== commit || !current.ok || current.out !== branch || !status.ok || status.out)
+        throw Error("Рабочая папка не соответствует проверенному коммиту.");
+}
+
+export function recipe(action, { slotKey, branch, sha = "", pin = null }) {
     if (releaseAction(action) && !enabled("release"))
         return null;
     if (action === "merge") {
         const msg = trainMergeNote(slotKey, branch) || `merge: ${branch}`;
-        const what = mergeTarget(branch, sha);
+        const what = mergeTarget(branch, pin?.source || sha);
         return {
             cwd: MAIN,
             label: `Влить ${branch} в staging`,
@@ -509,12 +558,29 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
                     cmd: "git",
                     args: ["merge", "--no-ff", what, "-m", msg],
                     requireBase: what,
+                    verifyPin: async () => {
+                        await assertActionPin(action, slotKey, pin);
+                        const slot = treeByKey(slotKey);
+                        const src = await git(slot.path, ["status", "--porcelain", "--untracked-files=normal"]);
+                        if (!src.ok || src.out) throw Error("Рабочая папка слота изменилась после проверки.");
+                        await assertActionPin(action, slotKey, pin);
+                        await cleanHead(MAIN, "staging", pin.base);
+                    },
+                    afterSuccess: async (w, job) => {
+                        const result = await ref(MAIN, "HEAD");
+                        const parents = result.ok && await git(MAIN, ["show", "-s", "--format=%P", result.out]);
+                        if (!parents?.ok || parents.out !== pin.base + " " + pin.source)
+                            throw Error("Влив вернул неожиданный результат. Проверьте staging вручную; повтор не запущен.");
+                        await cleanHead(MAIN, "staging", result.out);
+                        job.mergeSha = { ...(job.mergeSha || {}), [branch]: result.out };
+                        w("merge-коммит " + branch + ": " + result.out + "\n");
+                    },
                     ...(factory("proof") ? {verifyProof:async () => {
                         const t = snapNow()?.trees.find(x => x.key === slotKey);
                         if (!t || t.branch !== branch) throw Error("Сменилась ветка слота");
                         const head = await git(t.path,["rev-parse","HEAD"]);
                         const live = await git(t.path,["branch","--show-current"]);
-                        if (!head.ok || live.out !== branch || (sha && sha !== head.out)) throw Error("Изменился проверяемый коммит");
+                        if (!head.ok || live.out !== branch || (what !== head.out)) throw Error("Изменился проверяемый коммит");
                         const file = t.train ? wagonPlanFile(t,t.wagon) : planFileOf(t);
                         const jobs = jobList(), review = jobs.findLast(j => j.tree === slotKey && j.task === "review");
                         if (!review || review.id !== t.review?.jobId) throw Error("Ревью обновилось в очереди");
@@ -528,7 +594,6 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
                     env: { GIT_TRACE2_PERF: path.join(DATA, "logs", "git-merge-perf-" + Date.now() + ".txt") },
                     onFail: mergeAbortStep(MAIN),
                 },
-                mergeShaStep(branch),
             ],
         };
     }
@@ -538,8 +603,18 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
             return null;
         // Сначала пуш staging в интеграционную ветку проекта: команда выката стенда берёт код оттуда.
         return { cwd: MAIN, label: "Выкат staging на стенд", lane: "ops", treeKey: "orchestrator-staging", steps: [
-                { cmd: "git", args: ["push", REMOTE, "staging:" + upName(UP_STAGING)], show: "git push " + REMOTE + " staging:" + upName(UP_STAGING), cwd: MAIN },
-                { text: run, show: run, cwd: MAIN },
+                { cmd: "git", args: ["push", REMOTE, (pin?.source || "staging") + ":" + (pin ? "refs/heads/" : "") + upName(UP_STAGING)],
+                    show: "git push " + REMOTE + " staging:" + upName(UP_STAGING), cwd: MAIN, verifyPin: async () => {
+                        await assertActionPin(action, slotKey, pin);
+                        await cleanHead(MAIN, "staging", pin.source);
+                    } },
+                { text: run, show: run, cwd: MAIN, env: { DISPATCHER_DEPLOY_SHA: pin?.source || "" },
+                    verifyPin: () => cleanHead(MAIN, "staging", pin.source),
+                    afterSuccess: async (w, job) => {
+                        await cleanHead(MAIN, "staging", pin.source);
+                        job.deployedCommit = pin.source;
+                        w("Стенд: " + pin.source + "\n");
+                    } },
             ] };
     }
     if (action === "release") {
@@ -551,12 +626,14 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
         };
         if (!UP_MAIN)
             return null;
-        const upMain = upName(UP_MAIN), prod = PROJECT.release.prod;
+        const upMain = upName(UP_MAIN), prod = PROJECT.release.prod, source = pin?.source || "staging";
         const after = [];
+        const verifyProd = (job) => cleanHead(MAIN_WT, "main", job.mainSha);
         if (prod.run)
-            after.push({ text: prod.run, show: prod.run + "   ← выкат прода", cwd: MAIN_WT });
+            after.push({ text: prod.run, show: prod.run + "   ← выкат прода", cwd: MAIN_WT, verifyPin: verifyProd,
+                env: { DISPATCHER_DEPLOY_SHA: pin?.source || "" } });
         if (prod.verify)
-            after.push({ text: prod.verify, show: prod.verify + "   ← проверка после выката", cwd: MAIN_WT });
+            after.push({ text: prod.verify, show: prod.verify + "   ← проверка после выката", cwd: MAIN_WT, verifyPin: verifyProd });
         // Порядок шагов: fetch → обе проверки предков → влив → сверка деревьев → пуш → команды прода. Любой красный шаг
         // до пуша оставляет прод-ветку нетронутой; сверка деревьев ловит влив, который принёс не то, что было в staging.
         return {
@@ -566,13 +643,18 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
             treeKey: "orchestrator-main",
             steps: [
                 { cmd: "git", args: ["fetch", REMOTE], show: "git fetch " + REMOTE, cwd: MAIN_WT },
+                { show: "сверка подтверждённого выката", cwd: MAIN_WT, js: async () => {
+                    await assertActionPin(action, slotKey, pin);
+                    assertNoRejectedStand();
+                    await cleanHead(MAIN_WT, "main", pin.base);
+                } },
                 {
                     show: "проверка: " + UP_MAIN + " — предок staging",
                     cwd: MAIN_WT,
                     js: async (w) => {
                         await mustBe(
                             MAIN_WT,
-                            ["merge-base", "--is-ancestor", UP_MAIN, "staging"],
+                            ["merge-base", "--is-ancestor", UP_MAIN, source],
                             (r) => r.ok,
                             UP_MAIN +
                                 " ушла вперёд staging (правка мимо staging?). Сначала влейте main в staging и заново проверка.",
@@ -586,7 +668,7 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
                     js: async (w) => {
                         await mustBe(
                             MAIN_WT,
-                            ["merge-base", "--is-ancestor", "main", "staging"],
+                            ["merge-base", "--is-ancestor", pin?.base || "main", source],
                             (r) => r.ok,
                             "main не предок staging.",
                         );
@@ -595,23 +677,32 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
                 },
                 {
                     cmd: "git",
-                    args: ["merge", "--no-ff", "staging", "-m", "release: staging -> main"],
+                    args: ["merge", "--no-ff", source, "-m", "release: staging -> main"],
                     show: 'git merge --no-ff staging -m "release: staging -> main"',
                     cwd: MAIN_WT,
+                    verifyPin: async () => {
+                        await assertActionPin(action, slotKey, pin);
+                        assertNoRejectedStand();
+                        await cleanHead(MAIN_WT, "main", pin.base);
+                    },
                 },
                 {
                     show: "проверка: дерево main = дерево staging",
                     cwd: MAIN_WT,
-                    js: async (w) => {
-                        const [a, b] = await Promise.all([
-                            git(MAIN_WT, ["rev-parse", "HEAD^{tree}"]),
-                            git(MAIN_WT, ["rev-parse", "staging^{tree}"]),
+                    js: async (w, job) => {
+                        const head = await ref(MAIN_WT, "HEAD");
+                        const [a, b, parents] = await Promise.all([
+                            git(MAIN_WT, ["rev-parse", head.out + "^{tree}"]),
+                            git(MAIN_WT, ["rev-parse", source + "^{tree}"]),
+                            git(MAIN_WT, ["show", "-s", "--format=%P", head.out]),
                         ]);
-                        if (!a.ok || a.out !== b.out)
+                        if (!head.ok || !oid(head.out) || !parents.ok || parents.out !== pin.base + " " + source ||
+                            !a.ok || !b.ok || a.out !== b.out)
                             throw new Error(
                                 `деревья РАЗНЫЕ (${a.out.slice(0, 8)} ≠ ${b.out.slice(0, 8)}). Пуш НЕ сделан. Локальный main ` +
                                     `в ${fwd(MAIN_WT)} теперь впереди ${UP_MAIN} — разберитесь руками до следующего выката.`,
                             );
+                        job.mainSha = head.out;
                         w(`дерево ${a.out.slice(0, 10)} совпало\n`);
                     },
                 },
@@ -629,10 +720,12 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
                     js: (w, job) =>
                         pushMainRetry(w, {
                             push: async () => {
+                                assertNoRejectedStand();
+                                await cleanHead(MAIN_WT, "main", job.mainSha);
                                 let out = "";
                                 const code = await spawnStep(
                                     job,
-                                    { cmd: "git", args: ["push", REMOTE, "main:" + upMain], cwd: MAIN_WT },
+                                    { cmd: "git", args: ["push", REMOTE, job.mainSha + ":refs/heads/" + upMain], cwd: MAIN_WT },
                                     (s) => {
                                         out += s;
                                         w(s);
@@ -640,15 +733,12 @@ export function recipe(action, { slotKey, branch, sha = "" }) {
                                 );
                                 return { code, out };
                             },
-                            localSha: async () => (await git(MAIN_WT, ["rev-parse", "main"])).out,
+                            localSha: async () => job.mainSha,
                             remoteSha: async () => {
                                 const r = await git(MAIN_WT, ["ls-remote", REMOTE, "refs/heads/" + upMain], 60000);
                                 return r.ok ? r.out.split(/\s+/)[0] || "" : null;
                             },
                             cancelled: () => !!job.cancelled,
-                        }).then(async (r) => {
-                            job.mainSha = (await git(MAIN_WT, ["rev-parse", "main"])).out.trim() || null;
-                            return r;
                         }),
                 },
                 ...after,
@@ -972,14 +1062,23 @@ export function trainRemoteCmd(keys) {
  * гоняет проверки. Отпечатки кода веток и дерево staging запоминаются: по ним trainValid решает, годен ли зелёный итог.
  */
 export async function startTrainRun(keys, why) {
-    const t0 = keys.map((k) => treeByKey(k)), fps = {};
-    for (const t of t0)
+    const t0 = keys.map((k) => treeByKey(k)), fps = {}, pins = {};
+    const base = await ref(MAIN, "refs/heads/staging");
+    const baseTree = base.ok && await git(MAIN, ["rev-parse", base.out + "^{tree}"]);
+    if (!base.ok || !oid(base.out) || !baseTree?.ok) throw Error("Не удалось закрепить staging для поезда.");
+    for (const t of t0) {
+        if (!t) throw Error("Слота состава больше нет.");
+        const pin = await actionPin("merge", t.key);
+        if (!pin || pin.base !== base.out || t.branch !== pin.branch) throw Error(t.tag + ": состав изменился.");
         fps[t.key] = await codeFp(t.path, true);
+        await cleanHead(t.path, pin.branch, pin.source);
+        pins[t.key] = pin;
+    }
     const steps = [];
     if (!fs.existsSync(path.join(REG_TRAIN_DIR, ".git")))
-        steps.push({ cmd: "git", args: ["worktree", "add", "--detach", REG_TRAIN_DIR, "staging"], show: "git worktree add regress-train (папка поезда)", cwd: MAIN });
+        steps.push({ cmd: "git", args: ["worktree", "add", "--detach", REG_TRAIN_DIR, base.out], show: "git worktree add regress-train (папка поезда)", cwd: MAIN });
     steps.push({ cmd: "git", args: [...SAFE_GIT, "merge", "--abort"], show: "git merge --abort (если прошлая проба оборвалась посреди слияния)", cwd: REG_TRAIN_DIR, ignore: true });
-    steps.push({ cmd: "git", args: [...SAFE_GIT, "checkout", "-q", "--detach", "-f", "staging"], show: "git checkout --detach staging (папка поезда = нынешний staging)", cwd: REG_TRAIN_DIR });
+    steps.push({ cmd: "git", args: [...SAFE_GIT, "checkout", "-q", "--detach", "-f", base.out], show: "git checkout --detach staging (папка поезда = нынешний staging)", cwd: REG_TRAIN_DIR });
     steps.push({ cmd: "git", args: [...SAFE_GIT, "clean", "-fdq"], show: "git clean -fdq (следы прошлого состава)", cwd: REG_TRAIN_DIR, ignore: true });
     // Слияние веток агентов — с выключенными хуками и rerere (SAFE_GIT) и --end-of-options: имя ветки не станет флагом.
     for (const t of t0)
@@ -991,12 +1090,18 @@ export async function startTrainRun(keys, why) {
                 "--no-ff",
                 "--no-edit",
                 "-m",
-                "train: " + t.branch,
+                trainMergeNote(t.key, t.branch) || "merge: " + t.branch,
                 "--end-of-options",
-                t.branch,
+                pins[t.key].source,
             ],
             show: "git merge --no-ff " + t.branch + " (" + t.tag + "; хуки и rerere выключены)",
             cwd: REG_TRAIN_DIR,
+            afterSuccess: async (w, job) => {
+                const merge = await ref(REG_TRAIN_DIR, "HEAD");
+                if (!merge.ok || !oid(merge.out)) throw Error("Не удалось закрепить merge-коммит состава.");
+                (job.trainMerges ||= {})[t.branch] = merge.out;
+                job.trainHead = merge.out;
+            },
         });
     const checks = trainChecks(keys), what = checks.map((x) => x.task + (x.input ? " " + x.input.slice(0, 40) : "")).join("; ") || "проверок нет";
     // Есть удалённые машины — поезд встаёт в дорожку своей первой проверки и берёт место той же очередью, что задачи
@@ -1032,6 +1137,11 @@ export async function startTrainRun(keys, why) {
         const st = stepOfTask(TASKS[x.task], REG_TRAIN_DIR, x.input);
         steps.push({ ...st, on: "here", show: st.show + " (" + TASKS[x.task].label + ")" });
     }
+    steps.push({ show: "проверки не меняли подготовленный состав", cwd: REG_TRAIN_DIR, js: async (w, job) => {
+        const head = await ref(REG_TRAIN_DIR, "HEAD"), st = await git(REG_TRAIN_DIR, ["status", "--porcelain", "--untracked-files=no"]);
+        if (!head.ok || head.out !== job.trainHead || !st.ok || st.out) throw Error("Проверки изменили подготовленный состав.");
+        job.trainChecked = true;
+    } });
     const job = await enqueue({
         treeKey: "orchestrator-staging",
         cwd: MAIN,
@@ -1042,7 +1152,7 @@ export async function startTrainRun(keys, why) {
         steps,
         extra: { train: true, affectedPlans: trainTasks(keys), auto: true, by: "поезд влива", services: true },
     });
-    S.train.runs.push({ id: job.id, keys, why, fps, staging: stagingTreeSha(), at: Date.now() });
+    S.train.runs.push({ id: job.id, keys, why, fps, pins, base: base.out, staging: baseTree.out, at: Date.now() });
     S.train.status = "run";
     saveTrain();
     logEvent("train.run", { id: job.id, keys, why });
@@ -1136,8 +1246,47 @@ export async function trainValid() {
         if (await codeFp(t.path, true) !== (r.fps || {})[k])
             return { ok: false, why: t.tag + ": код менялся после проверки поезда" };
     }
-    return { ok: true, keys: r.keys };
+    const job = (jobList() || []).find((j) => j.id === r.id);
+    if (!oid(r.base) || !job?.trainChecked || !oid(job.trainHead) || !job.trainMerges ||
+        !(await ref(MAIN, "refs/heads/staging")).ok)
+        return { ok: false, why: "Нет подтверждённых SHA состава — проверьте поезд заново." };
+    for (const k of r.keys || []) {
+        const p = r.pins?.[k];
+        if (!p || !sameActionPin(p, await actionPin("merge", k)) || !oid(job.trainMerges[p.branch]))
+            return { ok: false, why: k + ": состав изменился после проверки поезда." };
+    }
+    return { ok: true, keys: r.keys, runId: r.id, base: r.base, head: job.trainHead, mergeSha: job.trainMerges };
 }
+
+export function trainLandingSteps(v) {
+    const verifyPin = async () => {
+        await cleanHead(MAIN, "staging", v.base);
+        const live = await trainValidForLanding(v.runId);
+        if (!live || live.head !== v.head || live.base !== v.base) throw Error("Проверенный состав поезда изменился.");
+        await cleanHead(MAIN, "staging", v.base);
+    };
+    return [{
+        cmd: "git", args: ["merge", "--ff-only", v.head], cwd: MAIN, verifyPin, show: "git merge --ff-only " + v.head,
+        branches: Object.keys(v.mergeSha),
+        afterSuccess: async (w, job) => {
+            await cleanHead(MAIN, "staging", v.head);
+            job.mergeSha = { ...v.mergeSha };
+            for (const [branch, sha] of Object.entries(v.mergeSha)) w("merge-коммит " + branch + ": " + sha + "\n");
+        },
+    }];
+}
+
+async function trainValidForLanding(runId) {
+    // Пока merge в очереди, состояние поезда «merging». Сам прогон должен остаться тем же.
+    const run = S.train?.runs?.find((r) => r.id === runId), job = (jobList() || []).find((j) => j.id === runId);
+    if (S.train?.green !== runId || !run || !job?.trainChecked || !oid(job.trainHead)) return null;
+    for (const key of run.keys) {
+        const p = run.pins?.[key], t = treeByKey(key);
+        if (!p || !t || !sameActionPin(p, await actionPin("merge", key)) || await codeFp(t.path, true) !== run.fps[key]) return null;
+    }
+    return { base: run.base, head: job.trainHead };
+}
+
 
 export function trainPublic(epic) {
     const cand = trainCandidates(epic);

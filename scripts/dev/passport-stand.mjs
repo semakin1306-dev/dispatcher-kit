@@ -4,6 +4,7 @@
 //   node scripts/dev/stand-facts.mjs [--write] [--json]
 // factsCmd — команда проекта, печатающая JSON фактов; запускается как есть (может быть ssh-командой).
 import "./select-project.mjs";
+import { childEnv } from "./runtimes/child-env.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -18,7 +19,7 @@ const cfg = (PROJECT.release && PROJECT.release.stand) || {};
 const facts = { ...(cfg.facts && typeof cfg.facts === "object" ? cfg.facts : {}) };
 const notes = [];
 if (cfg.factsCmd) {
-    const r = spawnSync("bash", ["-lc", String(cfg.factsCmd)], { encoding: "utf8", timeout: 120000 });
+    const r = spawnSync("bash", ["-lc", String(cfg.factsCmd)], { encoding: "utf8", timeout: 120000, env: childEnv("job") });
     if (r.status === 0 && String(r.stdout || "").trim()) {
         try {
             const o = JSON.parse(r.stdout);

@@ -135,7 +135,8 @@ function kindWhy(ctx, s) {
   if (!orch && /\bgit\s+commit\s+(?:-F|--file\b)/.test(s))
     return "коммит через файл в оболочке не распознан. В папке слота передай тему и абзацы отдельными -m в одинарных кавычках"
   if (/\bgit\s+commit\b/.test(s)) return orch ? WHY.commitOrch : WHY.commitSlot
-  if (/\bgit\s+(merge|rebase|reset|clean|switch|checkout|worktree|tag|remote|config|cherry-pick|revert|am|apply|pull|fetch|stash)\b|\bgit\s+branch\s+-[dDmM]/.test(s)) return WHY.history
+  if (/\bgit\s+apply\b/.test(s)) return "Патч требует проверки путей. Оркестратор может запросить применение через git -C /папка-слота apply /tmp/правка.patch отдельной командой."
+  if (/\bgit\s+(merge|rebase|reset|clean|switch|checkout|worktree|tag|remote|config|cherry-pick|revert|am|pull|fetch|stash)\b|\bgit\s+branch\s+-[dDmM]/.test(s)) return WHY.history
   if (/\b(ssh|scp|sftp|rsync|pm2|gh|docker|systemctl|sudo|shutdown|reboot|netsh|reg|schtasks|choco|winget)(\.exe)?\b/i.test(s)) return WHY.machines
   if (/\b(taskkill|Stop-Process|pkill|killall)\b|\bkill\s+-/i.test(s)) return WHY.kill
   if (/\|\s*(sh|bash|zsh|powershell|pwsh|cmd)\b/i.test(s) || /\b(curl|wget|iwr|Invoke-WebRequest)\b.*\|\s*\S/i.test(s)) return WHY.pipe
@@ -210,6 +211,32 @@ export function readDecision(ctx, p) {
   return g ? { deny: "чтение закрыто конфигом проекта (deny.read: «" + g + "»)" } : "allow"
 }
 
+// git apply без индекса — правка рабочего дерева. Содержимое внешнего
+// файла может измениться до запуска, поэтому авторазрешение не выдаём.
+function patchRequest(ctx, command) {
+  if (ctx.role !== "orch" || !ctx.patchFiles) return null
+  const raw = String(command || "").trim()
+  const cmd = /^\/bin\/bash -lc '([^'\n]+)'$/.exec(raw)?.[1] || raw
+  const match = /^git -C (\/[\w./-]+) apply(?: --whitespace=error)? (\/[\w./-]+\.patch)$/.exec(cmd)
+  if (!match) return null
+  const [, dir, file] = match
+  const deny = ctx.project?.deny || {}
+  if (guardedBash(ctx, cmd) || ruleHit(deny.commands, bareCmd(cmd)) || runsTask(ctx, bareCmd(cmd))) return null
+  if (!ctx.tmp?.some(t => under(file, normPath(t))) || file.includes("/../") || readDecision(ctx, file) !== "allow")
+    return { deny: "Требуется доступный файл патча во временной папке" }
+  try {
+    const files = ctx.patchFiles(dir, file)
+    if (!files.length) return { deny: "Проверь слот своего эпика, ветку и состав патча" }
+    for (const name of files) {
+      if (editDecision({ ...ctx, roots: [dir] }, dir + "/" + name) !== "allow" || hitGlob(ctx.project?.protected, name) || hitGlob(deny.read, name))
+        return { deny: WHY.protected + " (" + name + ")" }
+    }
+    return { ask: "Применить патч в " + dir + "? " + files.join(", ") }
+  } catch {
+    return { deny: "Не удалось проверить пути патча. Разрешены только изменения существующих обычных файлов." }
+  }
+}
+
 /**
  * Решение PreToolUse-хука: Claude Code спрашивает хук о каждом вызове инструмента, в том числе о том, который его
  * собственные `permissions.allow` пропустили бы без вопроса. Опора — та же политика, что у карточки разрешения.
@@ -219,6 +246,8 @@ export function readDecision(ctx, p) {
 export function hookDecision(ctx, req) {
   const kind = req && req.kind
   if (kind === "bash") {
+    const patch = patchRequest(ctx, req.command)
+    if (patch) return patch
     if (ctx.role === "slot" && ctx.selfCommit) {
       const c = commitCmdShape(req.command); if (!c.ok) return { deny: "Коммит не пропущен диспетчерской: " + c.why + ". Исправь и повтори (навык slot-commit)." }
     }
@@ -246,6 +275,10 @@ export function hookDecision(ctx, req) {
  * Без полных разрешений остальное — человеку (null).
  */
 export function decide(ctx, req) {
+  if (req?.kind === "bash") {
+    const patch = patchRequest(ctx, req.command)
+    if (patch) return patch.deny ? patch : null
+  }
   const kind = req && req.kind
   if (kind === "bash" && ctx.role === "slot" && ctx.selfCommit) {
     const c = commitCmdShape(req.command); if (!c.ok) return { deny: "Коммит не пропущен диспетчерской: " + c.why + ". Исправь и повтори (навык slot-commit)." }
@@ -257,6 +290,16 @@ export function decide(ctx, req) {
     if (bashAllowed(ctx, req.command)) return "allow"
     const why = bashDenyWhy(ctx, req.command)
     return why ? { deny: why } : "allow"
+  }
+  if (kind === "edit" && req.input?.files) {
+    const paths = req.input.files
+    if (!Array.isArray(paths) || !paths.length || req.path) return null
+    for (const file of paths) {
+      if (typeof file !== "string" || !file.trim() || file.replaceAll("\\","/").split("/").includes("..")) return null
+      const result = editDecision(ctx,file)
+      if (result !== "allow") return result
+    }
+    return "allow"
   }
   if (kind === "write" || kind === "edit") return editDecision(ctx, req.path)
   if (kind === "read" || kind === "search") return readDecision(ctx, req.path)

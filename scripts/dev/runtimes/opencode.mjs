@@ -1,3 +1,4 @@
+import { childEnv } from "./child-env.mjs"
 // runtimes/opencode.mjs — адаптер opencode CLI на `opencode run --format json`: флаги запуска хода, разбор событий JSONL
 // в нормализованные (runtimes/index.mjs), очередь сообщений между ходами, прерывание, своя запись истории ходов, разовый
 // запуск и запреты слота.
@@ -299,7 +300,8 @@ export function start(opts, { spawn, kill = killTree, onEvent, platform = proces
     const args = argv({ model, resume: sessionId, readOnly })
     hist.write({ type: "user", text })
     let proc
-    try { proc = spawn(bin.cmd, [...bin.pre, ...args], { cwd: opts.cwd, windowsHide: true, env: { ...process.env, ...(opts.env || {}) } }) } catch (e) { fail(e); return }
+    const env = childEnv("agent", { runtime: name, extra: opts.env, directNetwork })
+    try { proc = spawn(bin.cmd, [...bin.pre, ...args], { cwd: opts.cwd, windowsHide: true, env }) } catch (e) { fail(e); return }
     const turn = { proc, interrupted: false, grace: null, done: false }
     cur = turn
 

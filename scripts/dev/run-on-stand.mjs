@@ -8,6 +8,7 @@
 //   --dry — показать, что выполнится, ничего не запуская и не сообщая.
 // Команды прод-уровня (release.stand.exec.deny) и многострочные не выполняются — как у кнопки страницы.
 import "./select-project.mjs"; // первым: выбор проекта дома (--project) до загрузки slots.mjs
+import { childEnv } from "./runtimes/child-env.mjs";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,7 +79,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         process.exit(0);
     }
     const code = await new Promise((res) => {
-        const c = spawn(file, args, { stdio: "inherit", windowsHide: true });
+        const c = spawn(file, args, { stdio: "inherit", windowsHide: true, env: childEnv("transport") });
         c.on("error", (e) => {
             console.error("run-on-stand: не удалось запустить " + file + ": " + e.message);
             res(127);

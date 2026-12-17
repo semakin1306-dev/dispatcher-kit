@@ -61,8 +61,9 @@ export function stuckSteps(need, { key = "", fp = "", stuck } = {}) {
 }
 
 export const mergedBranches = (job) => ((job && job.steps) || [])
-    .filter((s) => s && s.cmd === "git" && Array.isArray(s.args) && s.args[0] === "merge" && s.args[1] === "--no-ff")
-    .map((s) => s.branch || s.args[2]).filter((b) => b && !/^[0-9a-f]{40}$/.test(b) && !["staging", "main", "origin/staging"].includes(b));
+    .filter((s) => s && s.cmd === "git" && Array.isArray(s.args) && s.args[0] === "merge")
+    .flatMap((s) => s.args[1] === "--no-ff" ? [s.branch || s.args[2]] : s.args[1] === "--ff-only" && Array.isArray(s.branches) ? s.branches : [])
+    .filter((b) => b && !/^[0-9a-f]{40}$/.test(b) && !["staging", "main", "origin/staging"].includes(b));
 
 // ───────────────────────────── «агент ждёт, а ждать нечего» ─────────────────────────────
 // Агент слота закончил ход словом ЖДУ/ПЕРЕПРОГОН («жду итога прогона»), а по его ветке ничего не идёт и не стоит в очереди:

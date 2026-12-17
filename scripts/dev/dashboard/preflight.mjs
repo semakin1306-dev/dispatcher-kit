@@ -1,3 +1,4 @@
+import { childEnv } from "../runtimes/child-env.mjs";
 // preflight.mjs — проверка окружения до дорогих станций. Ложные красные из истории: `spawn ENOENT` (41 раз),
 // «подготовка не прошла: dk_prepare», «УПЁРЛОСЬ В ПОТОЛОК памяти» (22). Это не код, и тратить 100+ секунд
 // на прогон в сломанном окружении незачем: проверяем инструменты и помечаем такие провалы как инфраструктуру.
@@ -49,7 +50,7 @@ export function distGate({ task = "", distTask = false, buildNeeded = false, bui
 /** Свободное место на диске корня: гигабайты из `df -B1`. Нет замера — null (проверка не блокирует). */
 export function diskNow({ run = null, timeoutMs = 5000 } = {}) {
     const cmd = "df -B1 --output=avail / | tail -1";
-    const r = run ? run(cmd, timeoutMs) : spawnSync("bash", ["-lc", cmd], { encoding: "utf8", timeout: timeoutMs });
+    const r = run ? run(cmd, timeoutMs) : spawnSync("bash", ["-lc", cmd], { encoding: "utf8", timeout: timeoutMs, env: childEnv("job") });
     const out = String((r && r.stdout) || "").trim();
     const n = Number(out);
     return r && r.status === 0 && Number.isFinite(n) ? { freeGB: n / 1e9 } : null;
@@ -67,7 +68,7 @@ export function preflight({ task, runOn = "", run = null, timeoutMs = 15000, dis
     if (runOn && runOn !== "local") return { ok: true, problems: [], probeOut: "на удалённой машине" };
     const r = run
         ? run(PROBE, timeoutMs)
-        : spawnSync("bash", ["-lc", PROBE], { encoding: "utf8", timeout: timeoutMs });
+        : spawnSync("bash", ["-lc", PROBE], { encoding: "utf8", timeout: timeoutMs, env: childEnv("job") });
     const out = String((r && (r.stdout || r.stderr)) || "").trim();
     if (r && r.status === 0) {
         // Место на диске: забитый диск — такой же отказ окружения, как отсутствие pnpm (BL-0007/BL-0020).

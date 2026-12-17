@@ -7,6 +7,7 @@ import "./select-project.mjs"; // первым: выбор проекта дом
 import fs from "node:fs";
 import path from "node:path";
 import { DATA, PORT } from "./dashboard/config.mjs";
+import { readEventJournal } from "./dashboard/event-journal.mjs";
 
 const argv = process.argv.slice(2), val = (k, d) => {
     const i = argv.indexOf(k);
@@ -62,9 +63,7 @@ const treeSha = dep ? String(dep.standSha || dep.treeSha || "").slice(0, 12) : "
 
 const events = (() => {
     try {
-        return fs.readFileSync(path.join(DATA, "events.jsonl"), "utf8").trim().split("\n").slice(-12000).map((l) => {
-            try { return JSON.parse(l); } catch { return null; }
-        }).filter((e) => e && e.at && Date.now() - e.at < SINCE);
+        return readEventJournal(path.join(DATA, "events.jsonl")).rows.slice(-12000).filter((e) => Date.now() - e.at < SINCE);
     }
     catch {
         return [];
@@ -132,8 +131,8 @@ if (JSON_OUT) {
 const P = (s) => console.log(s);
 P("СТЕНД · " + (EPIC || "все эпики") + " · " + hm(Date.now()));
 P("Последний успешный выкат: " + (dep ? hm(depAt) + " " + dep.id + (treeSha ? " · " + treeSha : "") : "нет"));
-if (state.pipeline && state.pipeline.staging)
-    P("staging: " + String(state.pipeline.staging).slice(0, 12) + (treeSha ? " · стенд " + treeSha : ""));
+if (state.pipeline && state.pipeline.stagingTree)
+    P("дерево staging: " + String(state.pipeline.stagingTree).slice(0, 12) + (treeSha ? " · стенд " + treeSha : ""));
 
 const show = (title, list, extra = (r) => "") => {
     if (!list.length) return;
@@ -148,8 +147,8 @@ show("🕸 Устарело: создано до последнего выкат
 show("♻ Дубли (та же команда в другой карточке)", groups.dupe);
 show("🔎 Диагностика (не менять данные; часто уже неактуальна)", groups.diag);
 
-if (dep && state.pipeline && state.pipeline.staging && treeSha && !String(state.pipeline.staging).startsWith(treeSha))
-    P("\n⚠ Стенд отстал от staging: последний выкат " + treeSha + ", staging " + String(state.pipeline.staging).slice(0, 12) + " — сначала выкат.");
+if (dep && state.pipeline && state.pipeline.stagingTree && treeSha && !String(state.pipeline.stagingTree).startsWith(treeSha))
+    P("\n⚠ Стенд отстал от staging: последний выкат " + treeSha + ", staging " + String(state.pipeline.stagingTree).slice(0, 12) + " — сначала выкат.");
 
 P("\nИтог: выполнено " + groups.done.length + " · ждёт " + groups.wait.length + " · упало " + groups.fail.length +
     " · устарело " + groups.stale.length + " · дублей " + groups.dupe.length + " · диагностика " + groups.diag.length + ".");

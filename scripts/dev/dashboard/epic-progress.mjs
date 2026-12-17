@@ -1,6 +1,6 @@
 // epic-progress.mjs — чтение для панели «Ход эпика» и журнала эпика: хвост журнала событий, прогоны и реестр → сводка
 // (epic-progress-rules.mjs). Только по запросу страницы и с кешем.
-import fs from "node:fs";
+import { readEventJournalAsync } from "./event-journal.mjs";
 import { EVENTS_JSONL } from "./config.mjs";
 import { jobList } from "./jobs.mjs";
 import { epicById, epicsReg } from "./trees.mjs";
@@ -12,31 +12,8 @@ export const TAIL_BYTES = 12e6;
 const cache = new Map();
 
 export async function readEventsSince(file, since, bytes = TAIL_BYTES) {
-    let fh;
-    try {
-        fh = await fs.promises.open(file, "r");
-        const { size } = await fh.stat(), n = Math.min(size, bytes), b = Buffer.alloc(n);
-        await fh.read(b, 0, n, size - n);
-        const out = [];
-        for (const l of b.toString("utf8").split("\n")) {
-            if (!l || l[0] !== "{")
-                continue;
-            try {
-                const e = JSON.parse(l);
-                if (e.at >= since)
-                    out.push(e);
-            }
-            catch { }
-        }
-        return out;
-    }
-    catch {
-        return [];
-    }
-    finally {
-        if (fh)
-            await fh.close().catch(() => { });
-    }
+    try { return (await readEventJournalAsync(file, bytes)).rows.filter((event) => event.at >= since); }
+    catch (e) { console.error("чтение журнала событий:", e.message); return []; }
 }
 
 export async function epicProgressOp(id, hours = 24, { now = Date.now(), file = EVENTS_JSONL } = {}) {

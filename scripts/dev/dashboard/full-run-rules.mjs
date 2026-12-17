@@ -81,7 +81,10 @@ export function mergeTimes(times, run, jobsById) {
 
 /** Последний прогон части и её итог. Пропущенная (неприменимо) — не провал. */
 export function partState(p, jobsById) {
-    const id = p.jobs[p.jobs.length - 1], j = id ? jobsById.get(id) : null;
+    const id = p.jobs[p.jobs.length - 1];
+    const j = id ? jobsById.get(id) || (p.finished?.id === id ? p.finished : null) : null;
+    if (p.paused && (!j || !RUNNING.includes(j.status)))
+        return { status: "paused", job: null };
     if (!j)
         return { status: id ? "lost" : "queued", job: null };
     const status = j.status === "skipped" && j.na ? "skipped" : j.status;
@@ -135,10 +138,12 @@ export function summarize(run, jobsById) {
     const st = Object.values(run.parts || {}).map((p) => partState(p, jobsById).status);
     const n = (xs) => st.filter((s) => xs.includes(s)).length;
     const running = n(RUNNING), ok = n(["ok"]), fail = n(["fail"]), skipped = n(["skipped"]);
-    const notrun = st.length - running - ok - fail - skipped;
-    const status = run.status === "cancelled" ? "cancelled" : running ? "running" : "done";
+    const pausedParts = n(["paused"]);
+    const notrun = st.length - running - ok - fail - skipped - pausedParts;
+    const status = run.status === "cancelled" ? "cancelled" : running || run.paused ? "running" : "done";
     const outcome = status !== "done" ? status : fail ? "failed" : notrun || skipped || !ok ? "incomplete" : run.rerunOf ? "partial" : "passed";
     return {
+        ...(run.paused ? { paused: true, pausedParts, draining: running > 0 } : {}),
         outcome, completed: status === "done", passed: outcome === "passed",
         id: run.id, sha: run.sha, subject: run.subject || "", status, prepOnly: false,
         ok, fail, skipped, notrun, running, total: st.length, startedAt: run.startedAt, endedAt: run.endedAt || null, by: run.by || "",
@@ -184,5 +189,6 @@ export function runView(run, jobsById, { label = (x) => x, now = Date.now() } = 
                 m.fail++;
         }
     }
-    return { ...summarize(run, jobsById), parts, machines };
+    const closed = new Set(run.order.flatMap(id => run.parts[id].jobs.flatMap(j => jobsById.get(j)?.quarantineClosed || [])));
+    return { ...summarize(run, jobsById), parts, machines, quarantineClosed: closed.size };
 }

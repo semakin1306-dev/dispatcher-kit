@@ -1,7 +1,7 @@
 @echo off
 rem start-dispatcher.bat - start the dispatcher server hidden and open its page as an app window (module win-desktop).
 rem All paths are relative to this script: the dispatcher folder is one level up.
-rem Port: DASH_PORT from the environment, otherwise 4777. Logs and the browser profile: %LOCALAPPDATA%\dispatcher-kit.
+rem Port: DASH_PORT from the environment, otherwise 4777. Browser profile: %LOCALAPPDATA%\dispatcher-kit.
 setlocal
 title Dispatcher - START
 for %%I in ("%~dp0..") do set "ROOT=%%~fI"
@@ -14,40 +14,18 @@ rem Separate browser profile for the dashboard only: no history UI, no extension
 set "PROFILE=%STATE%\browser"
 if not exist "%STATE%" mkdir "%STATE%"
 
-"%SYS%\netstat.exe" -ano | "%SYS%\findstr.exe" /R /C:":%DASH_PORT% .*LISTENING" >nul
-if %errorlevel%==0 (
-  echo Dispatcher is already running on port %DASH_PORT%.
-  goto window
-)
-
-if not exist "%ROOT%\scripts\dev\dashboard\server.mjs" (
-  echo NOT FOUND: %ROOT%\scripts\dev\dashboard\server.mjs
-  pause
-  exit /b 1
-)
 where node >nul 2>&1
 if errorlevel 1 (
   echo Node.js is not in PATH. Install Node 22 or newer.
   pause
   exit /b 1
 )
-
-echo Starting server...
-"%PS%" -NoProfile -Command "Start-Process node -ArgumentList '\"%ROOT%\scripts\dev\dashboard\server.mjs\"' -WorkingDirectory '%ROOT%' -WindowStyle Hidden -RedirectStandardOutput '%STATE%\server.log' -RedirectStandardError '%STATE%\server.err.log'"
-
-echo Waiting for the server...
-for /L %%i in (1,1,30) do (
-  "%SYS%\netstat.exe" -ano | "%SYS%\findstr.exe" /R /C:":%DASH_PORT% .*LISTENING" >nul && goto ready
-  "%SYS%\timeout.exe" /t 1 /nobreak >nul
+node "%ROOT%\tools\restart-dashboard.mjs" start
+if errorlevel 1 (
+  pause
+  exit /b 1
 )
-echo Server did not start in 30 seconds. See %STATE%\server.err.log
-pause
-exit /b 1
 
-:ready
-echo Server started.
-
-:window
 rem If the dashboard window is already open, do not open a second one.
 "%PS%" -NoProfile -Command "if (Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'chrome|msedge' -and $_.CommandLine -like '*--app=%URL%*' }) { exit 0 } else { exit 1 }"
 if %errorlevel%==0 (

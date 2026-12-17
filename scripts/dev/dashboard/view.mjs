@@ -101,6 +101,7 @@ export function noCodeText(t, ag) {
 }
 
 export function nextStep(t, st, ag, far) {
+    if (ag?.pending) return { kind: "warn", text: "Агент ждёт вашего разрешения. Откройте запрос в чате слота." };
     const cur = st[far + 1], presets = t.presets || PRESETS[t.key] || [];
     const tests = presets.length ? presets.map((p) => lastJobIn(t.key, p.task, p.input || "")) : gateIds().map((id) => lastJobIn(t.key, id, null));
     const adv = (j) => {
@@ -182,8 +183,12 @@ export function nextStep(t, st, ag, far) {
             };
         case "review": {
             const r = t.review;
-            if (r && !r.verdict)
-                return { kind: "warn", text: "Ревью " + r.jobId + " без вердикта. Нужен повтор после восстановления связи с моделью.", act: "review" };
+            if (r && !r.verdict) {
+                const job = jobList().find(j => j.id === r.jobId && j.tree === t.key && j.task === "review");
+                const reason = job?.summary?.match(/^✗ За границами волны: [^\r\n]+/m)?.[0];
+                const hint = reason ? reason.slice(2, 242) : "Проверьте журнал ревью перед повтором.";
+                return { kind: "warn", text: "Ревью " + r.jobId + " без вердикта. " + hint, act: "review", jobId: r.jobId };
+            }
             const n =
                 r && r.fresh && r.verdict && r.verdict !== "ЗА"
                     ? reviewOwed(t)

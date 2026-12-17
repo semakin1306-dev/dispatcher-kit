@@ -107,7 +107,7 @@
   .spin{display:inline-block;width:11px;height:11px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:rot .7s linear infinite;vertical-align:-1px}
   @keyframes rot{to{transform:rotate(360deg)}} @keyframes pulse{50%{opacity:.35}}
 
-  main{max-width:1440px;margin:0 auto;padding:20px;display:grid;gap:20px}
+  main{max-width:1440px;margin:0 auto;padding:20px;display:grid;gap:20px;align-content:start}
   h2{font-size:12px;letter-spacing:.8px;text-transform:uppercase;color:var(--text-3);margin:0 0 10px;font-weight:600}
   .card{background:var(--card);border-radius:var(--r-card);padding:18px 20px}
   .sub{color:var(--text-2);font-size:12.5px} .mute{color:var(--text-3)}
@@ -976,6 +976,14 @@
 
   .tkh:has(>.sp){flex-wrap:nowrap;align-items:flex-start} .tkh:has(>.sp)>b{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
 
+  /* В узкой панели статус агента занимает отдельную строку под кнопками. */
+  #tasks .tkh:has(>[data-act="focuschat"]){display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center}
+  #tasks .tkh:has(>[data-act="focuschat"])>.sp{display:none}
+  #tasks .tkh:has(>[data-act="focuschat"])>b{grid-column:2;grid-row:1;overflow-wrap:normal}
+  #tasks .tkh:has(>[data-act="focuschat"])>.chip{grid-column:1/-1;grid-row:2;justify-self:start;overflow-wrap:normal}
+  #tasks .tkh>[data-act="focuschat"]{grid-column:3;grid-row:1;white-space:nowrap}
+  #tasks .tkh:has(>[data-act="focuschat"])>.kill{grid-column:4;grid-row:1}
+
   #tasks .chips button.sm{border-radius:10px;text-align:left;line-height:1.35}
 
   .free{grid-template-columns:minmax(0,1fr) auto} .free>select{grid-column:1/-1;min-width:0;width:100%}
@@ -1328,3 +1336,6 @@ header:not(.open) button[data-act="collapseall"] .lbl{display:none}
 .acc-tools .acc-tl{flex-wrap:wrap}
 .acc-w{container-type:inline-size}
 @container (max-width:460px){.acc-wh{flex-wrap:wrap}.acc-wh .acc-fold{flex-basis:100%}}
+
+a.scenario-link:not([hidden]){display:inline-block;font-weight:600;color:var(--fg,inherit);padding:4px 9px;border:1px solid #ef7049;border-radius:12px;text-decoration:none}
+a.scenario-link:hover{text-decoration:underline}

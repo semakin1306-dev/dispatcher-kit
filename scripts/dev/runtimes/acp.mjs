@@ -1,3 +1,4 @@
+import { childEnv } from "./child-env.mjs"
 // runtimes/acp.mjs — адаптер DeepSeek Harness по Agent Client Protocol (ACP): один процесс `dsh --profile acp` на агента,
 // ходы — `session/prompt`, события — `session/update`, разрешения — `session/request_permission`.
 //
@@ -269,18 +270,19 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
   const args = ["--profile", profile]
   const skills = skillsPatchFile()
   if (skills) args.push("--patch", skills)
-  const env = directEnv({ ...process.env, ...(opts.env || {}) })
-  if (process.env.DASH_ACP_PROXY) { env.HTTPS_PROXY = process.env.DASH_ACP_PROXY; env.HTTP_PROXY = process.env.DASH_ACP_PROXY }
+  const env = childEnv("agent", { runtime: name, extra: opts.env, directNetwork })
   const proc = spawn(bin.cmd, [...bin.pre, ...args], { cwd: opts.cwd, windowsHide: true, env })
   // Свои MCP-серверы диспетчерской в формате ACP (env — массив {name,value}); чужие не передаются.
   const mcp = Object.entries(opts.mcpServers && typeof opts.mcpServers === "object" ? opts.mcpServers : {}).map(([name, v]) => ({
     name,
     command: String(v.command || ""),
     args: Array.isArray(v.args) ? v.args.map(String) : [],
-    env: Object.entries(v.env || {}).map(([n, val]) => ({ name: n, value: String(val) })),
+    env: Object.entries(childEnv("agent", { env: {}, extra: v.env })).map(([n, val]) => ({ name: n, value: String(val) })),
   }))
   let sessionId = null, model = opts.model || "", primed = !!opts.resume, busy = false, dead = false, exitSent = false
-  let turnAt = 0
+  let turnAt = 0, turn = null, idleTimer, cancelTimer
+  const turnIdleMs = Number.isSafeInteger(opts.turnIdleMs) && opts.turnIdleMs > 0 ? opts.turnIdleMs : 10 * 60e3
+  const cancelGraceMs = Number.isSafeInteger(opts.cancelGraceMs) && opts.cancelGraceMs > 0 ? opts.cancelGraceMs : 5000
   const queue = [], perms = new Map(), seenTools = new Set(), texts = new Map()
   let ctxUsed = 0 // session/update usage_update: сколько контекста занято (DSH шлёт used/size)
   const usagePrev = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
@@ -290,10 +292,13 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
     onNotify: (method, params) => { if (method === "session/update") onUpdate(params) },
     onRequest: (method, params, id) => {
       if (method !== "session/request_permission") throw new Error("метод не поддержан: " + method)
+      if (!turn || turn.cancelReason || (params.sessionId && params.sessionId !== sessionId))
+        return { outcome: { outcome: "cancelled" } }
       const toolCall = params.toolCall || {}, kind = kindOf(toolCall)
       return new Promise((resolve) => {
         const key = String(id)
         perms.set(key, { options: Array.isArray(params.options) ? params.options : [], resolve })
+        clearTimeout(idleTimer) // ожидание человека не является зависшим ходом
         emit({ type: "permission", id: key, name: String(toolCall.name || toolCall.title || kind), kind, input: neutralInput(toolCall.rawInput || {}) })
       })
     },
@@ -307,7 +312,13 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
   // из write(); без слушателя он становится uncaughtException и роняет сервер (и тест).
   proc.stdin.on("error", () => { /* процесс закрыт: писать больше некуда */ })
   proc.on("error", (e) => emit({ type: "error", message: String((e && e.message) || e) }))
-  proc.on("close", (code) => { dead = true; rpc.failAll(new Error("ACP-процесс закрыт (код " + code + ")")); if (!exitSent) { exitSent = true; emit({ type: "exit", code: code ?? null }) } })
+  proc.on("close", (code) => {
+    dead = true
+    const error = new Error("ACP-процесс закрыт (код " + code + ")")
+    if (turn) { turn.noRetry = !turn.cancelReason || turn.noRetry; finish(turn, null, error) }
+    rpc.failAll(error)
+    if (!exitSent) { exitSent = true; emit({ type: "exit", code: code ?? null }) }
+  })
 
   function onUpdate(params) {
     if (!params || (sessionId && params.sessionId && params.sessionId !== sessionId)) return
@@ -316,7 +327,7 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
       const msgId = u.messageId || "m" + (turnAt || 0)
       if (!texts.has(msgId)) { texts.set(msgId, ""); emit({ type: "text.delta", msgId, text: "" }) }
       const t = u.content && u.content.type === "text" ? u.content.text || "" : contentText(u.content)
-      if (t) { texts.set(msgId, texts.get(msgId) + t); emit({ type: "text.delta", msgId, text: t }) }
+      if (t) { armIdle(); texts.set(msgId, texts.get(msgId) + t); emit({ type: "text.delta", msgId, text: t }) }
       return
     }
     if (u.sessionUpdate === "usage_update") {
@@ -329,6 +340,7 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
       if (u.toolCallId && seenTools.has(u.toolCallId)) return
       if (u.toolCallId) seenTools.add(u.toolCallId)
       const kind = kindOf(u)
+      armIdle()
       emit({ type: "tool.start", id: u.toolCallId || null, name: String(u.title || u.name || kind), kind, input: neutralInput(u.rawInput || {}) })
       return
     }
@@ -336,9 +348,11 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
       const ok = u.status === "completed"
       if (ok || u.status === "failed") {
         seenTools.delete(u.toolCallId)
+        armIdle()
         emit({ type: "tool.end", id: u.toolCallId || null, ok, result: clip(contentText(u.content), 700) })
       } else if (u.toolCallId && !seenTools.has(u.toolCallId)) {
         seenTools.add(u.toolCallId)
+        armIdle()
         emit({ type: "tool.start", id: u.toolCallId, name: String(u.title || u.name || "tool"), kind: kindOf(u), input: neutralInput(u.rawInput || {}) })
       }
     }
@@ -357,32 +371,78 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
     return { usage: d, ctxTokens: u.totalTokens || 0 }
   }
 
-  function finish(res, err) {
+  function clearPermissions() {
+    for (const [id, { resolve }] of perms) {
+      resolve({ outcome: { outcome: "cancelled" } })
+      emit({ type: "permission.closed", id })
+    }
+    perms.clear()
+  }
+  function armIdle() {
+    clearTimeout(idleTimer)
+    if (!turn || turn.cancelReason || perms.size || dead) return
+    idleTimer = setTimeout(() => stopTurn("нет прогресса ACP; состояние действий нужно проверить", true), turnIdleMs)
+    idleTimer.unref()
+  }
+  function stopTurn(reason, noRetry = false) {
+    if (!turn || turn.cancelReason) return
+    const token = turn
+    token.cancelReason = reason
+    token.noRetry = noRetry
+    clearTimeout(idleTimer)
+    clearPermissions()
+    rpc.notify("session/cancel", { sessionId })
+    cancelTimer = setTimeout(() => {
+      if (turn !== token) return
+      dead = true
+      try { kill(proc) } catch { /* состояние всё равно неопределённо */ }
+      finish(token, null, new Error(reason))
+      rpc.failAll(new Error(reason))
+    }, cancelGraceMs)
+    cancelTimer.unref()
+  }
+  function finish(token, res, err) {
+    if (turn !== token) return
+    turn = null
+    clearTimeout(idleTimer)
+    clearTimeout(cancelTimer)
+    clearPermissions()
+    seenTools.clear()
     const ms = Date.now() - turnAt
     for (const [msgId, text] of texts) if (text) emit({ type: "text", msgId, text })
     texts.clear()
     const stop = (res && res.stopReason) || "end_turn"
     const u = err ? null : usageDelta(res && res.usage)
-    const ev = { type: "turn.end", ok: !err && stop === "end_turn", why: err ? "ошибка ACP: " + String((err && err.message) || err) : stop === "end_turn" ? "" : stop, ms, cost: null }
+    const why = token.cancelReason || (err ? "ошибка ACP: " + String(err.message || err) : stop === "end_turn" ? "" : stop)
+    const ev = { type: "turn.end", ok: !why && stop === "end_turn", why, ms, cost: null }
+    if (token.noRetry) ev.outcomeUncertain = true
     if (u) ev.usage = u.usage
     if (ctxUsed) ev.ctxTokens = ctxUsed
     else if (u && u.ctxTokens) ev.ctxTokens = u.ctxTokens
     emit(ev)
     busy = false
+    if (dead || token.noRetry) {
+      if (queue.length) emit({ type: "stderr", text: "Сообщения из очереди ACP не отправлены; проверьте результат и отправьте их вручную" })
+      queue.length = 0
+      return
+    }
     const next = queue.shift(); if (next) prompt(next)
   }
 
   function prompt(text) {
     if (dead) { emit({ type: "error", message: "ACP-процесс закрыт" }); return }
     busy = true; turnAt = Date.now()
+    const token = turn = {}
+    armIdle()
     const body = !primed && opts.systemPrompt ? String(opts.systemPrompt) + "\n\n" + String(text) : String(text)
     primed = true
     hist.write({ type: "user", text: String(text), at: Date.now() })
-    rpc.call("session/prompt", { sessionId, prompt: [{ type: "text", text: body }] }, 0).then((r) => finish(r, null)).catch((e) => finish(null, e))
+    rpc.call("session/prompt", { sessionId, prompt: [{ type: "text", text: body }] }, 0)
+      .then((r) => finish(token, r, null), (e) => finish(token, null, e))
   }
 
-  function send(text) { if (!readyValue || busy) { queue.push(String(text)); return } prompt(text) }
-  function interrupt() { try { rpc.notify("session/cancel", { sessionId }) } catch { /* закрыт */ } }
+  function send(text) { if (!dead && (!readyValue || busy)) { queue.push(String(text)); return } prompt(text) }
+  function interrupt() { stopTurn("ход ACP отменён") }
   function setModel(m) {
     model = String(m || "")
     if (!readyValue || !sessionId || !model) return
@@ -395,6 +455,7 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
     const pick = (prefix) => (p.options.find((o) => String(o.kind || "").startsWith(prefix)) || {}).optionId || null
     const optionId = allow ? pick("allow") : pick("reject")
     p.resolve(optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } })
+    armIdle()
     return true
   }
 
@@ -423,6 +484,8 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
       if (!sessionId) {
         opened = await rpc.call("session/new", { cwd: opts.cwd, mcpServers: mcp }, 60000)
         sessionId = (opened && opened.sessionId) || null
+        primed = false
+        if (sessionId && opts.resume) emit({ type: "stderr", text: "Не удалось продолжить ACP: запущена новая сессия" })
       }
       if (!sessionId) throw new Error("ACP: сессия не открылась (нет sessionId)")
       hist.setId(sessionId)
@@ -448,6 +511,8 @@ export function start(opts, { spawn, kill = killTree, onEvent }) {
     setModel,
     answerPermission,
     kill() {
+      dead = true
+      clearTimeout(idleTimer); clearTimeout(cancelTimer); clearPermissions()
       try { rpc.notify("session/cancel", { sessionId }) } catch { /* закрыт */ }
       try { rpc.call("session/close", { sessionId }, 2000).catch(() => {}) } catch { /* закрыт */ }
       try { kill(proc) } catch { /* уже мёртв */ }

@@ -19,14 +19,22 @@ table{width:100%;border-collapse:collapse}td,th{padding:5px 6px;border-top:1px s
 td.sum{font-size:12px;color:var(--mut);max-width:520px;white-space:pre-wrap;word-break:break-word}a{color:var(--run)}
 .prog{height:10px;background:var(--line);border-radius:6px;overflow:hidden;display:flex}.prog i{display:block;height:100%}
 #msg{min-height:20px}
+.limits{border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.limits label{display:flex;align-items:center;justify-content:space-between;margin:6px 0;gap:6px}
+.limits input{font:inherit;width:66px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px}
+.limits output{display:block;margin-top:6px}
 </style></head><body><main>
 <h1>Полный прогон по частям</h1>
 <div class="mut small">Каждая часть каталога проекта — отдельный прогон диспетчерской; места выдают машины прогонов. Окружное падение на удалённой машине повторяется один раз на этой.</div>
 <div class="card" style="margin-top:12px"><div class="row">
-  <button class="primary" id="b-start">▶ Полный прогон</button><button id="b-prep" title="Эта машина: папка прогона на коммите staging, зависимости и сборка — один раз на коммит, чтобы первая часть не тратила на это время. Удалённые машины готовят свою папку сами перед первой частью.">⚙ Подготовить машины</button><button id="b-rerun">↻ Перепрогнать красные</button><button id="b-cancel">■ Остановить</button>
+  <button class="primary" id="b-start">▶ Полный прогон</button><button id="b-prep" title="Эта машина: папка прогона на коммите staging, зависимости и сборка — один раз на коммит, чтобы первая часть не тратила на это время. Удалённые машины готовят свою папку сами перед первой частью.">⚙ Подготовить машины</button><button id="b-rerun">↻ Перепрогнать красные</button><button id="b-pause" hidden>Ⅱ Пауза</button><button class="primary" id="b-resume" hidden>▶ Продолжить и перераспределить</button><button id="b-cancel">■ Остановить</button>
   <span id="msg" class="mut"></span></div>
+  <div id="pause-info" role="status" hidden></div>
   <div id="prepst" class="small mut"></div><pre id="preplog" class="small mut" style="white-space:pre-wrap;max-height:150px;overflow:auto;margin:4px 0 0"></pre></div>
-<div class="card"><h2>Машины</h2><div class="mach" id="mach"></div></div>
+<div class="card"><h2>Машины</h2><div class="mach" id="mach"></div>
+<section id="tuning" hidden><h3>Параллельные запуски и воркеры</h3>
+<p class="mut">Изменения действуют сразу для новых запусков. Текущие завершатся со старыми настройками. Если мест занято больше нового лимита, очередь подождёт.</p>
+<div class="mach" id="editors"></div></section></div>
 <div class="card"><h2 id="rh">Прогон</h2><div id="run" class="mut">Полного прогона ещё не было.</div></div>
 <div class="card"><div class="row"><h2 style="margin:0">История</h2><span style="flex:1"></span><button id="b-forget" title="Убрать из истории записи о законченных прогонах. Журналы частей и их логи остаются.">Очистить</button></div><div id="hist" class="mut">—</div></div>
 </main>
@@ -35,20 +43,86 @@ const TOKEN = "__TOKEN__";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const dur = (s) => s == null ? "" : s < 60 ? s + " с" : Math.floor(s / 60) + " мин " + (s % 60) + " с";
-const ST = { ok: "✓ зелёная", fail: "✗ красная", running: "идёт", queued: "в очереди", waiting: "ждёт", skipped: "неприменимо", cancelled: "снята", interrupted: "оборвана", lost: "потеряна" };
+const ST = { paused: "на паузе", ok: "✓ зелёная", fail: "✗ красная", running: "идёт", queued: "в очереди", waiting: "ждёт", skipped: "неприменимо", cancelled: "снята", interrupted: "оборвана", lost: "потеряна" };
+let currentId, changing = false;
 async function op(o) {
+  if (changing) return;
+  changing = true;
   $("msg").textContent = "…";
   try {
-    const r = await fetch("/api/shard", { method: "POST", headers: { "content-type": "application/json", "x-dash-token": TOKEN }, body: JSON.stringify({ op: o }) });
+    const r = await fetch("/api/shard", { method: "POST", headers: { "content-type": "application/json", "x-dash-token": TOKEN }, body: JSON.stringify({ op: o, runId: currentId }) });
     const j = await r.json(); $("msg").textContent = j.error || j.message || (j.ok ? "ок" : "");
   } catch (e) { $("msg").textContent = "ошибка: " + e.message; }
+  changing = false;
   load();
 }
+$("b-pause").onclick = () => {
+  if (confirm("Приостановить прогон? Готовые результаты сохранятся. Выполняемые части остановятся и после продолжения начнутся заново.")) op("pause");
+};
+$("b-resume").onclick = () => {
+  if ([...editors.values()].some(e => e.pending || e.dirty)) {
+    $("msg").textContent = "Сначала примените изменения лимитов на каждой машине.";
+    return;
+  }
+  op("resume");
+};
 $("b-start").onclick = () => { if (confirm("Запустить полный прогон всех частей на текущем коммите staging?")) op("start"); };
 $("b-prep").onclick = () => { if (confirm("Подготовить машины: папка прогона на текущем коммите staging, зависимости и сборка — один раз на коммит. Тесты не запускаются.")) op("prep"); };
 $("b-rerun").onclick = () => op("rerun");
 $("b-cancel").onclick = () => { if (confirm("Остановить полный прогон? Идущие части будут сняты.")) op("cancel"); };
 $("b-forget").onclick = () => { if (confirm("Очистить историю полного прогона? Записи о прошлых прогонах исчезнут, журналы и логи частей останутся.")) op("forget"); };
+const editors = new Map();
+function showLimits(ms) {
+  for (const {id,label,limits} of ms || []) {
+    if (!limits) continue;
+    $("tuning").hidden = false;
+    const old = editors.get(id);
+    if (old && (old.dirty || old.pending || old.form.matches(":focus-within") ||
+        JSON.stringify(old.previous) === JSON.stringify(limits))) continue;
+    const form = document.createElement("form");
+    form.className = "limits";
+    const state = {form, previous:limits};
+    editors.set(id,state);
+    const field = (name,n) => '<label>'+name+'<input type="number" min="1" max="256" required value="'+n+'"></label>';
+    form.innerHTML = '<strong>'+esc(label || id)+'</strong>'+field("Всего мест",limits.workers)
+      + Object.entries(limits.lanes).map(([lane,v]) =>
+        '<b>'+esc(lane === "db" ? "Тесты с БД" : lane)+'</b>'+field("Одновременных запусков",v.runners)
+        +field("Воркеров суммарно",v.total)+field("На запуск при очереди",v.per)+field("Максимум на запуск",v.max)).join("")
+      + '<div class="row"><button class="primary">Применить</button><button type="button">По умолчанию</button></div><output aria-live="polite"></output>';
+    const out = form.querySelector("output");
+    const inputs = [...form.querySelectorAll("input")];
+    const numbers = v => [v.workers,...Object.values(v.lanes).flatMap(l=>[l.runners,l.total,l.per,l.max])];
+    form.oninput = () => {state.dirty = true; out.textContent = "";};
+    async function save(reset) {
+      if (state.pending) return;
+      const [workers,...ns] = inputs.map(el=>el.valueAsNumber);
+      const lanes = Object.fromEntries(Object.keys(limits.lanes).map(k=>{
+        const [runners,total,per,max] = ns.splice(0,4);
+        return [k,{runners,total,per,max}];
+      }));
+      state.pending = true;
+      const lock = v => form.querySelectorAll("button,input").forEach(el=>el.disabled=v);
+      lock(true);
+      out.textContent = "Сохраняю…";
+      try {
+        const r = await fetch("/api/shard/limits",{method:"POST",headers:{"content-type":"application/json","x-dash-token":TOKEN},
+          body:JSON.stringify({id,previous:state.previous,limits:{workers,lanes},reset})});
+        const data = await r.json();
+        if (!r.ok || !data.limits) throw Error(data.error || "Обновите страницу");
+        state.previous = data.limits;
+        numbers(data.limits).forEach((n,i)=>inputs[i].value=n);
+        state.dirty = false;
+        out.style.color = "var(--ok)";
+        out.textContent = "Применено для новых запусков";
+      } catch(e) {out.style.color = "var(--bad)"; out.textContent = e.message;}
+      finally {lock(false); state.pending=false;}
+    }
+    form.onsubmit = e => {e.preventDefault(); save(false);};
+    form.querySelector('button[type=button]').onclick = () => save(true);
+    if (old) old.form.replaceWith(form);
+    else $("editors").append(form);
+  }
+}
 function machines(ms) {
   return (ms || []).map((m) => {
     const ld = m.ld || {}, mem = ld.memTotalGB ? Math.round(100 * (ld.memUsedGB || 0) / ld.memTotalGB) : null;
@@ -63,15 +137,15 @@ function run(r) {
   if (!r) return `<span class="mut">Полного прогона ещё не было.</span>`;
   const t = r.total || 1, w = (n) => (100 * n / t).toFixed(2) + "%";
   const bar = `<div class="prog"><i style="width:${w(r.ok)};background:var(--ok)"></i><i style="width:${w(r.fail)};background:var(--bad)"></i><i style="width:${w(r.running)};background:var(--run)"></i><i style="width:${w(r.skipped)};background:var(--mut)"></i></div>`;
-  const head = `<div class="row" style="margin-bottom:8px"><span class="chip ${r.status === "running" ? "running" : r.passed ? "ok" : "fail"}">${r.status === "running" ? "идёт" : r.status === "cancelled" ? "остановлен" : r.fail ? "есть красные" : r.passed ? "зелёный" : r.rerunOf ? "частичный повтор" : "неполный прогон"}</span>
-    <span>staging <code>${esc(String(r.sha).slice(0, 10))}</code> ${esc(r.subject)}</span><span class="mut small">${r.rerunOf ? "перепрогон красных · " : ""}✓ ${r.ok} · ✗ ${r.fail} · идёт ${r.running} · неприменимо ${r.skipped} · не прогнано ${r.notrun} · всего ${r.total}</span></div>${bar}`;
+  const head = `<div class="row" style="margin-bottom:8px"><span class="chip ${r.status === "running" ? "running" : r.passed ? "ok" : "fail"}">${r.paused ? "на паузе" : r.status === "running" ? "идёт" : r.status === "cancelled" ? "остановлен" : r.fail ? "есть красные" : r.passed ? "зелёный" : r.rerunOf ? "частичный повтор" : "неполный прогон"}</span>
+    <span>staging <code>${esc(String(r.sha).slice(0, 10))}</code> ${esc(r.subject)}</span><span class="mut small">${r.rerunOf ? "перепрогон красных · " : ""}✓ ${r.ok} · ✗ ${r.fail} · идёт ${r.running}${r.paused ? " · на паузе " + r.pausedParts : ""} · неприменимо ${r.skipped} · не прогнано ${r.notrun} · всего ${r.total} · вышло из карантина ${r.quarantineClosed ?? "—"}</span></div>${bar}`;
   const per = Object.entries(r.machines || {}).map(([k, m]) => `<span class="chip">${esc(m.label || k)}: готово ${m.done}${m.fail ? `, ✗ ${m.fail}` : ""}${m.running ? `, идёт ${m.running}${m.current ? " (" + esc(m.current) + ")" : ""}` : ""}</span>`).join(" ");
   const rows = (r.parts || []).map((p) => `<tr><td><code>${esc(p.id)}</code></td><td class="${p.status}">${ST[p.status] || esc(p.status)}</td><td>${esc(p.mLabel || "")}</td><td>${dur(p.sec)}</td><td>${p.tries > 1 ? p.tries + "×" : ""}</td>
     <td class="sum">${esc(p.note ? p.note + "\n" : "")}${esc(p.status === "running" ? (p.tail || []).join("\n") : p.summary)}</td><td>${p.jobId ? `<a href="/api/shard-log?f=${encodeURIComponent(p.jobId)}" target="_blank">лог</a>` : ""}</td></tr>`).join("");
   return head + `<div style="margin:8px 0">${per}</div><table><thead><tr><th>часть</th><th>итог</th><th>машина</th><th>время</th><th>попытки</th><th>выжимка</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 function hist(h) {
-  return (h || []).map((r) => r && `<div class="small">${new Date(r.startedAt).toLocaleString("ru-RU")} · <code>${esc(String(r.sha).slice(0, 10))}</code> · ${r.status === "running" ? "идёт" : r.status === "cancelled" ? "остановлен" : !r.passed && !r.fail && !r.notrun ? "неполный прогон" : r.fail || r.notrun ? "✗ " + r.fail + (r.notrun ? ", не прогнано " + r.notrun : "") : "✓ зелёный"} · частей ${r.total}${r.rerunOf ? " · перепрогон" : ""}</div>`).join("") || "—";
+  return (h || []).map((r) => r && `<div class="small">${new Date(r.startedAt).toLocaleString("ru-RU")} · <code>${esc(String(r.sha).slice(0, 10))}</code> · ${r.paused ? "на паузе" : r.status === "running" ? "идёт" : r.status === "cancelled" ? "остановлен" : !r.passed && !r.fail && !r.notrun ? "неполный прогон" : r.fail || r.notrun ? "✗ " + r.fail + (r.notrun ? ", не прогнано " + r.notrun : "") : "✓ зелёный"} · частей ${r.total}${r.rerunOf ? " · перепрогон" : ""}</div>`).join("") || "—";
 }
 function prepLine(p) {
   const el = $("prepst"), log = $("preplog"), sha = p ? String(p.sha || "").slice(0, 10) : "";
@@ -86,11 +160,20 @@ function prepLine(p) {
 async function load() {
   try {
     const r = await fetch("/api/shard?t=" + Date.now(), { cache: "no-store" }); const d = await r.json();
+    showLimits(d.machines);
     $("mach").innerHTML = machines(d.machines);
     $("run").innerHTML = d.configured === false ? `<span class="fail">Полный прогон не настроен: в dispatcher.project.json нет fullRun.</span>` : run(d.run);
     $("hist").innerHTML = hist(d.history);
     const prepBusy = prepLine(d.prep);
     const running = d.run && d.run.status === "running";
+    currentId = d.run?.id;
+    const paused = !!d.run?.paused;
+    $("b-pause").hidden = !running || paused || !d.pauseSupported;
+    $("b-resume").hidden = !paused;
+    $("b-resume").disabled = !!d.run?.draining || changing;
+    $("pause-info").hidden = !paused;
+    $("pause-info").textContent = paused ? (d.run.draining ? "Завершаются процессы: " + d.run.running :
+        "На паузе частей: " + d.run.pausedParts + ". Измените лимиты и нажмите «Применить». При продолжении незавершённые части начнутся заново на доступных машинах.") : "";
     $("b-start").disabled = running || prepBusy || d.configured === false; $("b-cancel").disabled = !running; $("b-prep").disabled = running || prepBusy || d.configured === false;
     $("b-rerun").disabled = running || prepBusy || !(d.run && (d.run.fail || d.run.notrun)); $("b-forget").disabled = running || !(d.history || []).length;
     $("b-start").title = prepBusy && !running ? "идёт подготовка папки прогона — начнётся после неё" : "";

@@ -25,6 +25,13 @@ export const MODULES = [
         missing: () => [],
     },
     {
+        id: "trains",
+        title: "Поезда",
+        about: "Очереди вагонов и совместные проверки веток перед вливом.",
+        default: true,
+        missing: () => [],
+    },
+    {
         id: "backlog",
         title: "Бэклог",
         about: "Карточки идей и находок, которые не входят в текущий эпик, и их разбор.",
@@ -92,7 +99,7 @@ export const moduleById = (id) => MODULES.find((m) => m.id === id) || null
  *   `why` пусто у включённого; у выключенного — человеческая причина.
  */
 export function moduleStates(project, { platform = process.platform } = {}) {
-  const wantedOf = (m) => project.modules && m.id in project.modules ? !!project.modules[m.id] : !!m.default
+  const wantedOf = (m) => project.modules && m.id in project.modules ? !!project.modules[m.id] : (project.mode === "light" ? m.id === "review" : !!m.default)
   const states = new Map()
   for (const m of MODULES) {
     const wanted = wantedOf(m)

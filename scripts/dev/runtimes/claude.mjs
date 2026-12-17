@@ -1,3 +1,4 @@
+import { childEnv } from "./child-env.mjs"
 // runtimes/claude.mjs — адаптер Claude Code: флаги CLI, протокол stream-json (рукопожатие, сообщение, прерывание, смена модели,
 // ответ на запрос разрешения), разбор событий в нормализованные (runtimes/index.mjs), записи сессий на диске и разовый запуск.
 // Только здесь известны имена инструментов Claude Code; наружу уходит вид инструмента (bash, read, write, edit, search, other).
@@ -210,7 +211,8 @@ export function lineSplitter(onLine) {
  */
 export function start(opts, { spawn, kill = (p) => p && p.kill(), onEvent }) {
   const bin = opts.bin || findBin(); if (!bin) throw new Error(NO_BIN)
-  const proc = spawn(bin.cmd, [...bin.pre, ...argv(opts)], { cwd: opts.cwd, windowsHide: true, env: { ...process.env, ...(opts.env || {}), CLAUDE_CODE_ENTRYPOINT: "dispatcher" } })
+  const env = childEnv("agent", { runtime: name, extra: { ...opts.env, CLAUDE_CODE_ENTRYPOINT: "dispatcher" } })
+  const proc = spawn(bin.cmd, [...bin.pre, ...argv(opts)], { cwd: opts.cwd, windowsHide: true, env })
   const st = newParseState()
   const emit = (ev) => { try { onEvent(ev) } catch (e) { console.error("событие агента", ev && ev.type, e && e.stack || e) } }
   const write = (obj) => { if (proc.stdin && !proc.stdin.destroyed) proc.stdin.write(JSON.stringify(obj) + "\n") }

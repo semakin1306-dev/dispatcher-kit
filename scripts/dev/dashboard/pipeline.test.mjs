@@ -20,12 +20,12 @@ before(async () => {
 });
 after(() => fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
-test("stageSatisfied: снятая как ненужная станция не блокирует влив, непройденная — блокирует", () => {
-    assert.equal(P.stageSatisfied([], "regress"), true, "станции нет — проверять нечего");
-    assert.equal(P.stageSatisfied([{ id: "regress", done: true }], "regress"), true);
-    assert.equal(P.stageSatisfied([{ id: "regress", done: false }], "regress"), false);
-    assert.equal(P.stageSatisfied([{ id: "review", done: true }], "review"), true);
-    assert.equal(P.stageSatisfied([], "review"), true);
+test("stageSatisfied: требуется явный результат; отсутствие не засчитывается", () => {
+    assert.equal(P.stageSatisfied([], "regress"), false);
+    for (const outcome of ["passed", "not_required", "overridden"])
+        assert.equal(P.stageSatisfied([{ id: "regress", outcome }], "regress"), true, outcome);
+    for (const outcome of ["pending", "failed", undefined])
+        assert.equal(P.stageSatisfied([{ id: "regress", outcome, done: true }], "regress"), false, outcome);
 });
 
 describe("mergedTreeChecks — проверка влива на дереве staging + ветка", () => {

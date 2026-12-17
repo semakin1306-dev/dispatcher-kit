@@ -137,3 +137,11 @@ test("общий стоп объясняет ожидание, не меняет
     assert.equal(drainWait(j, null), "");
     assert.equal(j.waitReason, "машина");
 });
+
+test("Очередь и снимок сохраняют активные прогоны всех эпиков за пределами последних 40 записей", async () => {
+    const { jobsForState } = await import("./autochain.mjs");
+    const rows = ["a","b","c"].map((epic,i)=>({id:"j"+i,tree:"slot-"+epic,epic,task:"api-test",lane:"db",status:i?"queued":"running",queuedAt:100+i}));
+    loadJobs([...rows,...Array.from({length:50},(_,i)=>({id:"j"+(i+3),task:"api-test",status:"ok"}))]);
+    assert.deepEqual(jobsForState().filter(j=>j.status!=="ok"),rows);
+    assert.deepEqual(queueView().map(j=>j.id),rows.map(j=>j.id));
+});

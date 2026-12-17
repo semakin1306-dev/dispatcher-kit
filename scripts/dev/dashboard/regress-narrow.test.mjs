@@ -157,3 +157,45 @@ test("Git учитывает удалённые пути, обе стороны 
     git("branch", "-D", "staging");
     await assert.rejects(R.touchedFiles(dir), /база регресса/);
 });
+
+test("регресс HTTP — точный выбор, расширение при неизвестном пути, полный набор для сквозной правки", t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dash-http-plan-"));
+    t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+    const route = "apps/api/src/api/orders/list/route.ts";
+    for (const [file,text] of [[route,"export const GET = list"],["apps/api/a.spec.ts",'api.get("/orders/list")'],["apps/api/b.spec.ts",'api.get("/other")']]) {
+        fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});
+        fs.writeFileSync(path.join(dir,file),text);
+    }
+    const plan = R.regressPlan([route],dir);
+    assert.equal(plan[0].input,"a\\.spec\\.ts");
+    assert.match(plan[0].why,/по HTTP 1/);
+    for (const files of [[route,"apps/api/src/unknown.ts"],[route,"packages/shared/index.ts"]]) {
+        const wide = R.regressPlan(files,dir);
+        assert.equal(wide[0].input,"a\\.spec\\.ts|b\\.spec\\.ts");
+        assert.match(wide[0].why,/расширено до области/);
+    }
+});
+
+test("исключения регресса действуют при расширении и повторе, но исходные файлы доступны", async t => {
+    const { PROJECT } = await import("../slots.mjs");
+    const task = PROJECT.tasks["api-test"];
+    const orig = task.regressExclude;
+    t.after(() => { if (orig) task.regressExclude = orig; else delete task.regressExclude; });
+    task.regressExclude = ["**/__tests__/e2e/**"];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dash-exclude-"));
+    t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+    const route = "apps/api/src/api/orders/list/route.ts";
+    for (const [file,text] of [[route,"export const GET = list"],["apps/api/a.spec.ts",'api.get("/orders/list")'],["apps/api/__tests__/e2e/b.spec.ts",'api.get("/orders/list")']]) {
+        fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});
+        fs.writeFileSync(path.join(dir,file),text);
+    }
+    for (const files of [[route],[route,"packages/shared/index.ts"]]) {
+        const plan = R.regressPlan(files,dir);
+        assert.equal(plan[0].input,"a\\.spec\\.ts");
+        assert.match(plan[0].why,/исключено по настройкам 1/);
+    }
+    assert.equal(R.areaSpecs(dir,{paths:["apps/api/**"]}).length,2);
+    const jobs = [{id:"j1",task:"api-test",tree:"s1",status:"fail"}];
+    const fails = () => ["__tests__/e2e/b.spec.ts","a.spec.ts"];
+    assert.deepEqual(R.narrowRedRun("s1","api-test",{jobs,fails}).specs,["a.spec.ts"]);
+});

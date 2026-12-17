@@ -16,6 +16,7 @@
 // эпики другого репозитория (поле repo) — только для истории, команды к ним не применяются (noForeign);
 // имена слотов уникальны во всём реестре — папка слота <WT>/<слот> общая для всех эпиков.
 import "./select-project.mjs"; // первым: выбор проекта дома (--project) до загрузки slots.mjs
+import { moduleStates } from "./modules-catalog.mjs";
 import { waveBlock, waveChecks } from "./dashboard/wave-manifest.mjs";
 import fs from "node:fs";
 import { allowWagonRepair } from "./hooks/commit-msg.mjs";
@@ -23,10 +24,11 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
-import { EPIC_CLI, MAIN, PROJECT, WT, fwd, loadEpics, saveEpics, isForeignEpic } from "./slots.mjs";
-import { OWN, ownerOf, orchDirName, registeredDirs, slotDirName } from "./ownership.mjs";
+import { EPIC_CLI, MAIN, PROJECT, WT, fwd, loadEpics, saveEpics, isForeignEpic, registryStatus, acknowledgeRegistry } from "./slots.mjs";
+import { markOwnedWorktree, orchDirName, slotDirName } from "./ownership.mjs";
 import { areaList, areaOf, areaPresets, slotAreaFields } from "./areas.mjs";
 import { DATA, PORT } from "./dashboard/config.mjs";
+import { appendEvent } from "./dashboard/event-journal.mjs";
 import { PALETTE, moveSlot, removeSlot, findSlot, waveOf } from "./dashboard/slot-move-rules.mjs";
 import { listItems } from "./dashboard/backlog-store.mjs";
 import { retroGateWhy, retroTriage } from "./dashboard/backlog-rules.mjs";
@@ -52,6 +54,7 @@ import {
 
 const USAGE = `node ${fwd(path.join(path.dirname(fileURLToPath(import.meta.url)), "epic.mjs"))} <команда>
   list                                         эпики реестра
+  registry-status [--acknowledge]               статус прерванной операции; подтверждение только после ручной сверки
   new --id X --title T [--activate] [--dry-run]       эпик без слотов (папка оркестратора — ветка dev/epic-X от staging)
   add --file F [--activate] [--dry-run]               эпик со слотами из файла заявки { id, title, slots: [{ slot, branch, area, title?, presets? }] }
       new и add отказывают, пока у карточек ретро последнего закрытого эпика нет решения; [--skip-retro] — обход по слову владельца
@@ -159,9 +162,13 @@ const wavesDirsOf = (reg) => [...new Set([...reg.epics.map((e) => path.join(path
  * (в том числе закрытых эпиков), файлы планов всех папок оркестраторов и основной папки, локальные ветки dev/*.
  * Источников много намеренно: план или ветка волны могут существовать раньше записи в реестре, и номер не должен повториться.
  */
+const waveRegistered = (reg, wave) => reg.epics.some((e) => e.slots.some((slot) =>
+    [slot.title, slot.branch, slot.slot, ...(slot.wagons || []).map((w) => w.wave)].some((value) =>
+        [...String(value || "").matchAll(/wv-?(\d{4,})/gi)].some((m) => Number(m[1]) === Number(wave)))));
+
 function nextWave(reg) {
     const used = new Set(), add = (t) => {
-        for (const m of String(t).matchAll(/wv-?(\d{4})/gi))
+        for (const m of String(t).matchAll(/wv-?(\d{4,})/gi))
             used.add(Number(m[1]));
     };
     for (const e of reg.epics) {
@@ -314,7 +321,15 @@ function epicFor(reg) {
     return reg.active;
 }
 
-if (cmd === "list") {
+if (cmd === "registry-status") {
+    try {
+        if (flag("--acknowledge")) {
+            if (flag("--dry-run")) die("--acknowledge не меняет реестр в сухом режиме");
+            console.log(acknowledgeRegistry() ? "операция сверена; блокировка записи снята" : "нет операции для сверки");
+        } else console.log(JSON.stringify(registryStatus(), null, 2));
+    } catch (e) { die(e.message); }
+}
+else if (cmd === "list") {
     const reg = loadEpics();
     for (const e of reg.epics)
         console.log(`${e.id === reg.active ? "▶" : " "} ${e.id}  [${e.status}${e.pausedAt ? " · пауза" : ""}]  ${e.title}  · слотов ${e.slots.length} · оркестратор ${e.orch.branch}`);
@@ -445,6 +460,16 @@ else if (cmd === "add" || cmd === "new") {
         die("id эпика: латиница, цифры, дефис");
     if (reg.epics.some((e) => e.id === req.id))
         die("эпик с id " + req.id + " уже есть");
+    // CLI может быть запущен вне службы. Из локального профиля установки берём только флаги диагностики.
+    if (PROJECT.file) {
+        const profile = path.join(path.dirname(PROJECT.file), "project", "factory.env");
+        if (fs.existsSync(profile)) {
+            const {parseEnv} = await import("node:util");
+            const configured = parseEnv(fs.readFileSync(profile, "utf8"));
+            for (const k of ["DASH_FACTORY","DASH_RELIABILITY","DASH_MIN_FREE_MB","DASH_MODEL_ROUTES"])
+                if (configured[k] !== undefined) process.env[k] ??= configured[k];
+        }
+    }
     if (process.env.DASH_FACTORY) {
         const { preflightFactory } = await import("./dashboard/factory-health.mjs");
         const agent = {...PROJECT.agent,...req.agent};
@@ -460,16 +485,16 @@ else if (cmd === "add" || cmd === "new") {
         if (why && !flag("--skip-retro"))
             die("новый эпик не заводится: " + why);
         if (why && !flag("--dry-run")) {
-            fs.appendFileSync(
+            appendEvent(
                 path.join(BACKLOG_CLI_DATA, "events.jsonl"),
-                JSON.stringify({
+                {
                     at: Date.now(),
                     type: "retro.skip",
                     epic: req.id,
                     retro: tr.epic,
                     open: tr.open.map((x) => x.id),
                     by: "epic.mjs " + cmd + " --skip-retro",
-                }) + "\n",
+                },
             );
             console.log("⚠ --skip-retro: ретро «" + tr.epic + "» не разобрано (" + tr.open.map((x) => x.id).join(", ") + ") — записано событием retro.skip");
         }
@@ -504,19 +529,22 @@ else if (cmd === "add" || cmd === "new") {
         console.log(JSON.stringify(epic, null, 2));
         process.exit(0);
     }
-    // Папка оркестратора — до записи в реестр: эпик без папки сервер показал бы, но оркестратору негде было бы работать.
-    // Ветка уже есть (эпик заводят повторно) — папка на ней, иначе новая ветка от staging.
-    if (!exists(path.normalize(orchPath))) {
-        const has = git(MAIN, "rev-parse", "--verify", "--quiet", orchBranch).status === 0;
-        const r = has ? git(MAIN, "worktree", "add", path.normalize(orchPath), orchBranch) : git(MAIN, "worktree", "add", "-b", orchBranch, path.normalize(orchPath), "staging");
-        if (r.status !== 0)
-            die("worktree оркестратора не создан: " + (r.stderr || "").trim());
-        console.log("✓ папка оркестратора:", orchPath, "(ветка", orchBranch + ", от staging)");
-    }
     reg.epics.push(epic);
     if (flag("--activate"))
         reg.active = epic.id;
-    saveEpics(reg);
+    const beforeWrite = () => {
+        // Ветка уже есть (эпик заводят повторно) — папка на ней, иначе новая ветка от staging.
+        if (exists(path.normalize(orchPath))) return;
+        const has = git(MAIN, "rev-parse", "--verify", "--quiet", orchBranch).status === 0;
+        const r = has ? git(MAIN, "worktree", "add", path.normalize(orchPath), orchBranch) : git(MAIN, "worktree", "add", "-b", orchBranch, path.normalize(orchPath), "staging");
+        if (r.status !== 0)
+            throw new Error("worktree оркестратора не создан: " + (r.stderr || "").trim());
+        try { markOwnedWorktree(orchPath); }
+        catch (e) { console.warn("⚠ не удалось подтвердить владение: уборка оставит папку. " + e.message); }
+        console.log("✓ папка оркестратора:", orchPath, "(ветка", orchBranch + ", от staging)");
+    };
+    try { saveEpics(reg, { label: "эпик " + epic.id + " · " + orchPath, beforeWrite }); }
+    catch (e) { die(e.message); }
     console.log("✓ эпик занесён в реестр:", epic.id, flag("--activate") ? "(активный)" : "(не активный: node " + EPIC_CLI + " activate " + epic.id + ")");
     if (!slots.length)
         console.log("\nСлотов пока нет: волна — node " + EPIC_CLI + " add-slot --title \"...\" --area <область>, поезд области — add-train --area <область> (области: " + areaList() + ")");
@@ -538,8 +566,9 @@ else if (cmd === "add-slot") {
     noForeign(e);
     const readOnly = flag("--read-only"), areaDef = readOnly && !val("--area") ? null : pickArea(val("--area")), area = areaDef ? areaDef.id : "только чтение";
     const w = val("--wave"), wave = w && w !== "auto" ? Number(String(w).replace(/\D/g, "")) : nextWave(reg);
-    if (!wave)
+    if (!Number.isSafeInteger(wave) || wave < 1)
         die("не удалось определить номер волны");
+    if (waveRegistered(reg, wave)) die("номер волны уже занят в реестре: " + wave);
     const num = String(wave).padStart(4, "0"), slug = (val("--slug") || translit(title)).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "wave";
     const slotName = val("--slot") || slotDirName(num, slug), branch = val("--branch") || "dev/wv-" + num + "-" + slug;
     const taken = new Set(reg.epics.flatMap((x) => x.slots.map((z) => z.slot)));
@@ -582,13 +611,15 @@ else if (cmd === "add-slot") {
         console.log("команды после записи: " + slotUpCmd(slot));
         process.exit(0);
     }
-    if (!flag("--no-plan") && !exists(planFile)) {
-        fs.mkdirSync(planDir, { recursive: true });
-        fs.writeFileSync(planFile, planTemplate(num, title, e.id, area, who, slot));
-        console.log("✓ план волны:", planFile, "(не закоммичен; допишите источник и решения)");
-    }
     e.slots.push(slot);
-    saveEpics(reg);
+    const createSlotPlan = !flag("--no-plan") && !exists(planFile);
+    const beforeWrite = !createSlotPlan ? null : () => {
+        fs.mkdirSync(planDir, { recursive: true });
+        fs.writeFileSync(planFile, planTemplate(num, title, e.id, area, who, slot), { flag: "wx" });
+        console.log("✓ план волны:", planFile, "(не закоммичен; допишите источник и решения)");
+    };
+    try { saveEpics(reg, { label: "слот " + slotName + " · " + planFile, beforeWrite }); }
+    catch (e) { die(e.message); }
     console.log("✓ слот в реестре:", slot.emoji, slot.tag, slotName, "→", branch, "(дашборд подхватит сам в течение нескольких секунд)");
     // Сервер запущен — папку слота и её подготовку он делает сам (и показывает шаги на странице); второй slot-up отсюда
     // столкнулся бы с ним на одной папке. Сервера нет — папку поднимаем здесь же. Проверка — просто соединение с портом.
@@ -620,6 +651,8 @@ else if (cmd === "add-slot") {
     console.log("\nДальше: " + (dashUp && !flag("--worktree") ? "дашборд подготовит слот сам; " : "") + "окно слота: node " + SLOT_WS + ", затем node " + FLEET + " open.");
 }
 else if (cmd === "add-train") {
+    if (!moduleStates(PROJECT).find((m) => m.id === "trains")?.on)
+        die("поезда выключены: включите modules.trains в конфиге проекта");
     const reg = loadEpics(), epicId = epicFor(reg), e = reg.epics.find((x) => x.id === epicId && x.status !== "closed");
     if (!e)
         die("нет открытого эпика " + epicId);
@@ -670,6 +703,8 @@ else if (cmd === "add-wagon") {
     const w = val("--wave"), wave = w && w !== "auto" ? waveArg(w) : "WV-" + String(nextWave(reg)).padStart(4, "0");
     if (!wave)
         die("не удалось определить номер волны");
+    const waveNo = Number(wave.slice(3));
+    if (waveRegistered(reg, waveNo)) die("номер волны уже занят в реестре: " + wave);
     let r;
     try {
         r = addWagon(e, val("--train") || "", { wave, title, after: val("--after") || [] });
@@ -686,7 +721,7 @@ else if (cmd === "add-wagon") {
         console.log("план:", planFile, flag("--no-plan") ? "(не создаётся)" : exists(planFile) ? "(уже есть)" : "(будет создан)");
         process.exit(0);
     }
-    if (!flag("--no-plan") && !exists(planFile)) {
+    const beforeWrite = flag("--no-plan") || exists(planFile) ? null : () => {
         fs.mkdirSync(planDir, { recursive: true });
         const probes = val("--quarantine-jobs");
         let plan = planTemplate(num, title, e.id, base + " · поезд " + r.train.tag + " (" + r.train.title + ")", who, { ...r.wagon, area: r.train.trainArea });
@@ -697,10 +732,11 @@ else if (cmd === "add-wagon") {
                 .replace("(решение владельца или оркестратора)", "Отделить дефект продукта от ошибки теста или окружения. Исправить первопричину без отключения проверки.")
                 .replace("| ST2 | код | |", "| ST2 | исправление | целевой тест и регресс области, приложить результаты |");
         }
-        fs.writeFileSync(planFile, plan);
+        fs.writeFileSync(planFile, plan, { flag: "wx" });
         console.log("✓ план волны:", planFile, repair ? "(карантин, не закоммичен)" : "(не закоммичен; допишите источник и решения)");
-    }
-    saveEpics(reg);
+    };
+    try { saveEpics(reg, { label: "вагон " + wave + " · " + planFile, beforeWrite }); }
+    catch (e) { die(e.message); }
     console.log(
         "✓ вагон",
         wave,
@@ -936,12 +972,15 @@ else if (cmd === "move-slot") {
         console.log("(сухой прогон: реестр не изменён)");
         process.exit(0);
     }
-    if (plans.length)
+    const beforeWrite = !plans.length ? null : () => {
         fs.mkdirSync(dstDir, { recursive: true });
-    for (const f of plans)
-        if (!exists(path.join(dstDir, f)))
-            fs.copyFileSync(path.join(srcDir, f), path.join(dstDir, f));
-    saveEpics(reg);
+        for (const f of plans) {
+            try { fs.copyFileSync(path.join(srcDir, f), path.join(dstDir, f), fs.constants.COPYFILE_EXCL); }
+            catch (e) { if (e.code !== "EEXIST") throw e; }
+        }
+    };
+    try { saveEpics(reg, { label: "перенос слота " + rep.slot.slot + " · " + dstDir, beforeWrite }); }
+    catch (e) { die(e.message); }
     console.log("✓ перенесён (дашборд подхватит сам через несколько секунд; ветка и папка слота прежние, план — не закоммичен)");
 }
 else if (cmd === "remove-slot") {
@@ -1008,30 +1047,8 @@ else if (cmd === "close") {
         console.log("Влейте и закоммитьте (по слову владельца) или закройте с --force.");
         process.exit(2);
     }
-    if (flag("--remove-worktrees")) {
-        // То же правило «что моё», что у уборки папок (ownership.mjs): папка оркестратора, заданная вне папки слотов
-        // (orchPath), или основная папка проекта не снимаются — их мог завести не эпик.
-        const own = { wtRoot: WT, main: MAIN, known: registeredDirs(reg.epics, WT) };
-        for (const [name, p] of [...e.slots.map((s) => [s.slot, path.join(WT, s.slot)]), ["orchestrator", op]]) {
-            if (!exists(p))
-                continue;
-            if (ownerOf(p, own) !== OWN.SLOT) {
-                console.log("· папка не из папки слотов диспетчерской — оставлена (" + name + "): " + p);
-                continue;
-            }
-            // Отсоединённый HEAD: ветки нет, и коммиты держит только рефлог этой папки — remove унёс бы и его.
-            const head = git(p, "rev-parse", "--abbrev-ref", "HEAD");
-            if (head.status === 0 && head.stdout.trim() === "HEAD") {
-                const n = git(p, "rev-list", "--count", "HEAD", "--not", "--branches");
-                if (n.status !== 0 || Number(n.stdout.trim() || 0) !== 0) {
-                    console.log("· папка на detached HEAD" + (n.status === 0 ? " с коммитами вне веток" : " — коммиты не посчитать") + " — оставлена (" + name + "): " + p);
-                    continue;
-                }
-            }
-            const r = git(MAIN, "worktree", "remove", p);
-            console.log(r.status === 0 ? "✓ папка убрана: " + p : "✗ папка осталась (" + (r.stderr || "").trim().split("\n")[0] + "): " + p);
-        }
-    }
+    if (flag("--remove-worktrees"))
+        console.log("· папки оставлены: после закрытия эпика используйте уборку в дашборде, который видит активные прогоны.");
     // closedAt — граница окна ретро эпика; активным становится следующий открытый эпик, чтобы страница не осталась пустой.
     e.status = "closed";
     e.closedAt = new Date().toISOString();

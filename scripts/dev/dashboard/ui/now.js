@@ -6,7 +6,7 @@
 // Модуль только рисует: правила — в now-rules.js, данные — в S. Ничего не запускает и не меняет.
 import { S } from "./state.js";
 import { esc, modOn } from "./core.js";
-import { ageText, groupItems, healthView, inFlight, modeView, rankItems, shiftDigest } from "./now-rules.js";
+import { ageText, groupItems, healthView, inFlight, modeView, operatorInbox, rankItems, shiftDigest } from "./now-rules.js";
 
 const SHIFT_KEY = "dash.shiftAt";
 const SHIFT_DEFAULT_MS = 12 * 3600e3;
@@ -91,8 +91,10 @@ export function nowPanel(items = []) {
     const m = modeView(S.settings || {}, { drain: S.drain });
     const h = healthView(S);
     const ranked = rankItems(items, now);
+    const light = S.project?.mode === "light";
+    const inbox = light ? operatorInbox(ranked, S.trees) : null;
     const needs = ranked.filter((x) => x.k === "bad" || x.k === "go");
-    const waits = ranked.filter((x) => x.k === "warn");
+    const waits = ranked.filter((x) => x.k === "warn" && !inbox?.decisions.includes(x));
     const next = (S.trees || [])
         .filter((t) => t.kind === "slot" && t.exists && t.next && ["bad", "go", "warn"].includes(t.next.kind))
         .slice(0, 4);
@@ -116,7 +118,18 @@ export function nowPanel(items = []) {
         .map(([id, label]) => `<button class="sm" data-act="rail" data-m="${id}">${label}</button>`)
         .join("");
 
+    const lightVerdicts = inbox && modOn("review") ? inbox.verdicts.slice(0, 3).map((v) =>
+        `<div class="now-item"><b>${esc(v.title)}</b> · ${esc(v.verdict)}${v.current ? "" : " (код изменился)"}</div>`).join("") : "";
     return `<div class="now">
+        ${inbox ? `<div class="now-sec">
+            <div class="ns-head"><b>Что требует моего решения</b><span class="chip">${inbox.decisions.length}</span></div>
+            ${inbox.decisions.length ? inbox.decisions.slice(0, 4).map(itemHtml).join("") : '<div class="now-empty">Ничего не требует решения.</div>'}
+            ${inbox.decisions.length > 4 ? '<button class="sm" data-act="rail" data-m="runs">Все задачи</button>' : ""}
+        </div>
+        ${modOn("review") ? `<div class="now-sec">
+            <div class="ns-head"><b>Вердикты ревью</b><span class="sp"></span><button class="sm" data-act="rail" data-m="review">Подробности</button></div>
+            ${lightVerdicts || '<div class="now-empty">Пока нет вердиктов.</div>'}
+        </div>` : ""}` : ""}
         <div class="now-mode ${m.tone}">
             <div class="now-mode-head">
                 <span class="k">Режим</span><b>${esc(m.label)}</b><span class="sp"></span>
@@ -136,11 +149,11 @@ export function nowPanel(items = []) {
             <button class="sm ${S.drain ? "" : "danger"}" data-act="${S.drain ? "drainoff" : "drainon"}">${S.drain ? "▶ Снять" : "■ Стоп всё"}</button>
         </div>
 
-        <div class="now-sec">
+        ${!inbox ? `<div class="now-sec">
             <div class="ns-head"><b>Требует меня</b><span class="chip ${needs.length ? "bad" : ""}">${needs.length}</span><span class="sp"></span><button class="sm ghost" data-act="rail" data-m="runs">Задачи</button></div>
             ${needs.length ? renderGroups(needs.slice(0, 4)) : '<div class="now-empty">Ничего не требует решения. Это хороший знак.</div>'}
             ${needs.length > 4 ? `<div class="now-more">ещё ${needs.length - 4} — в «Задачах» и «Запусках»</div>` : ""}
-        </div>
+        </div>` : ""}
 
         <div class="now-sec">
             <div class="ns-head"><b>Стоит</b><span class="chip ${waits.length ? "warn" : ""}">${waits.length}</span><span class="sp"></span></div>

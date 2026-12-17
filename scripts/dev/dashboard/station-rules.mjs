@@ -98,15 +98,18 @@ export function nextEarlyCheck(t, tasks) {
 // Подсвечиваем каждую занятую станцию по фактической задаче.
 export function stationActivity(t, jobs, stages, gates, tests, wave, tasks = {}, early = []) {
     const active = new Map(), ids = new Set(stages.map(x => x.id));
+    const parents = new Map(jobs.filter(j => j.splitParent).map(j => [j.id, j]));
     const groups = new Set(gates.map(id => tasks[id]?.group).filter(Boolean));
     for (const j of jobs) {
         if (!["running", "queued", "waiting"].includes(j.status)) continue;
+        if (j.splitParent && j.status === "running") continue;
+        const source = parents.get(j.splitOf) || j;
         const accept = ["accept-run", "accept-shard"].includes(j.task) &&
             (j.accWaves || []).some(k => k === t.key || k === wave || k.endsWith("#" + wave));
         if (!accept && j.tree !== t.key && j.slot !== t.key) continue;
         const id = accept ? "accept" : j.task === "merge" ? "staging" : ids.has(j.task) || early.includes(j.task) ? j.task :
             gates.includes(j.task) || groups.has(tasks[j.task]?.group) ? "guards" :
-            t.regress?.some(r => r.task === j.task && (r.input || "") === (j.input || "")) ? "regress" :
+            t.regress?.some(r => r.task === source.task && (r.input || "") === (source.input || "")) ? "regress" :
             tests.includes(j.task) || t.presets?.some(r => r.task === j.task) ? "tests" : "";
         if (!id) continue;
         const previous = active.get(id), list = [...(previous?.list || []), j];

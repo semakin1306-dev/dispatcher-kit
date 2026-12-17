@@ -156,3 +156,13 @@ export function lineVerdict(taskId, line) {
   const p = firstHit(r.pass, l)
   return p ? { spec: p, ok: true } : null
 }
+
+
+// Составной прогон может завершиться на сборке или на упавшей спеке внутри части.
+export function testFailureAdvice(text) {
+  const {failed} = parseWith(PRESETS.jest,text)
+  if (failed.length) return {act:"report",text:"Не прошли тесты — " + failed.slice(0,3).join(", ")}
+  if (/stale-output|Cannot find module .*[/\\]dist[/\\]|"phase":"dist","status":"failed"/i.test(text))
+    return {act:"build",text:"Сборка отсутствует или устарела. Нужна сборка и повтор проверки."}
+  return {act:"report",text:"Откройте журнал прогона и проверьте причину остановки."}
+}

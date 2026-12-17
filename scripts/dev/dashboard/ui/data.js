@@ -9,7 +9,7 @@ import { RAILM, renderSide } from "./side.js";
 import { CHATS, pollChat, pollChats, SIDEBAR, watchRelays } from "./chat.js";
 import { renderMon } from "./monitor.js";
 import { applyGgOpen, loadGraph } from "./graph.js";
-import { healthView, modeView } from "./now-rules.js";
+import { healthView, modeView, workload, queueHeader } from "./now-rules.js";
 
 let VER = 0, MON = null, ES = null, esUp = false, stateBusy = false, stateAgain = false, lastStateAt = 0;
 
@@ -140,9 +140,10 @@ function headerPills() {
     else
         pm.textContent = "память: не измерена";
     document.documentElement.style.setProperty("--hh", document.querySelector("header").offsetHeight + "px");
-    const act = S.jobs.filter((j) => j.status === "running").length, wait = Object.values(S.queue || {}).reduce((a, v) => a + (Number(v) || 0), 0);
+    const { act, wait, title } = queueHeader(S.workload);
     const off = S.serverOnline === false && wait ? " · удалённая машина не на связи" : "";
-    $("queue").innerHTML = `идёт: <b>${act}</b> · ждут: <b>${wait}</b>${off}`;
+    $("queue").innerHTML = `Запуски всех эпиков · идут <b>${act}</b> · в очереди <b>${wait}</b>${off}`;
+    $("queue").title = title;
     $("queue").className = "pill" + (off ? " bad" : act ? " warn" : "");
     // 05.12: режим и здоровье — в шапке, чтобы они были видны и при закрытой панели «Сейчас».
     const quota = S.codexQuota, badge = $("codexQuota");
@@ -344,9 +345,9 @@ export function inVal(t, task, preset) {
 
 function isoEpic() {
     const ep = S.activeEpic, mine = (x) => !x.epic || x.epic === ep;
-    S.allJobs = S.jobs || [];
-    S.otherEpicRunning = S.allJobs.filter((j) => !mine(j) && ["running", "queued", "waiting"].includes(j.status)).length;
-    S.jobs = S.allJobs.filter(mine);
+    S.workload = workload(S.jobs, S.tasks, ep);
+    S.allJobs = S.workload.allJobs;
+    S.jobs = S.workload.jobs;
     S.inbox = (S.inbox || []).filter(mine);
     S.testReqs = (S.testReqs || []).filter(mine);
 }

@@ -36,8 +36,9 @@ function parse(text,id,n) {
   return {vote,marks,body:body.join("\n")}
 }
 
-export async function audit({data,identity,snapshot,parts,risky,fast,render,run,progress,force,cancelled}) {
-  const chunks = packets(parts), checks = axes.slice(0,risky ? 12 : fast ? 4 : 8)
+export async function audit({data,identity,snapshot,parts,risky,fast,render,run,progress,force,cancelled,runtime}) {
+  // В Codex передаём связанные изменения вместе, чтобы ревьюер видел и реализацию, и её тесты.
+  const chunks = packets(parts,runtime === "codex" ? 160000 : 8000), checks = axes.slice(0,risky ? 12 : fast ? 4 : 8)
   const dir = path.join(data,"audit","checks")
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
   const results = []

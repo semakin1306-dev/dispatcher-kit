@@ -51,7 +51,7 @@ const runScript = (args, extra = {}) => cp.spawnSync(process.execPath, [SCRIPT, 
     encoding: "utf8",
     env: {
         ...process.env, NODE_TEST_CONTEXT: "", DISPATCHER_PROJECT: cfg, DASH_URL: "http://127.0.0.1:" + srv.address().port,
-        PATH: bin + path.delimiter + process.env.PATH, FAKE_SSH_LOG: path.join(TMP, "ssh.log"), DISPATCHER_SLOT: "", ...extra,
+        PATH: bin + path.delimiter + process.env.PATH, DISPATCHER_TRANSPORT_FORWARD_ENV: "FAKE_SSH_LOG,FAKE_SSH_CODE", FAKE_SSH_LOG: path.join(TMP, "ssh.log"), DISPATCHER_SLOT: "", ...extra,
     },
 });
 const unix = process.platform === "win32" ? "поддельный ssh — сценарий sh" : false;
@@ -71,7 +71,7 @@ test("выполняет на стенде по release.stand.exec и сообщ
     const r = await new Promise((res) => {
         const c = cp.spawn(process.execPath, [SCRIPT, "--by", "главный агент", "--", "cd apps/backend && npx seed"], {
             env: { ...process.env, NODE_TEST_CONTEXT: "", DISPATCHER_PROJECT: cfg, DASH_URL: "http://127.0.0.1:" + srv.address().port,
-                PATH: bin + path.delimiter + process.env.PATH, FAKE_SSH_LOG: path.join(TMP, "ssh.log"), FAKE_SSH_CODE: "3" },
+                PATH: bin + path.delimiter + process.env.PATH, DISPATCHER_TRANSPORT_FORWARD_ENV: "FAKE_SSH_LOG,FAKE_SSH_CODE", FAKE_SSH_LOG: path.join(TMP, "ssh.log"), FAKE_SSH_CODE: "3" },
         });
         let err = "";
         c.stderr.on("data", (d) => (err += d));

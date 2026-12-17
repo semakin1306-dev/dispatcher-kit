@@ -4,6 +4,8 @@ import path from "node:path"
 import { git } from "./git.mjs"
 import { filesOf, privateFile } from "./audit-tree.mjs"
 import { digest } from "./review-session.mjs"
+export const sourceLimitMiB = 2
+export const oversizeReason = "больше " + sourceLimitMiB + " МиБ"
 const extensions = ["js","mjs","cjs","ts","tsx","jsx","py","go","rs","vue","java","php"]
 const source = new RegExp("\\.("+extensions.join("|")+")$","i")
 // Не принимаем за заглушки слова в документации, строках фикстур и самих правилах проверки.
@@ -35,11 +37,17 @@ export async function xray(root,changed=[],patch="") {
   let stubs = stubsInPatch(patch)
   const real = await fs.realpath(root), all = new Set((await filesOf(root)).filter(f => !privateFile(f)))
   const files = [], issues = [], edges = [], tags = new Map(), touched = new Set(changed)
+  const skippedFiles = []
   let skipped = 0
   for (const f of [...all].sort()) {
     if (!source.test(f)) continue
     const src = path.join(real,f), st = await fs.lstat(src).catch(() => null)
-    if (!st?.isFile() || st.size > 1048576 || await fs.realpath(src) !== src) { skipped++; continue }
+    if (!st?.isFile() || st.size > sourceLimitMiB * 1048576 || await fs.realpath(src) !== src) {
+      skipped++
+      if (skippedFiles.length < 30) skippedFiles.push({file:f,bytes:st?.size ?? null,changed:touched.has(f),
+        reason:!st?.isFile() ? "нет обычного файла" : st.size > sourceLimitMiB * 1048576 ? oversizeReason : "непрямой путь"})
+      continue
+    }
     const text = await fs.readFile(src,"utf8"), symbols = []
     for (const [i,line] of text.split("\n").entries()) {
       const n = i+1, name = symbol.exec(line)?.[1], rel = /^\s*(?:import|export|(?:const|let|var)\s+.*?=\s*(?:require|import)\()/.test(line) && imported.exec(line)?.[1]
@@ -73,8 +81,9 @@ export async function xray(root,changed=[],patch="") {
     reverse.get(b).push(a)
   }
   for (const file of affected) for (const parent of reverse.get(file) || []) affected.add(parent)
-  return {files,edges,skipped,issues,stubs,tags:Object.fromEntries(tags),affected:[...affected].sort()}
+  return {files,edges,skipped,skippedFiles,issues,stubs,tags:Object.fromEntries(tags),affected:[...affected].sort()}
 }
 export function summary(scan) {
-  return {files:scan.files.length,links:scan.edges.length,skipped:scan.skipped,stubs:scan.stubs,issues:scan.issues.slice(0,30),affected:scan.affected.slice(0,60)}
+  return {files:scan.files.length,links:scan.edges.length,skipped:scan.skipped,skippedFiles:scan.skippedFiles,
+    stubs:scan.stubs,issues:scan.issues.slice(0,30),affected:scan.affected.slice(0,60)}
 }

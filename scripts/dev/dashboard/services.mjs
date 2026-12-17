@@ -1,3 +1,4 @@
+import { childEnv } from "../runtimes/child-env.mjs";
 // services.mjs — службы для тестов (`machines.<id>.services`: { name, up, down?, check? }). Одна реализация на все машины:
 // скрипт подъёма и остановки строится здесь, а выполняет его та машина, на которой идёт прогон. Удалённая машина (модуль
 // machines) вставляет те же строки в свой скрипт прогона и шлёт его по ssh; эта машина выполняет их здесь, через bash
@@ -46,7 +47,7 @@ export function downLines(services) {
 }
 
 /** Процесс → { code, out, err }; onOut получает вывод потоком (тогда копится только хвост). Общий для этой и удалённых машин. */
-export function runProcess(file, args, { spawnFn = spawn, cwd, env, input, timeoutMs = 0, onOut, onChild } = {}) {
+export function runProcess(file, args, { spawnFn = spawn, cwd, env, role = "job", input, timeoutMs = 0, onOut, onChild } = {}) {
     return new Promise((resolve) => {
         let out = "", err = "", done = false, t = null, child;
         const end = (code) => {
@@ -58,7 +59,7 @@ export function runProcess(file, args, { spawnFn = spawn, cwd, env, input, timeo
             resolve({ code, out, err });
         };
         try {
-            child = spawnFn(file, args, { cwd, env: env ? { ...process.env, ...env } : process.env, windowsHide: true });
+            child = spawnFn(file, args, { cwd, env: childEnv(role, { extra: env }), windowsHide: true });
         }
         catch (e) {
             err = e.message;

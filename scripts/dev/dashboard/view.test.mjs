@@ -12,7 +12,7 @@ process.env.DASH_DRY = "1";
 const { S } = await import("./state.mjs");
 // весь конвейер станций: модули ревью, выката и приёмки включены (в демо-конфиге выкат и приёмка выключены)
 (await import("./modules.mjs")).setModuleStates({ review: true, release: true, accept: true });
-const { stagesOf } = await import("./stations.mjs");
+const { stagesOf, notRequired } = await import("./stations.mjs");
 const { farOf, nextStep, readyStg, reviewOwed, slotGroup, stagesView } = await import("./view.mjs");
 const { settings: dashSettings } = await import("./config.mjs");
 const relayMod = await import("./relay.mjs");
@@ -22,7 +22,8 @@ after(async () => {
     fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const FP = "08f5cdfc403bd6da", KEY = "wv0000-sample";
-const CHECK_AUTO = {
+const CHECK_AUTO = { ...Object.fromEntries(["secrets", "copy", "a11y", "perf", "migrations", "rollback"].map(id => [id, notRequired("в тесте не применимо")])),
+
     build: "сборка зелёная на текущем коде: apps/web",
     guards: "гарды зелёные",
     tests: "зелёные на текущем коде",
@@ -91,6 +92,7 @@ describe("пустая ветка (нет ни коммитов, ни право
     });
     test("«кода нет» не врёт: агент пишет / агент остановлен / ход оборвался / вагон не выдан", () => {
         const t = tree({ ahead: 0, hasCode: false, review: null }), auto = { plan: "найден файл плана волны" };
+        assert.match(view(t, auto, {}, { running: true, busy: true, pending: 1 }).next.text, /ждёт вашего разрешения/);
         assert.match(view(t, auto, {}, { running: true, busy: true }).next.text, /Агент пишет код/);
         assert.match(view(t, auto, {}, { running: false, dead: true }).next.text, /агент остановлен/);
         assert.match(view(t, auto, {}, { running: true, busy: false, last: { ok: false, why: "ECONNRESET" } }).next.text, /оборвался ход \(ECONNRESET\)/);
@@ -233,6 +235,13 @@ describe("ревью «ВОПРОСЫ»", () => {
         delete a.review;
         return a;
     };
+    test("отказ до вызова модели показывает файл вне границ волны", () => {
+        const t = tree({ review: { verdict: null, fresh: false, jobId: "j967" } });
+        S.jobs = [job({ id: "j967", task: "review", status: "fail", summary: "✗ За границами волны: lock.yaml" })];
+        assert.match(view(t, noReview()).next.text, /За границами волны: lock.yaml/);
+        S.jobs = [];
+        assert.match(view(t, noReview()).next.text, /Проверьте журнал/);
+    });
     test("замечания не отданы агенту — reviewOwed, «bad»: повторять ревью незачем", () => {
         const t = tree({ review: { verdict: "ВОПРОСЫ", fresh: true, jobId: "j967", reported: false } }), v = view(t, noReview());
         assert.equal(reviewOwed(t), true);
@@ -284,7 +293,7 @@ describe("регресс снят вручную", () => {
     });
     test("агент пишет код — ручное «снято» остаётся, авто-отметки от «Кода» до «Коммита» ждут конца хода", () => {
         const t = tree();
-        t.stages = stagesOf(t, AUTO.committed, { regress: false, review: true });
+        t.stages = stagesOf({ ...t, manualReviewStamp: "current" }, AUTO.committed, { regress: false, review: true, review_stamp: "current" });
         const st = stagesView(t, { coding: true }), by = (id) => st.find((x) => x.id === id);
         assert.equal(by("impl").done, false);
         assert.equal(by("impl").hint, "агент сейчас пишет код");

@@ -6,6 +6,8 @@ import fs from "node:fs"
 import path from "node:path"
 import readline from "node:readline"
 
+if (process.argv.includes("--version")) { console.log("9.9.9 (fake)"); process.exit(0) }
+
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n")
 const sid = "fake-" + process.pid + "-" + Date.now().toString(36)
 let started = false, n = 0, refused = false

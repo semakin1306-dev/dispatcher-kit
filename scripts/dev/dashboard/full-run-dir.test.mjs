@@ -10,7 +10,13 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dash-frdir-"));
 process.env.DASH_DATA = path.join(dir, "data");
 process.env.DASH_DRY = "1";
 fs.mkdirSync(process.env.DASH_DATA, { recursive: true });
-after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+after(async () => {
+    const store = await import("./store.mjs");
+    await store.settled();
+    store.flushSync();
+    await store.settled();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 const main = path.join(dir, "main"), runDir = path.join(dir, "wt", "_fullrun");
 fs.mkdirSync(main, { recursive: true });
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -89,4 +95,54 @@ test("история полного прогона чистится кнопко
     assert.match(r.error, /идёт/);
     assert.match((await fr2.start({ prepOnly: true })).error, /не настроен/, "без настроенного fullRun подготовка не запускается");
     assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).runs.length, 1, "идущий прогон остаётся в истории");
+});
+
+test("пауза сохраняет итоги, ждёт остановки и заново выдаёт только снятые части ровно один раз", async () => {
+    const { loadJobs, jobList } = await import("./jobs.mjs");
+    const { queues } = await import("./runner.mjs");
+    const file = path.join(dir,"pause.json"), id = "fr-demo";
+    const jobs = ["ok","fail","skipped","queued","running"].map((status,i) => ({
+        id:"j"+(i+1), fullRun:id, status, runOn:status==="running" ? "remote" : null, task:"api-test"
+    }));
+    loadJobs(jobs);
+    queues.db.push(jobs[3]);
+    const order = jobs.map((_,i)=>"part"+i);
+    const parts = Object.fromEntries(order.map((key,i)=>[key,{id:key, jobs:[jobs[i].id], input:"files-"+i}]));
+    parts.part3.only = ["local"];
+    const sha = g("rev-parse","HEAD");
+    fs.writeFileSync(file, JSON.stringify({runs:[{id,sha,runDir:main,order,parts,status:"running"}]}));
+    const make = () => createFullRun({slotCancel:async (j,m)=>{assert.equal(j,"j5"); assert.equal(m,"remote");}},
+        {cfg:{task:"api-test"},file,tickMs:0});
+    const fr = make();
+    assert.equal((await fr.pause("other")).ok,false);
+    assert.ok((await fr.pause(id)).ok);
+    assert.equal(queues.db.includes(jobs[3]),false);
+    assert.equal(jobs[4].cancelled,true);
+    assert.equal(fr.pub().run.draining,true);
+    assert.equal((await fr.resume(id)).ok,false);
+    jobs[4].status="cancelled";
+    const again = make();
+    const { summarize } = await import("./full-run-rules.mjs");
+    const cold = summarize(JSON.parse(fs.readFileSync(file)).runs[0],new Map());
+    assert.equal(cold.ok,1);
+    assert.equal(cold.fail,1);
+    assert.equal(cold.pausedParts,2);
+    await again.tick();
+    const view=again.pub().run;
+    assert.equal(view.pausedParts,2);
+    assert.equal(view.passed,false);
+    assert.deepEqual(view.parts.map(p=>p.status),["ok","fail","skipped","paused","paused"]);
+    assert.equal((await again.forget()).ok,false);
+    const results=await Promise.all([again.resume(id),again.resume(id)]);
+    assert.equal(results.filter(x=>x.ok).length,1,JSON.stringify(results));
+    assert.deepEqual(jobList().slice(5).map(j=>j.input),["files-3","files-4"]);
+    assert.deepEqual(jobList()[5].only,["local"]);
+    assert.equal(jobList()[6].only,null);
+    assert.equal(again.pub().run.sha,sha);
+    assert.equal(again.pub().run.fail,1);
+    assert.equal(again.pub().run.running,2);
+    assert.ok((await again.pause(id)).ok);
+    assert.ok((await again.cancel()).ok);
+    assert.equal(again.pub().run.status,"cancelled");
+    assert.equal((await again.resume(id)).ok,false);
 });

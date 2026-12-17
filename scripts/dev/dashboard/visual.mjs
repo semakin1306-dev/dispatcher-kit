@@ -1,7 +1,8 @@
+import { childEnv } from "../runtimes/child-env.mjs";
 import { onceUsage } from "../runtimes/once-usage.mjs";
 // visual.mjs — визуальный приёмщик: снимает собранные страницы правки и отдаёт их vision-модели,
-// чтобы вердикт «как это выглядит» шёл слоту вместе с текстовым ревью. Только чтение дерева:
-// снимки кладутся в DATA/shots, в рабочую копию ничего не пишется.
+// чтобы вердикт «как это выглядит» шёл слоту вместе с текстовым ревью. Снимки кладутся в DATA/shots;
+// у Codex разовый запуск только для чтения, у OpenCode нет такой гарантии для вызовов инструментов.
 import { runtime, runOnce } from "../runtimes/index.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -93,7 +94,7 @@ export async function takeShots(cwd, routes, outDir, { chrome = chromeBin(), win
                 child = spawnFn(
                     chrome,
                     ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--window-size=" + window, "--screenshot=" + png, "file://" + file],
-                    { stdio: "ignore" },
+                    { stdio: "ignore", env: childEnv("job") },
                 );
             }
             catch {
@@ -165,7 +166,7 @@ export function runVisual({ onUsage, model, cwd, prompt, shots = [], runtimeName
     return new Promise((resolve) => {
         let child;
         try {
-            child = spawnFn(bin, args, { cwd, windowsHide: true, env: process.env });
+            child = spawnFn(bin, args, { cwd, windowsHide: true, env: childEnv("agent", { runtime: "opencode", directNetwork: true }) });
         }
         catch (e) {
             resolve({ ok: false, text: "", code: null, err: e.message });

@@ -1,3 +1,4 @@
+import { childEnv } from "./child-env.mjs"
 import { fenced } from "../dashboard/sandbox.mjs"
 import { DATA, logEvent } from "../dashboard/config.mjs"
 import { codexEnv, feature } from "../runtime-guards.mjs"
@@ -96,7 +97,14 @@ export function runtime(name = PROJECT.agent.runtime) {
   return a
 }
 
-export const caps = () => runtime().caps
+// Результат описывает режим разового запуска, а не изоляцию интерактивного слота.
+export function onceWritePolicy(rt = runtimeFor("review")) {
+  if (rt.name === "codex") return "cli-read-only"
+  if (rt.name === "claude") return "tool-policy"
+  return "not-enforced"
+}
+
+export const caps = () => ({ ...runtime().caps, onceWritePolicy: onceWritePolicy(runtime()) })
 
 /** Модель роли: явный выбор сильнее, иначе — `PROJECT.agent.models[role]`; пусто — умолчание рантайма. */
 export const modelOf = (role, explicit = "") => String(explicit || "").trim() || (PROJECT.agent.models && PROJECT.agent.models[role]) || ""
@@ -107,26 +115,11 @@ export function proxyEnv(proxy = PROJECT.agent.proxy) {
   return { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: "127.0.0.1,localhost" }
 }
 
-/** Ключи прокси, которые снимаем у рантайма с прямой сетью. */
-const PROXY_KEYS = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"]
-
-/**
- * Окружение процесса разового запуска. Туннель Anthropic подмешивается только рантаймам, которые через него ходят;
- * у адаптера с прямой сетью (`directNetwork`, как ACP) прокси снимается — иначе ключ провайдера уходит в туннель,
- * который для этого провайдера не открыт. Явное исключение то же, что у постоянного процесса: `DASH_ACP_PROXY`.
- */
+/** Разовый агент наследует только разрешённые переменные своего рантайма. */
 export function onceEnv(rt, extra = {}, env = process.env) {
-  const out = { ...env }
-  if (rt && rt.directNetwork) {
-    for (const k of PROXY_KEYS) delete out[k]
-    if (env.DASH_ACP_PROXY) {
-      out.HTTPS_PROXY = env.DASH_ACP_PROXY
-      out.HTTP_PROXY = env.DASH_ACP_PROXY
-    }
-  }
-  else Object.assign(out, proxyEnv())
-  const merged = { ...out, ...extra }
-  return rt?.name === 'codex' ? codexEnv(merged) : merged
+  const directNetwork = !!rt?.directNetwork
+  const merged = childEnv("agent", { runtime: rt?.name, env, extra: { ...(directNetwork ? {} : proxyEnv()), ...extra }, directNetwork })
+  return rt?.name === "codex" ? codexEnv(merged) : merged
 }
 
 /**
@@ -151,19 +144,23 @@ export function runOnce({
     spawnFn = spawn,
     killFn = killTree,
 } = {}) {
-    const c = rt.onceCommand({
-        ...(resume ? { resume } : {}),
-        prompt,
-        model,
-        readOnly,
-        ...(images.length ? { images } : {}),
-        allowBash,
-        addDirs: addDirs.map((d) => path.resolve(d)),
-        maxTurns,
-    })
     return new Promise((resolve) => {
-        let child
+        let child, c
         try {
+            if (readOnly && onceWritePolicy(rt) !== "cli-read-only")
+                throw Error("Рантайм " + (rt.name || "не указан") + " не обеспечивает разовое ревью только для чтения; выберите Codex")
+            c = rt.onceCommand({
+                ...(resume ? { resume } : {}),
+                prompt,
+                model,
+                readOnly,
+                ...(images.length ? { images } : {}),
+                allowBash,
+                addDirs: addDirs.map((d) => path.resolve(d)),
+                maxTurns,
+            })
+            if (readOnly && !c.args.some((v, i) => v === "-s" && c.args[i + 1] === "read-only"))
+                throw Error("Команда Codex не подтверждает режим только для чтения")
             if (feature("routes") && rt.name === "codex" && model && !c.args.some((v,i) => v === "-m" && c.args[i+1] === model))
                 throw Error("Команда Codex не подтверждает выбранную модель")
             const launch = rt.name === "codex" && readOnly ? fenced(spawnFn,{cwd,data:DATA,key:"once:"+model,readOnly,agent:true},logEvent) : spawnFn

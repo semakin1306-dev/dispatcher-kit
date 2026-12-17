@@ -463,3 +463,12 @@ test("службы и настройки машин распознаются в�
   assert.ok(!valid.warnings.some(w => /^(serviceChecks|localRule|remoteRule)/.test(w.path)))
   assert.ok(validateProject({ ...demo(), serviceChecks: [{}] }).errors.some(e => e.path === "serviceChecks[0]"))
 })
+
+test("light меняет только умолчания модулей, а не явные настройки", async () => {
+  const { moduleStates } = await import("./modules-catalog.mjs")
+  const active = (raw) => moduleStates(normalizeProject(raw)).filter(m => m.on).map(m => m.id)
+  const full = demo(), lite = { ...full, mode: "light", modules: {} }
+  assert.ok(active({ ...full, modules: {} }).includes("trains"))
+  assert.deepEqual(active(lite), ["review"])
+  assert.deepEqual(active({ ...lite, modules: { trains: true, review: false, backlog: true } }), ["trains", "backlog"])
+})

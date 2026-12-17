@@ -1,3 +1,7 @@
+import {epicStateChanged} from "./orch-start.mjs";
+import {reports,approve,scenarioCards} from "./efficiency-store.mjs";
+import {slowJobs} from "./efficiency.mjs";
+import { childEnv } from "../runtimes/child-env.mjs";
 import { guardedPath, protect } from "./audit-tree.mjs";
 import { factory, scrub } from "../factory.mjs";
 import { overview, preflightFactory } from "./factory-health.mjs";
@@ -46,7 +50,7 @@ import {
     deliver,
     ensureAgent,
     epicOrderWagons,
-    genSlotPrompt, waveOfAgent,
+    genSlotPrompt, waveOfAgent, scenarioFor, runtimeNameFor,
     interruptAgent,
     latestSession,
     push,
@@ -76,7 +80,7 @@ import { retroGet, retroStart } from "./retro.mjs";
 import { dispatcherState, dispatcherSend, dispatcherRunNow } from "./dispatcher-agent.mjs";
 import { isDesk } from "./desk-rules.mjs";
 import { activateEpic, closeEpicOp, drainState, enqueueProvision, epicsPublic, setDrain, setEpicStatus, slotMissing, syncReport, syncSlot, taskSpecMatches } from "./epics.mjs";
-import { pauseRefusalFor, setEpicPaused } from "./epic-pause.mjs";
+import { epicPaused, pauseRefusalFor, setEpicPaused } from "./epic-pause.mjs";
 import { freezeEpic } from "./epic-freeze.mjs";
 import { freezeSummary } from "./epic-pause-rules.mjs";
 import { DIST_TASKS, codeFp, fpLast, jobFresh } from "./fingerprint.mjs";
@@ -86,18 +90,21 @@ import { inboxCards, keepCards, saveInbox } from "./inbox.mjs";
 import { memState, procRows, sampleMachine, slotUsageState, stackState, sysState } from "./monitor.mjs";
 import {
     PIPELINE_ACTIONS,
+    actionPin,
     TRAIN_FILE,
     clearTrain,
     markTrain,
-    mergeShaStep,
     preflight,
     lastOk,
     recipe,
+    releaseAcceptance,
     releaseAction,
     saveTrain,
     setOrder,
+    sameActionPin,
     trainNow,
     trainPublic,
+    trainLandingSteps,
     trainStart,
     trainValid,
 } from "./pipeline.mjs";
@@ -128,11 +135,12 @@ import { dropSnap, kick, markMergedNow, rebuild, rebuildOne, rebuildingNow, snap
 import { bumpVer, sseClients, sseOpen, stateVerNow } from "./events.mjs";
 import { digestBrief, digestStats } from "./digest-ledger.mjs";
 import { sliceLog } from "./digest.mjs";
-import { STATIONS, markStage, redCache, stationInfo, wagonPlanFile } from "./stations.mjs";
+import { STATIONS, codeBoundStage, manualReviewStamp, markStage, redCache, stationInfo, wagonPlanFile } from "./stations.mjs";
 import { UI_SHARED } from "./ui-shared.mjs";
 import { INPUT_RE, TASKS, buildCache, stepOfTask } from "./tasks.mjs";
 import { specAware } from "./parsers.mjs";
 import { PRESETS, TREES, applyEpics, epicById, epicSlots, isOrch, openEpics, orchKey, orchOfKey, treeByKey, viewEpic } from "./trees.mjs";
+import { insidePath } from "../paths.mjs";
 import { hygieneNow, hygieneRefresh, hygieneRun } from "./worktree-hygiene.mjs";
 import { slotReset } from "./slot-reset.mjs";
 import { tgPublic, tgSettingsChanged } from "./tg.mjs";
@@ -912,6 +920,10 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const ag = Object.fromEntries([...agents.keys()].map((k) => [k, agentPublic(k)]));
         return send(res, 200, buildLineage({ epics, trees: TREES, jobs: jobList(), agents: ag }));
     }
+    if(req.method==="GET" && url.pathname==="/api/efficiency"){
+        const scenarios=TREES.filter(t=>t.kind==="slot"&&!t.archived).flatMap(t=>scenarioCards(t,scenarioFor(t.key),wave=>scenarioFor(t.key,wave),epicPaused(t.epic)));
+        return send(res,200,{dry:DRY,rows:reports(DATA),slow:slowJobs(jobList()),scenarios});
+    }
     if (req.method === "GET" && url.pathname === "/api/state") {
         // Снимка ещё нет (первые секунды после запуска): сборку запускаем, но не ждём — страница покажет «запуск».
         if (!snapNow()) {
@@ -1106,6 +1118,10 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         if (!agentCwd(key))
             return send(res, 404, { error: "нет такого слота" });
         const a = agents.get(key), pub = agentPublic(key);
+        if (slotAgentKey(key)) {
+            const sc = scenarioFor(key);
+            if (sc && !sc.approved) pub.scenarioWave = sc.wave;
+        }
         // Первый запрос без живой ленты — прошлые реплики сессии с диска и свежие ответы ревьюера: чат не пустой после
         // перезапуска диспетчерской.
         // Пульт не берёт чужую сессию из папки репозитория: история — только его собственная.
@@ -1229,8 +1245,32 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const r = await retroStart(String(b.epic || ""), { by: "кнопка", force: !!b.force });
         return send(res, r.code, r.body);
     }
+    if(url.pathname==="/api/efficiency/approve" && req.method==="POST"){
+        if(DRY)return send(res,409,{error:"Сухая копия"});
+        const state=scenarioFor(b.key);
+        if(!state || epicPaused(state.epic)) return send(res,409,{error:"Слот недоступен"});
+        try { approve(DATA,state,b.stamp); } catch(e){ return send(res,409,{error:e.message}); }
+        logEvent("scenario.approved",{tree:b.key,wave:state.wave,stamp:state.stamp});
+        return send(res,200,{ok:true});
+    }
+    if (url.pathname === "/api/shard/limits") {
+        const api = shardApi();
+        if (!api.updateLimits) return send(res, 409, {error:"Модуль машин выключен"});
+        let limits;
+        try { limits = api.updateLimits(b); }
+        catch (e) { return send(res, 400, {error:e.message}); }
+        logEvent("machine.limits", {machine:b.id, limits});
+        pumpAll();
+        return send(res, 200, {ok:true, limits});
+    }
     if (url.pathname === "/api/shard") {
         try {
+            if (b.op === "pause" || b.op === "resume") {
+                const api = shardApi();
+                if (typeof api[b.op] !== "function") return send(res, 409, {error:"Полный прогон не настроен"});
+                const result = await api[b.op](b.runId);
+                return send(res, result.ok ? 200 : 409, result);
+            }
             if (b.op === "start" || b.op === "prep" || b.op === "rerun") {
                 const r = await shardApi().start({ prepOnly: b.op === "prep", rerunRed: b.op === "rerun" });
                 const fallback = b.op === "prep" ? "подготовка машин начата" : b.op === "rerun" ? "перепрогон красных частей начат" : "прогон начат";
@@ -1532,15 +1572,24 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
             }
             if (feature("attempts") && waveOfAgent(key) && (a?.busy || a?.operation || a?.switching || operationPending(DATA,key)))
                 return send(res,409,{ error:"Дождитесь завершения хода слота" });
+            // При отказе сохранить и карточку запуска, и вопросы. Выдачу регистрируем только после приёма текста.
+            const scenario = scenarioFor(key);
+            if (scenario && !scenario.approved && (byDispatcher || runtimeNameFor(key) !== "codex")) {
+                const waiting = inboxCards().some(x => x.tree === key && x.kind === "slotstart" && x.waitingStart);
+                const error = !scenario.body ? "В плане нет заполненного сценария." :
+                    "Подтвердите " + scenario.wave + " в разделе «Эффективность». " +
+                    (waiting ? "Слот уже в очереди и запустится автоматически. Текст чата не отправлен." : "Затем отправьте сообщение снова.");
+                return send(res,409,{ error });
+            }
+            a = await sendUserText(key, text, { operationId, owner: !byDispatcher, by: byDispatcher ? "dispatcher" : "", model: String(b.model || "").replace(/[^a-z0-9.\-]/gi, "") });
+            logEvent(byDispatcher ? "dispatcher.message" : "owner.message", { key, chars: text.length, brief: brief(text) });
             // Владелец ответил сам — его вопросы и карточка «запустить слот» по этому агенту больше не нужны.
-            if (!byDispatcher) {
+            if (!byDispatcher && a.turnKind !== "discussion") {
                 const n0 = inboxCards().length;
                 keepCards((x) => !(x.tree === key && (x.kind === "ownerq" || x.kind === "slotstart")));
                 if (inboxCards().length !== n0)
                     saveInbox();
             }
-            logEvent(byDispatcher ? "dispatcher.message" : "owner.message", { key, chars: text.length, brief: brief(text) });
-            a = await sendUserText(key, text, { operationId, owner: !byDispatcher, by: byDispatcher ? "dispatcher" : "", model: String(b.model || "").replace(/[^a-z0-9.\-]/gi, "") });
             // Режим «без владельца» включается и выключается словами в чате («я тут»), не только переключателем.
             if (!byDispatcher) {
                 const au = autoOwnerToggle(text);
@@ -2030,17 +2079,26 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
                 throw e;
             }
             logEvent("hygiene.run", { extra: p.extra.length, by: BY_PAGE });
-            hygieneRun(p).then((r) => {
+            const active = (w) => {
+                const matches = (dir) => dir && insidePath(dir, w.p);
+                const jobs = jobList().some((j) => ["queued", "waiting", "running"].includes(j.status)
+                    && (matches(j.cwd) || matches(treeByKey(j.tree)?.path)));
+                const live = [...agents.values()].some((a) => !a.dead && (matches(a.cwd) || matches(agentCwd(a.key))));
+                const registry = loadEpics().epics.some((e) => e.status !== "closed" && !e.repo
+                    && (matches(e.orch?.path) || (e.slots || []).some((s) => matches(path.join(WT, s.slot)))));
+                return jobs || live || registry;
+            };
+            hygieneRun(p, { isActive: active }).then((r) => {
                 logEvent("hygiene.done", { removed: r.removed, branches: r.branches, stashed: r.stashed, failed: r.failed });
                 return hygieneRefresh({ keep });
             }).catch((e) => console.error("уборка папок:", e.message)).finally(() => {
                 hygieneNow.running = false;
                 kick();
             });
-            return send(res, 200, { ok: true, message: "Убираю " + p.extra.length + " лишних папок слотов: незакоммиченное — в git stash, невлитые ветки остаются. Займёт несколько минут." });
+            return send(res, 200, { ok: true, message: "Убираю " + p.extra.length + " лишних папок слотов: занятые и несохранённые папки, а также все ветки остаются. Займёт несколько минут." });
         }
         const p = await hygieneRefresh({ keep });
-        // Чужие копии (вне папки слотов или не по правилу имён) — только чтобы показать: уборка их не трогает.
+        // Чужие или неподтверждённые копии — только чтобы показать: уборка их не трогает.
         const view = (w) => ({ path: w.p, branch: w.br, ahead: w.ahead });
         return send(res, 200, { total: p.total, extra: p.extra.map(view), foreign: p.foreign.map((w) => ({ ...view(w), why: w.own })) });
     }
@@ -2092,7 +2150,14 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const k = `${tree.key}|${br}`;
         if (PROJECT.stations.beforeBuild.includes(b.stage) && b.value !== undefined)
             return send(res, 409, {error:"Эта станция закрывается результатом проверки текущего кода"});
-        markStage(k, b.stage, b.value, b.note);
+        const stamp = b.stage === "review" && b.value === true ? await manualReviewStamp(tree.path) : "";
+        if (b.stage === "review" && b.value === true && (!stamp || b.reviewStamp !== stamp))
+            return send(res, 409, { error: "Дифф изменился или недоступен. Откройте текущий дифф и проверьте его снова." });
+        const needsCodeStamp = b.value === true && codeBoundStage(b.stage);
+        const codeStamp = needsCodeStamp ? await codeFp(tree.path, true) : "";
+        if (needsCodeStamp && (!codeStamp || b.codeStamp !== codeStamp))
+            return send(res, 409, { error: "Код изменился или недоступен. Откройте проверку заново." });
+        markStage(k, b.stage, b.value, b.note, stamp, codeStamp);
         logEvent("stage.mark", { tree: tree.key, stage: b.stage, value: b.value ?? null, note: !!b.note, by: BY_PAGE });
         if (b.stage === "review" && b.value === true && autoTrainActive(tree.key))
             setTimeout(() => autoChain(tree.key, "ревью принято вручную").catch((e) => console.error("автопоезд:", e.message)), 1500);
@@ -2146,6 +2211,7 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         }
         if (op === "pause" || op === "resume") {
             const r = setEpicPaused(id, op === "pause", { by: String(b.by || "вкладка эпика") });
+            if (r.code === 200) epicStateChanged();
             if (r.code === 200 && op === "pause") {
                 const f = await freezeEpic(id, { why: "эпик на паузе" });
                 r.body.frozen = f;
@@ -2236,6 +2302,8 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         return send(res, 200, { ok: true });
     }
     if (url.pathname === "/api/train") {
+        if (b.op === "start" && !enabled("trains"))
+            return send(res, 404, { error: "поезда выключены в настройках проекта" });
         if (b.op === "start") {
             try {
                 const j = await trainStart(viewOf(req, url));
@@ -2296,18 +2364,7 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
                 if (t.dirtyTracked)
                     return send(res, 409, { error: t.tag + ": появились незакоммиченные изменения" });
             }
-            const steps = v.keys.flatMap((k) => {
-                const t = treeByKey(k);
-                return [
-                    {
-                        cmd: "git",
-                        args: ["merge", "--no-ff", t.branch, "-m", "merge: " + t.branch],
-                        show: "git merge --no-ff " + t.branch + " (" + t.tag + ")",
-                        cwd: MAIN,
-                    },
-                    mergeShaStep(t.branch),
-                ];
-            });
+            const steps = trainLandingSteps(v);
             const job = await enqueue({
                 treeKey: "orchestrator-staging",
                 cwd: MAIN,
@@ -2352,7 +2409,7 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         if (releaseAction(b.action) && !enabled("release"))
             return send(res, 404, { error: "модуль «release» выключен" });
         const p = await preflight(b.action, b.slot);
-        return send(res, 200, { checks: p.checks, ok: p.ok, cmd: preflightCmd(b.action, b.slot) });
+        return send(res, 200, { checks: p.checks, ok: p.ok, pin: p.pin || null, cmd: preflightCmd(b.action, b.slot, p.pin) });
     }
     // Открыть адрес стенда в браузере с сессией персоны приёмки. Сессию кладёт accept-run (storageState):
     // cookies HttpOnly для домена стенда; из 127.0.0.1 их не поставить, поэтому открываем отдельное окно Playwright.
@@ -2383,14 +2440,14 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const child = spawnChild(process.execPath, [script, "--session", session, "--url", target.toString(), "--main", MAIN, "--log", path.join(DATA, "stand-open.log")], {
             detached: true,
             stdio: "ignore",
-            env: { ...process.env, DISPLAY: process.env.DISPLAY || ":0" },
+            env: childEnv("job", { extra: { DISPLAY: process.env.DISPLAY || ":0", XAUTHORITY: process.env.XAUTHORITY } }),
         });
         child.unref();
         logEvent("accept.stand.open", { persona, to: target.toString() });
         return send(res, 200, { ok: true, message: "Открываю стенд как " + persona });
     }
     if (url.pathname === "/api/pipeline") {
-        const r = await pipelineStart(b, { view: VIEW });
+        const r = await pipelineStart(b, { view: VIEW, requirePin: true });
         return send(res, r.code, r.body);
     }
     send(res, 404, { error: "нет такого адреса" });
@@ -2401,7 +2458,7 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
  * Проверки preflight повторяются в момент запуска (enqueueChecked), а не только при нажатии: между нажатием и очередью
  * мог появиться конфликт, коммит или смена ветки. → { code, body }
  */
-export async function pipelineStart(b, { view = null, via = "" } = {}) {
+export async function pipelineStart(b, { view = null, via = "", requirePin = false } = {}) {
     const action = b.action;
     if (!PIPELINE_ACTIONS.includes(action))
         return { code: 400, body: { error: "неизвестное действие" } };
@@ -2411,13 +2468,24 @@ export async function pipelineStart(b, { view = null, via = "" } = {}) {
     if (releaseAction(action) && !enabled("release"))
         return { code: 404, body: { error: "модуль «release» выключен" } };
     const VIEW = view;
-    if (action === "release" && (b.confirm !== "ВЫКАТ" || b.accepted !== true))
-        return { code: 400, body: { error: "для выката в прод нужно слово ВЫКАТ и отметка «принято на стенде»" } };
+    if (action === "release" && (b.confirm !== "ВЫКАТ" || b.accepted !== true || typeof b.observedSha !== "string" ||
+        !/^[0-9a-f]{40}$/.test(b.observedSha)))
+        return { code: 400, body: { error: "Нужны полный SHA с работающего стенда, отметка приёмки и слово ВЫКАТ." } };
     const t = action === "merge" ? treeByKey(b.slot) : null;
     if (action === "merge" && !t)
         return { code: 404, body: { error: "нет такого слота" } };
-    const snapT = t ? ((snapNow() || {}).trees || []).find((x) => x.key === t.key) : null, branch = t ? (snapT && snapT.branch) || t.plannedBranch : undefined;
-    const r = recipe(action, { slotKey: b.slot, branch });
+    const pin = await actionPin(action, b.slot);
+    if (!pin || ((requirePin || b.pin) && !sameActionPin(pin, b.pin)))
+        return { code: 409, body: { error: "Коммит или подтверждённый выкат изменились. Откройте проверку заново." } };
+    if (action === "release") {
+        if (b.observedSha !== pin.source)
+            return { code: 409, body: { error: "SHA с работающего стенда не совпадает с кандидатом на выкат." } };
+        const { rejected } = releaseAcceptance();
+        if (rejected.length)
+            return { code: 409, body: { error: "Выкат запрещён: отклонена приёмка " + rejected.join(", ") } };
+    }
+    const branch = pin.branch;
+    const r = recipe(action, { slotKey: b.slot, branch, pin });
     if (!r)
         return {
             code: 400,
@@ -2441,6 +2509,7 @@ export async function pipelineStart(b, { view = null, via = "" } = {}) {
     logEvent("pipeline", { action, slot: String(b.slot || ""), by: via === "tg" ? "бот" : BY_PAGE });
     const check = async () => {
         const p = await preflight(action, b.slot);
+        if (!sameActionPin(pin, p.pin)) return { ok: false, why: "Код изменился после подтверждения" };
         // «Всё равно» снимает только мягкие проверки (список FORCE_SOFT в relay.mjs); есть красная жёсткая — отказ всегда.
         const forced = action === "merge" && b.force === true ? p.checks.filter((c) => c.ok === false && FORCE_SOFT.has(c.id)) : [];
         if (!p.ok && !(forced.length && p.checks.every((c) => c.ok !== false || FORCE_SOFT.has(c.id))))
@@ -2462,16 +2531,16 @@ export async function pipelineStart(b, { view = null, via = "" } = {}) {
             extra: { ...extra, ...(forced.length ? { forced: forced.map((c) => c.text) } : {}) },
         };
     };
-    const job = await enqueueChecked({ treeKey: r.treeKey, cwd: r.cwd, label: r.label, taskId: action, lane: r.lane, steps: r.steps, extra: { pipeline: true } }, check);
+    const job = await enqueueChecked({ treeKey: r.treeKey, cwd: r.cwd, label: r.label, taskId: action, lane: r.lane, steps: r.steps, extra: { pipeline: true, actionPin: pin } }, check);
     return { code: 200, body: publicJob(job) };
 }
 
 /** Текст команды для окна подтверждения: что именно сделает действие конвейера. */
-export function preflightCmd(action, slotKey) {
+export function preflightCmd(action, slotKey, pin = null) {
     try {
         const t = action === "merge" ? treeByKey(slotKey) : null;
         const snapT = t ? ((snapNow() || {}).trees || []).find((x) => x.key === t.key) : null;
-        const r = recipe(action, { slotKey, branch: t ? (snapT && snapT.branch) || t.plannedBranch : undefined });
+        const r = recipe(action, { slotKey, branch: pin?.branch || (t ? (snapT && snapT.branch) || t.plannedBranch : undefined), pin });
         return r ? r.steps.filter((x) => x.show && (x.cmd || x.text)).map((x) => x.show).join("\n") : "";
     }
     catch {

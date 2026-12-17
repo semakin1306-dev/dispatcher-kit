@@ -1,3 +1,5 @@
+import {priority} from "./efficiency.mjs";
+import { childEnv, prepHelperEnv } from "../runtimes/child-env.mjs";
 import { createHash } from "node:crypto";
 import { fenced } from "./sandbox.mjs";
 import { protectedPaths } from "./audit-tree.mjs";
@@ -28,7 +30,7 @@ import { reviewDocs } from "./review-docs.mjs";
 // (agentHold); тяжёлые служебные прогоны (поезд) идут по одному (conflicted); при подготовке к перезапуску (drainState)
 // новые прогоны не стартуют, кроме дорожек ops и commit.
 import { drainReason } from "./status-scope.mjs";
-import { MAIN, PROJECT, fwd } from "../slots.mjs";
+import { MAIN, PROJECT, WT, fwd } from "../slots.mjs";
 import { canonInput, reviewRouteError, runGate } from "./loops.mjs";
 import { killTree as killTreeW, lowerPriority, spawn } from "./spawner.mjs";
 import { technicalRetry, restoreReason } from "./recovery-rules.mjs";
@@ -46,7 +48,7 @@ import { agents, push, recordRelay, slotOf } from "./agents.mjs";
 import { kickStalled, autoChain, autoTrain, autoTrainActive, manualChain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
 import { SPLIT_LANE, coordinatorStep, envPrefix, planSplit, procsEnv, recordTimes, splitCfg } from "./split.mjs";
-import { ANSI, DATA, DRY, FINAL, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
+import { ANSI, DATA, DRY, FINAL, HERE, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
 import { infraFailure, infraRequeueDue } from "./host-health.mjs";
 import { NEED_PKGS, drainState, orchFollow } from "./epics.mjs";
 import { cleanStaging } from "./quarantine.mjs";
@@ -167,7 +169,29 @@ export const procs = new Map();
 export const LANE_MAX = { ops: 1, prep: 1, review: 2, commit: 4, accept: 2, [SPLIT_LANE]: 16 };
 /** Предел дорожки: у подготовки и ревью он зависит от свободной памяти (см. slot-rules.mjs). */
 export const laneCap = (lane, freeGB) => (lane === "prep" ? prepCap(freeGB) : lane === "review" ? reviewCap(freeGB) : null);
+import { launchLimits } from "./launch-limits.mjs";
 const LOCAL = PROJECT.machines.local;
+const limits = launchLimits(PROJECT.machines, { freeGB: () => availMem() / 2 ** 30 });
+const budgetMachines = Object.keys(PROJECT.machines);
+function allowedMachines(j) {
+    if (factory("sandbox") && treeByKey(j.tree)?.kind === "slot") {
+        if (j.only?.length && !j.only.includes("local")) return [];
+        return limits.available("local", j.lane) ? ["local"] : [];
+    }
+    const only = Array.isArray(j.only) && j.only.length ? j.only : null;
+    const pool = only || budgetMachines;
+    const allowed = pool.filter(mk => limits.available(mk, j.lane) > 0);
+    return allowed.length === pool.length ? only : allowed;
+}
+function resourceWait(j) {
+    if (DRAIN_PASS.has(j.lane)) return "";
+    const lane = j.splitParent ? TASKS[j.task]?.lane : j.lane;
+    const reason = limits.wait(lane);
+    if (reason) return reason;
+    if (j.splitParent) return "";
+    if (!remoteEligible(j)) return limits.available("local", lane) ? "" : "жду свободные процессы";
+    return allowedMachines(j)?.length === 0 ? "жду свободные процессы" : "";
+}
 /** Дорожки задач проекта. */
 export const PROJECT_LANES = [...new Set(Object.values(TASKS).map((t) => t.lane))];
 export const isProjectLane = (lane) => !(lane in LANE_MAX);
@@ -253,11 +277,19 @@ export async function spawnStep(job, step, write) {
             const relative = path.relative(fs.realpathSync(cwd),fs.realpathSync(step.cwd));
             if (relative.startsWith("..") || path.isAbsolute(relative)) throw Error("Шаг выходит за пределы слота");
             const hidden = await protectedPaths(cwd);
-            run = fenced(spawn,{cwd,key:job.tree,hidden,data:DATA},logEvent);
+            run = fenced(spawn,{cwd,key:job.tree,hidden,data:DATA,task:job.task},logEvent);
         } catch (e) { write(e.message+"\n"); return 127; }
     }
     return new Promise((resolve) => {
-        const opts = { cwd: step.cwd, windowsHide: true, env: { ...process.env, FORCE_COLOR: "0", ...(step.env || {}) } };
+        const script = typeof step.args?.[0] === "string" ? path.resolve(step.args[0]) : "";
+        const isPrepHelper = job.task === "slot-up" && job.lane === "prep" && !step.text && step.cmd === process.execPath &&
+            ["slot-up.mjs", "slot-workspaces.mjs"].some(name => script === path.resolve(HERE, "..", name));
+        const transport = job.lane === "ops" && !step.text && step.cmd === "git" && ["fetch", "push", "pull"].includes(step.args?.[0]);
+        const extra = { FORCE_COLOR: "0", ...step.env };
+        const env = isPrepHelper
+            ? prepHelperEnv({ extra: { ...extra, DISPATCHER_PROJECT: PROJECT.file, DISPATCHER_MAIN: MAIN, DISPATCHER_WT: WT, DASH_DATA: DATA } })
+            : childEnv(transport ? "transport" : "job", { extra });
+        const opts = { cwd: step.cwd, windowsHide: true, env };
         let child;
         try {
             if (step.text)
@@ -449,7 +481,7 @@ export const remoteEligible = (j) => remoteOn() && takesPlace(j) && (j.tree === 
 // only — закрепление прогона за машинами (полный прогон: окружное падение на удалённой повторяется на этой, fullRun.pin).
 export const placeOpts = (j) => ({
     ageMs: Date.now() - (j.queuedAt || Date.now()), heavy: HEAVY.has(j.task) || !!(REMOTE_TASKS[j.task] || {}).heavy,
-    only: Array.isArray(j.only) && j.only.length ? j.only : null, needs: [],
+    only: allowedMachines(j), needs: [], spread: !!j.fullRun,
 });
 /** Прогон занял место удалённой машины (а не этой). */
 const onRemote = (job) => !!(job.runOn && job.runOn !== "local");
@@ -546,7 +578,7 @@ export const holdOk = (j) => {
         j.waitReason = "проверяю условия перед запуском…";
         return false;
     }
-    const h = agentHold(j);
+    const h = agentHold(j) || resourceWait(j);
     j.waitReason = h;
     return !h;
 };
@@ -555,7 +587,7 @@ export const holdOk = (j) => {
 export const pumpAll = () => {
     for (const l of Object.keys(queues)) {
         for (const j of queues[l])
-            j.waitReason = agentHold(j) || serverWait(j);
+            j.waitReason = agentHold(j) || resourceWait(j) || serverWait(j);
         pump(l);
     }
 };
@@ -603,7 +635,8 @@ export function pumpRemote() {
     if (DRY || drainState() || !remoteOn())
         return;
     // Короткие прогоны раньше длинных: место освобождается быстрее, очередь у слотов движется.
-    const cost = (j) => (j.task === "train" ? 5000 : 1000 + String(j.input || "").split(/[,|]/).length * 50);
+    const now = Date.now();
+    const cost = (j) => factory("economy") ? priority(j,now) : (j.task === "train" ? 5000 : 1000 + String(j.input || "").split(/[,|]/).length * 50);
     for (;;) {
         let pick = null;
         for (const lane of PROJECT_LANES)
@@ -644,8 +677,14 @@ export function pumpRemote() {
  * Прогон, взятый из очереди. Сбой самой диспетчерской внутри прогона — красный прогон с причиной, а не необработанный
  * отказ (он остановил бы сервер); бронь места и счётчик дорожки снимает .finally того, кто взял прогон.
  */
-function runPicked(job) {
-    return runJob(job).catch((e) => {
+async function runPicked(job) {
+    try {
+        const backlog = laneQ(job.lane).length > 0 || laneQ(SPLIT_LANE).some(j => TASKS[j.task]?.lane === job.lane);
+        const env = limits.reserve(job, backlog);
+        if (env) job.workerEnv = env;
+        else delete job.workerEnv;
+        await runJob(job);
+    } catch (e) {
         console.error("прогон " + job.id + ":", e && e.stack ? e.stack : e);
         if (!FINAL.includes(job.status)) {
             job.status = "fail";
@@ -654,7 +693,9 @@ function runPicked(job) {
             logEvent("job.end", { id: job.id, tree: job.tree, task: job.task, status: "fail", crashed: true, summary: job.summary.slice(0, 300) });
             save();
         }
-    });
+    } finally {
+        limits.release(job.id);
+    }
 }
 
 /**
@@ -769,7 +810,7 @@ export async function runJob(job) {
         }
     }
     // Сборка (dist) не на этом коде — дешёвый отказ «собери» вместо восьми красных, которых нет в коде (BL-0224).
-    if (!job.force && !job.runOn && DIST_TASKS.has(job.task) && job.task !== "build") {
+    if (!job.force && (!job.runOn || (factory("economy") && job.runOn==="local" && trJob?.kind==="slot")) && DIST_TASKS.has(job.task) && job.task !== "build") {
         const tSnap = (snapNow() || { trees: [] }).trees.find((x) => x.key === job.tree), bs = buildStampOf(job.tree) || {};
         const dg = distGate({ task: job.task, distTask: true, buildNeeded: !!(tSnap && tSnap.buildNeeded), buildFp: bs.fp || "", fp: job.fpStart || "", carriedFp: bs.carried ? bs.fp || "" : "" });
         if (!dg.ok) {
@@ -886,7 +927,7 @@ export async function runJob(job) {
             write(`\n✗ службы этой машины не готовы (код ${code}) — команды прогона не запускались\n`);
     }
     // переменные прогона: части деления (DISPATCHER_SHARD…) и число процессов задачи, если на машине она одна
-    const runEnv = { ...(job.env || {}), ...(job.splitParent ? {} : procsEnv(job) || {}) };
+    const runEnv = { ...(job.env || {}), ...(job.splitParent ? {} : job.workerEnv || procsEnv(job) || {}) };
     if (Object.keys(runEnv).length && !job.splitParent)
         write("переменные прогона: " + Object.entries(runEnv).map(([k, v]) => k + "=" + v).join(" ") + "\n");
     if (!job.factoryStart && trPath && job.auto && !remoteRun && !away && steps.length === 1 && steps[0].cmd && !steps[0].requireBase &&
@@ -948,8 +989,7 @@ export async function runJob(job) {
             try {
                 if (!step.verifyProof) throw Error("Нет проверки доказательств для влива");
                 const sha = await step.verifyProof();
-                step.args = ["merge","--no-ff",sha,...step.args.slice(3)];
-                step.requireBase = sha;
+                if (sha !== step.requireBase) throw Error("Доказательства не относятся к проверенному SHA");
                 write("Проверены доказательства для "+sha+"\n");
             } catch (e) { write(e.message+"\n"); code = 1; break; }
         }
@@ -962,6 +1002,10 @@ export async function runJob(job) {
                 break;
             }
         }
+        if (step.verifyPin) {
+            try { await step.verifyPin(job); }
+            catch (e) { write("\n✗ " + e.message + "\n"); code = 1; break; }
+        }
         if (step.js) {
             try {
                 await step.js(write, job);
@@ -973,7 +1017,11 @@ export async function runJob(job) {
             }
             continue;
         }
-        code = await spawnStep(job, Object.keys(runEnv).length ? { ...step, env: { ...runEnv, ...(step.env || {}) } } : step, write);
+        code = await spawnStep(job, Object.keys(runEnv).length ? { ...step, env: { ...runEnv, ...(step.env || {}), ...job.workerEnv } } : step, write);
+        if (code === 0 && !job.cancelled && step.afterSuccess) {
+            try { await step.afterSuccess(write, job); }
+            catch (e) { write("\n✗ " + e.message + "\n"); code = 1; break; }
+        }
         if (step.checkName) Object.assign(job.checks[step.checkName], { finished: true, ok: code === 0 && !job.cancelled });
         if (code !== 0 && step.ignore && !job.cancelled) {
             write("\n(код " + code + " — для этого шага не важен)\n");
@@ -1286,6 +1334,7 @@ export function liveTwin(treeKey, taskId, input, extra = {}) {
     const ci = canonInput(taskId, input || "");
     const live = jobList().filter((j) => j.tree === treeKey && j.task === taskId && j.targetMachine === extra.targetMachine &&
         ["queued", "waiting", "running"].includes(j.status) && !j.cancelled && !j.splitOf);
+    if (extra.proofCheck) return live.find(j => (j.input || "") === (input || "")) || null;
     return live.find((j) => canonInput(taskId, j.input || "") === ci || (ci && jobCovers(j, { task: taskId, input: input || "" }))) || null;
 }
 
@@ -1310,6 +1359,15 @@ function trainScopeOf(key) {
  * слотом, задачей и вводом получают один и тот же прогон: проверка дублей асинхронная (git), иначе прошли бы оба.
  */
 export function enqueue(args) {
+    if (treeByKey(args.treeKey)?.kind === "slot" && (TASKS[args.taskId] || args.taskId === "build")) {
+        const extra = args.extra || {};
+        if (factory("sandbox") && (extra.targetMachine && extra.targetMachine !== "local" ||
+                extra.only?.length && !extra.only.includes("local")))
+            throw Error("Изолированные проверки слота выполняются локально");
+        // Сводная задача не содержит собственного протокола тестов с метками критериев.
+        if (factory("proof") || factory("sandbox"))
+            args = { ...args, extra: { ...extra, noSplit: true } };
+    }
     if (args.extra?.targetMachine)
         args = { ...args, extra: { ...args.extra, only: [args.extra.targetMachine], noSplit: true } };
     const { treeKey, taskId, input, extra = {} } = args;
@@ -1324,7 +1382,7 @@ export function enqueue(args) {
         return enqueueRun(args);
     // у части деления своя бронь (родитель и номер части): у встроенного шарда ввод частей одинаковый
     const part = extra.splitOf ? "|part:" + extra.splitOf + "/" + (extra.splitPart || "") : "";
-    const k = JSON.stringify([treeKey, taskId, canonInput(taskId, input || ""), part, extra.targetMachine]), cur = enqInflight.get(k);
+    const k = JSON.stringify([treeKey, taskId, extra.proofCheck ? input : canonInput(taskId, input || ""), part, extra.targetMachine]), cur = enqInflight.get(k);
     if (cur)
         return cur;
     const p = enqueueRun(args).finally(() => {
@@ -1344,10 +1402,10 @@ async function enqueueRun({ treeKey, cwd, label, taskId, input, steps, lane, pro
             return tw;
         }
     }
-    if (input && !extra.pipeline && !extra.splitOf && specInput(taskId)) {
+    if (input && !extra.pipeline && !extra.splitOf && !extra.proofCheck && specInput(taskId)) {
         // покрытое прогоном в очереди не ставим; покрытое новым — снимаем из очереди (части деления не трогаем: их ждёт родитель)
         const same = (j) => j.tree === treeKey && j.task === taskId && j.targetMachine === extra.targetMachine &&
-            ["queued", "waiting"].includes(j.status) && !j.picked && !j.splitOf;
+            ["queued", "waiting"].includes(j.status) && !j.picked && !j.splitOf && !j.proofCheck;
         const cover = jobList().find((j) => same(j) && jobCovers(j, { task: taskId, input }));
         if (cover) {
             console.log("очередь:", taskId, input, "покрыт", cover.id, "— не ставлю");

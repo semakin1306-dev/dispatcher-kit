@@ -110,7 +110,7 @@ export function healthView(S = {}) {
     if (pending) add("агенты", agents.length + " / " + busy + " · " + pending + " ждут", "warn", "просят разрешение");
     else add("агенты", agents.length + " / " + busy, "ok", "живые / пишут");
 
-    const queue = Object.values(S.queue || {}).reduce((n, v) => n + (Number(v) || 0), 0) + (S.jobs || []).filter((j) => j.status === "waiting").length;
+    const queue = S.workload?.runners.wait ?? Object.values(S.queue || {}).reduce((n, v) => n + (Number(v) || 0), 0) + (S.allJobs || S.jobs || []).filter((j) => j.status === "waiting").length;
     if (queue > 20) add("очередь", queue + "", "bad", "много ждёт места");
     else if (queue > 8) add("очередь", queue + "", "warn");
     else add("очередь", queue + "", "ok");
@@ -206,7 +206,7 @@ export function shiftDigest(S = {}, { since = Date.now() - 12 * 3600e3, now = Da
     }
     if (Number(S.snapAgeSec) > 300) suspicious.push({ key: "snap", at: now - Number(S.snapAgeSec) * 1000, text: "снимок git устарел: " + Math.round(Number(S.snapAgeSec) / 60) + " мин" });
     if (S.serverOnline === false) suspicious.push({ key: "server", at: now, text: "удалённая машина не на связи — прогоны могут стоять" });
-    if (Object.values(S.queue || {}).reduce((n, v) => n + (Number(v) || 0), 0) > 10) suspicious.push({ key: "queue", at: now, text: "очередь больше 10 — проверьте, где стоит" });
+    if ((S.workload?.runners.wait ?? Object.values(S.queue || {}).reduce((n, v) => n + (Number(v) || 0), 0)) > 10) suspicious.push({ key: "queue", at: now, text: "очередь больше 10 — проверьте, где стоит" });
     if (S.drain) suspicious.push({ key: "drain", at: Number(S.drain.since) || now, text: "движение остановлено" });
 
     const counts = {
@@ -220,14 +220,64 @@ export function shiftDigest(S = {}, { since = Date.now() - 12 * 3600e3, now = Da
     return { since: from, now, merged, deployed, failed, questions, waitingJobs, changed, suspicious, counts };
 }
 
+/** Родитель распределённой проверки ждёт дочерние прогоны и не занимает место. */
+export function testRuns(jobs, tasks = {}) {
+    return jobs.filter(j => j.task !== "parts-plan" &&
+        (tasks[j.task]?.group === "Тесты" || ["selftest", "selftest-all", "accept-shard"].includes(j.task)));
+}
+
+export function jobCounts(jobs = []) {
+    const active = jobs.filter(j => j.status === "running");
+
+    const wait = jobs.filter(j => ["queued", "waiting"].includes(j.status)).length;
+    return { act: active.filter(j => !j.splitParent).length, wait };
+}
+
+/** Сервер присылает общие запуски. Карточки выбранного эпика получают отдельный список. */
+export function workload(jobs = [], tasks = {}, epic) {
+    const mine = j => !epic || !j.epic || j.epic === epic;
+    const active = jobs.filter(j => j.status === "running" ? !j.splitParent : ["queued","waiting"].includes(j.status));
+    const tests = testRuns(jobs,tasks);
+    return {
+        allJobs: jobs, jobs: jobs.filter(mine), active, tests,
+        runners: jobCounts(jobs), testCount: jobCounts(tests), other: jobCounts(active.filter(j => !mine(j))),
+    };
+}
+
+export function queueHeader({runners, testCount, active}) {
+    const {act, wait} = runners;
+    const reasons = active.filter(j => j.status !== "running" && j.waitReason).map(j => j.waitReason);
+    const title = [
+        "Все эпики и машины. Учитываются тесты, гарды, сборки и остальные запуски.",
+        `Из них тестовых прогонов в работе ${testCount.act}, в очереди ${testCount.wait}.`,
+        ...new Set(reasons),
+    ].join("\n");
+    return {act, wait, title};
+}
+
 /** Что уже в полёте: безопасное состояние не убивает это, а только останавливает новое. */
 export function inFlight(S = {}) {
-    const running = (S.jobs || []).filter((j) => j.status === "running");
-    const waiting = (S.jobs || []).filter((j) => j.status === "queued" || j.status === "waiting");
+    const jobs = S.allJobs || S.jobs || [];
+    const running = jobs.filter((j) => j.status === "running" && !j.splitParent);
+    const waiting = jobs.filter((j) => j.status === "queued" || j.status === "waiting");
     const agents = Object.values(S.agents || {}).filter((a) => a && (a.busy || a.pending));
     const parts = [];
-    if (running.length) parts.push(running.length + " прогон(а)");
+    const { act, wait } = jobCounts(jobs);
+    if (act) parts.push(act + " прогон(а)");
     if (agents.length) parts.push(agents.length + " агент(а)");
-    if (waiting.length) parts.push(waiting.length + " в очереди");
+    if (wait) parts.push(wait + " в очереди");
     return { running, waiting, agents, drain: !!S.drain, text: parts.length ? parts.join(" · ") : "ничего не идёт" };
+}
+
+
+/** Решения владельца и вердикты первой страницы. Черновой/устаревший вердикт явно отличается от актуального. */
+export function operatorInbox(items, trees) {
+    const decisions = items.filter((x) => x.group === "Вопросы" || x.k === "bad" || x.k === "go");
+    const verdicts = (trees || []).filter((t) => t.kind === "slot" && t.exists && t.review?.verdict).map((t) => ({
+        title: t.title || t.tag,
+        verdict: t.review.verdict,
+        current: !!t.review.fresh,
+        at: t.review.reportedAt || t.last?.ct || 0,
+    })).sort((a, b) => b.at - a.at);
+    return { decisions, verdicts };
 }

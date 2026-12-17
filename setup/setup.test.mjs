@@ -288,14 +288,19 @@ test("ветки-роли: отсутствует → создаётся; зан
 /** Поддельный бинарник агента в отдельной папке PATH. */
 function fakeAgent(name = "claude") {
   const dir = tmp("dk-bin-")
-  if (process.platform === "win32") fs.writeFileSync(path.join(dir, name + ".cmd"), "@echo 9.9.9 (test)\r\n")
+  if (process.platform === "win32") {
+    fs.writeFileSync(path.join(dir, name + ".cmd"), "@echo off\r\n")
+    const pkg = path.join(dir, "node_modules", "@anthropic-ai", "claude-code", "cli.js")
+    fs.mkdirSync(path.dirname(pkg), { recursive: true })
+    fs.writeFileSync(pkg, "console.log('9.9.9 (test)')\n")
+  }
   else { fs.writeFileSync(path.join(dir, name), "#!/bin/sh\necho '9.9.9 (test)'\n"); fs.chmodSync(path.join(dir, name), 0o755) }
   return { PATH: dir + path.delimiter + (process.env.PATH || process.env.Path || ""), PATHEXT: process.env.PATHEXT || ".EXE;.CMD" }
 }
 
 test("apply: без ответов человека отказывает и называет вопросы; с ответами пишет три файла; doctor зелёный", async () => {
   const { root, repo } = makeRepo()
-  const env = { ...process.env, ...fakeAgent(), DISPATCHER_PROJECT: path.join(root, "kit", "dispatcher.project.json") }
+  const env = { ...process.env, ...fakeAgent(), DISPATCHER_PROJECT: path.join(root, "kit", "dispatcher.project.json"), DISPATCHER_SKILLS_DIR: path.join(root, "skills") }
   const answersFile = path.join(root, "kit", "project", "answers.json")
   const r = detect({ repo, env, answersFile })
   assert.equal(r.configExists, false)
@@ -308,6 +313,7 @@ test("apply: без ответов человека отказывает и на
 
   const done = apply({ repo, given, env, answersFile, branches: true })
   assert.equal(done.written.length, 3)
+  assert.equal(fs.existsSync(env.DISPATCHER_SKILLS_DIR), false, "не пишет в профиль без отдельной команды")
   for (const f of done.written) assert.ok(fs.existsSync(f), f)
   assert.deepEqual(done.branches.map((b) => [b.role, b.state]), [["staging", "ok"], ["main", "ok"]])
   const saved = JSON.parse(fs.readFileSync(env.DISPATCHER_PROJECT, "utf8"))
@@ -366,9 +372,64 @@ test("doctor: нет конфига, нет ветки-роли, нет аген
   const found = await agentOf("my-agent", { ...env, ...fakeAgent("my-agent") })
   assert.equal(found.level, "ok", found.detail); assert.match(found.detail, /9\.9\.9/)
   // относительный путь — от папки конфига, а не от текущей папки процесса
-  fs.mkdirSync(path.join(root, "kit", "tools"), { recursive: true }); fs.writeFileSync(path.join(root, "kit", "tools", "agent"), "")
-  const rel = await agentOf("tools/agent")
-  assert.equal(rel.level, "ok", rel.detail); assert.ok(rel.detail.includes(path.join(root, "kit", "tools", "agent").replace(/\\/g, "/")), rel.detail)
+  const folder = path.join(root, "kit", "tools")
+  fs.mkdirSync(folder, { recursive: true })
+  const relative = process.platform === "win32" ? "tools/agent.cmd" : "tools/agent"
+  const runnable = path.join(root, "kit", relative)
+  const original = process.platform === "win32" ? path.join(fakeAgent().PATH.split(path.delimiter)[0], "claude.cmd")
+    : path.join(fakeAgent().PATH.split(path.delimiter)[0], "claude")
+  fs.copyFileSync(original, runnable)
+  const wrapperEntry = path.join(folder, "node_modules", "@anthropic-ai", "claude-code", "cli.js")
+  if (process.platform !== "win32") fs.chmodSync(runnable, 0o755)
+  else {
+    fs.mkdirSync(path.dirname(wrapperEntry), { recursive: true })
+    fs.writeFileSync(wrapperEntry, "console.log('9.9.9 (test)')\n")
+  }
+  const rel = await agentOf(relative)
+  assert.equal(rel.level, "ok", rel.detail); assert.ok(rel.detail.includes(fwd(runnable)), rel.detail)
+  if (process.platform === "win32") fs.writeFileSync(wrapperEntry, "process.exit(7)\n")
+  else fs.writeFileSync(runnable, "#!/bin/sh\nexit 7\n")
+  const broken = await agentOf(relative)
+  assert.equal(broken.level, "error")
+  assert.match(broken.detail, /--version/)
+  assert.equal((await agentOf("tools/.")).level, "error")
+})
+
+test("doctor и apply не принимают обычный файл вместо папки и сломанные settings.json", async () => {
+  const { root, repo } = makeRepo()
+  const file = path.join(root, "kit", "dispatcher.project.json")
+  const env = { ...process.env, ...fakeAgent(), DISPATCHER_PROJECT: file }
+  const given = humanFor(detect({ repo, env, file }))
+  apply({ repo, given, env, file, branches: true })
+  const raw = JSON.parse(fs.readFileSync(file, "utf8"))
+  const occupied = path.join(root, "regular-file")
+  fs.writeFileSync(occupied, "сохранить")
+  fs.writeFileSync(file, JSON.stringify({ ...raw, repo: { ...raw.repo, worktrees: occupied } }))
+  const wrongDir = await runDoctor({ file, env })
+  assert.equal(wrongDir.checks.find((c) => c.id === "dir.worktrees").level, "error")
+  assert.match(wrongDir.checks.find((c) => c.id === "dir.worktrees").detail, /не каталог/)
+  fs.writeFileSync(file, JSON.stringify(raw))
+  const { repo: normalized } = loadProject({ file, env, fresh: true })
+  const settingsFile = path.join(normalized.data, "settings.json")
+  const previous = '{"keepWorktrees":["wv0001-local"],"digestBudget":"3000","digestHoldout":"0.2"}'
+  fs.writeFileSync(settingsFile, previous)
+  const legacy = await runDoctor({ file, env })
+  assert.equal(legacy.ok, true)
+  assert.equal(legacy.checks.find((c) => c.id === "settings").level, "ok")
+  apply({ repo, given, env, file, force: true })
+  assert.equal(fs.readFileSync(settingsFile, "utf8"), previous, "ручные исключения из уборки не затираются")
+  fs.unlinkSync(file + ".prev")
+  for (const invalid of ['{"autoMerge":', '{"autoMerge":"false"}']) {
+    fs.writeFileSync(settingsFile, invalid)
+    const d = await runDoctor({ file, env })
+    assert.equal(d.ok, false)
+    assert.equal(d.checks.find((c) => c.id === "settings").level, "error")
+    const before = fs.readFileSync(file, "utf8")
+    assert.throws(() => apply({ repo, given, env, file, force: true }), /settings\.json/)
+    assert.equal(fs.readFileSync(file, "utf8"), before)
+    assert.equal(fs.readFileSync(settingsFile, "utf8"), invalid)
+    assert.equal(fs.existsSync(file + ".prev"), false)
+  }
 })
 
 test("doctor: включённый модуль без нужного конфига — предупреждение; удалённая машина без --net не проверяется", async () => {
@@ -438,6 +499,7 @@ test("add: первый add создаёт дом, прежний конфиг �
   assert.ok(!fs.existsSync(env.DISPATCHER_HOME), "план ничего не пишет")
 
   const done = addProject({ repo: repo2, id: "blog", env, given: humanFor(plan), branches: true })
+  assert.equal(fs.existsSync(env.DISPATCHER_SKILLS_DIR), false, "add тоже не пишет в профиль")
   for (const f of [plan.file, env.DISPATCHER_HOME]) assert.ok(done.written.includes(fwd(f)), f)
   const home = readJson(env.DISPATCHER_HOME)
   assert.deepEqual(home.projects, [
@@ -465,7 +527,8 @@ test("add: первый add создаёт дом, прежний конфиг �
   const light = addProject({ repo: repo3, id: "tiny", light: true, env, given: { ...humanFor(tinyPlan), "git.integration": "main", "git.production": "" }, branches: true })
   assert.equal(readJson(light.file).mode, "light"); assert.equal(light.port, 4803)
   const tiny = (await runHomeDoctor({ file: env.DISPATCHER_HOME, env, only: "tiny" })).projects[0]
-  assert.match(tiny.checks.find((c) => c.id === "config").detail, /в разработке/)
+  assert.equal(tiny.checks.find((c) => c.id === "config").level, "ok")
+  assert.equal(readJson(light.file).modules.trains, false)
 
   assert.deepEqual(listProjects({ env }).map((x) => [x.id, x.ok, x.mode]), [["demo-shop", true, "full"], ["blog", true, "full"], ["tiny", true, "light"]])
   removeProject({ id: "blog", env })

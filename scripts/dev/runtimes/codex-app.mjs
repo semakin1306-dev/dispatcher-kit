@@ -1,3 +1,4 @@
+import { childEnv } from "./child-env.mjs"
 import { factory } from "../factory.mjs"
 import { codexEnv, feature } from "../runtime-guards.mjs"
 // Codex App Server по stdio. Один процесс на беседу, короткий отдельный запрос для шапки.
@@ -6,7 +7,8 @@ import { createInterface } from "node:readline"
 import { randomUUID } from "node:crypto"
 
 function connect(bin, opts, launch, notify, closed) {
-  const proc = launch(bin.cmd, [...bin.pre, "app-server"], { cwd: opts.cwd, env: codexEnv({ ...process.env, ...opts.env }), windowsHide: true })
+  const env = codexEnv(childEnv("agent", { runtime: "codex", extra: opts.env }))
+  const proc = launch(bin.cmd, [...bin.pre, "app-server"], { cwd: opts.cwd, env, windowsHide: true })
   const pending = new Map()
   let seq = 0, done = false
   const write = m => proc.stdin.write(JSON.stringify(m) + "\n")
@@ -133,12 +135,15 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
       return
     }
     permissions.set(id, m)
-    const path = p.grantRoot || active?.paths.get(p.itemId)
+    const paths = file ? active?.paths.get(p.itemId) : undefined
+    // Проверяем пакет целиком. Запрос на весь каталог остаётся ручным.
+    const path = p.grantRoot || (paths?.length === 1 ? paths[0] : undefined)
+    const files = paths?.length > 1 ? paths : undefined
     const name = cmd ? "Команда Codex" : file ? "Изменение файлов Codex" : "Дополнительные права Codex"
-    const input = { command: policyCommand(p, opts.cwd), commandActions:p.commandActions, description: p.reason, path,
-      text: JSON.stringify({ command: p.command, reason: p.reason, path, permissions: p.permissions, network: p.networkApprovalContext }) }
+    const input = { files, command: policyCommand(p, opts.cwd), commandActions:p.commandActions, description: p.reason, path,
+      text: JSON.stringify({ files, command: p.command, reason: p.reason, path, permissions: p.permissions, network: p.networkApprovalContext }) }
     const auto = opts.sandbox === "workspace-write"
-    const kind = auto && cmd && p.command && (!p.cwd || p.cwd === opts.cwd) && !p.networkApprovalContext ? "bash" : auto && file && path && !p.grantRoot ? "edit" : "other"
+    const kind = auto && cmd && p.command && (!p.cwd || p.cwd === opts.cwd) && !p.networkApprovalContext ? "bash" : auto && file && (path || files) && !p.grantRoot ? "edit" : "other"
     emit({ type: "permission", id, name, kind, input, manual: kind === "other" })
   }
   function notify(m) {
@@ -217,7 +222,7 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     const kind = { commandExecution: "bash", fileChange: "edit", mcpToolCall: "other", webSearch: "search", dynamicToolCall: "other" }[item.type]
     if (!kind) return
     const path = item.changes?.map(c => c.path).join(", ")
-    if (item.changes?.length === 1) active.paths.set(item.id, path)
+    if (item.changes?.length) active.paths.set(item.id, item.changes.flatMap(c => [c.path, ...(c.kind?.move_path || c.kind?.movePath ? [c.kind.move_path || c.kind.movePath] : [])]))
     if (start) emit({ type: "tool.start", id, name: item.tool || item.type, kind, input: { command: item.command,
       commandActions:item.commandActions, path, pattern: item.query, text: item.tool } })
     else emit({ type: "tool.end", id, ok: !["failed", "declined"].includes(item.status) && !item.exitCode, result: (item.aggregatedOutput || item.error?.message || "").slice(0, 1500) })

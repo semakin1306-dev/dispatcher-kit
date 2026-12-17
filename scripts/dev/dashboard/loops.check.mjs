@@ -1,6 +1,7 @@
 // loops.check.mjs — сухая проверка правил loops.mjs на настоящих журналах диспетчерской: что было бы, если бы правила
 // уже стояли. Ничего не запускает и не пишет, кроме отчёта loops-check.txt в папке данных.
 import fs from "node:fs";
+import { readEventJournal } from "./event-journal.mjs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { runGate, retrySpecs, relayDecision, slotAsks, NO_GATE, orchTurnsReplay } from "./loops.mjs";
@@ -55,7 +56,9 @@ function loadRuns() {
         }
         return { jobs: [...byId.values()], src: "runs.jsonl, " + lines + " строк" + (bad ? ", битых " + bad : "") };
     }
-    return { jobs: JSON.parse(fs.readFileSync(path.join(DATA, "runs.json"), "utf8")), src: "runs.json" };
+    const missing = Symbol("журнал ещё не создан");
+    const legacy = readJson("runs.json", missing);
+    return legacy === missing ? { jobs: [], src: missing.description } : { jobs: legacy, src: "runs.json" };
 }
 
 const readJson = (f, dflt) => {
@@ -366,25 +369,16 @@ function main() {
             rot,
         );
     }
+    const journal = readEventJournal(path.join(DATA, "events.jsonl"), Infinity);
     {
-        const f = path.join(DATA, "events.jsonl");
         say("\n═══ Журнал событий — events.jsonl ═══");
-        if (!fs.existsSync(f))
+        if (!journal.rows.length && !journal.bad)
             say("  журнала событий нет (диспетчерская ещё не писала его)");
         else {
             const by = {}, ended = new Set();
-            let first = 0, last = 0, bad = 0;
-            for (const l of fs.readFileSync(f, "utf8").split("\n")) {
-                if (!l.trim())
-                    continue;
-                let e;
-                try {
-                    e = JSON.parse(l);
-                }
-                catch {
-                    bad++;
-                    continue;
-                }
+            let first = 0, last = 0;
+            const bad = journal.bad;
+            for (const e of journal.rows) {
                 sum.events++;
                 by[e.type] = (by[e.type] || 0) + 1;
                 if (e.at) {
@@ -403,20 +397,11 @@ function main() {
         }
     }
     {
-        const f = path.join(DATA, "events.jsonl");
         say("\n═══ BL-0063 — пустые ходы оркестратора: повод хода и правило «будить или копить» ═══");
-        if (!fs.existsSync(f))
+        if (!journal.rows.length)
             say("  журнала событий нет");
         else {
-            const evs = [];
-            for (const l of fs.readFileSync(f, "utf8").split("\n")) {
-                if (!l.trim())
-                    continue;
-                try {
-                    evs.push(JSON.parse(l));
-                }
-                catch { }
-            }
+            const evs = journal.rows;
             const r = orchTurnsReplay(evs);
             sum.orchTurns = r.turns;
             sum.orchEmpty = r.empty;

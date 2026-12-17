@@ -72,7 +72,7 @@ test("свободное окно: архив удалённого, узкая �
     S.jobs=[]; S.inbox=[]; S.specHist={};
     S.EPICS=[{id:"demo",title:"demo",status:"open",orch:{path:tmp+"/orch",branch:"dev/demo"},
         slots:[{slot:"api-demo",tag:"Т1",kind:"train",trainArea:"api",branch:"dev/api-demo",title:"API",wagons:[]}]}];
-    saveEpics({active:"demo",epics:S.EPICS});
+    saveEpics(Object.assign(loadEpics(), {active:"demo",epics:S.EPICS}));
     quarantine["a.spec.ts"]={...start(),since:Date.now()};
     quarantine["b.spec.ts"]={...start(),failures:["j3","j4"],probeCode:"stg:"+git("rev-parse","HEAD^{tree}")};
     quarantine["gone.spec.ts"]={...start(),path:"apps/api/gone.spec.ts"};

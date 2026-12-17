@@ -1,4 +1,7 @@
 // У каждого процесса свой PID namespace. При выходе его init ядро завершает оставшихся потомков.
+import { PROJECT_HOOKS } from "./tasks.mjs"
+import { execFileSync } from "node:child_process"
+import { writeAtomicSync } from "./store.mjs"
 import fs from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
@@ -17,7 +20,7 @@ const inside = (a,b) => b === a || b.startsWith(a+"/")
 const active = new Map()
 export const workers = () => [...active.values()].map(({key,pid,at,readOnly}) => ({key,pid,at,readOnly}))
 
-export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false},cmd,args,opts) {
+export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task=""},cmd,args,opts) {
   if (!sandboxStatus().installed) throw Error("Строгой песочнице нужны Linux и /usr/bin/bwrap")
   const root = fs.realpathSync(cwd)
   if (opts.cwd && !inside(root,fs.realpathSync(opts.cwd))) throw Error("Рабочий каталог вне слота")
@@ -27,9 +30,16 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false},cmd,arg
   if (!agent) flags.push("--unshare-net")
   const ro = file => { if (fs.existsSync(file)) flags.push("--ro-bind",file,file) }
   for (const f of ["/usr","/lib","/lib64","/bin","/sbin","/etc/ssl","/etc/ca-certificates","/etc/hosts","/etc/resolv.conf","/etc/nsswitch.conf","/etc/ld.so.cache"]) ro(f)
+  // В Debian команды из /usr/bin могут ссылаться на системные альтернативы.
+  for (const name of ["awk","which","nawk","lua","java","javac","cc","c++"]) {
+    const link = "/etc/alternatives/"+name
+    if (!fs.existsSync(link)) continue
+    const target = fs.realpathSync(link)
+    if (inside("/usr",target)) flags.push("--symlink",target,link)
+  }
   const env = {PATH:"/usr/local/bin:/usr/bin:/bin",HOME:"/work-profile",TMPDIR:"/tmp",LANG:"C.UTF-8"}
   // Нестандартные бинарники видны по точному пути. Не открываем домашний каталог целиком.
-  for (const exe of new Set([process.execPath,cmd])) if (path.isAbsolute(exe) && !inside("/usr",exe) && !inside(root,exe)) {
+  for (const exe of new Set([process.execPath,cmd])) if (path.isAbsolute(exe) && !inside("/usr",exe) && !inside("/bin",exe) && !inside(root,exe)) {
     ro(exe)
     env.PATH = path.dirname(exe)+":"+env.PATH
   }
@@ -39,6 +49,17 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false},cmd,arg
     for (const tool of ["npm","npx"]) if (cmd !== path.join(path.dirname(process.execPath),tool))
       flags.push("--symlink",path.join(npm,"bin",tool+"-cli.js"),path.join(path.dirname(process.execPath),tool))
   }
+  // Явно разрешённые зависимости задаёт доверенная надстройка установки, вне дерева слота.
+  const profile = PROJECT_HOOKS.sandboxProfile?.({agent,task}) || {}
+  for (const [source,target] of profile.mounts || []) {
+    const real = fs.realpathSync(source)
+    if (real !== source || !path.isAbsolute(target) || path.normalize(target) !== target ||
+        inside(root,source) || inside(source,root) || inside(root,target) ||
+        !(target === source || target === "/etc/passwd" || target.startsWith("/opt/tools/"))) throw Error("Недопустимый путь зависимости")
+    flags.push("--ro-bind",source,target)
+  }
+  Object.assign(env,profile.env || {})
+  if (profile.bin) env.PATH = profile.bin+":"+env.PATH
   if (agent) {
     const shared = codexEnv(opts.env || {})
     for (const [k,v] of Object.entries(shared)) if (/^(OPENAI_API_KEY|OPENAI_BASE_URL|HTTPS?_PROXY|NO_PROXY|ALL_PROXY)$/i.test(k)) env[k] = v
@@ -71,9 +92,30 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false},cmd,arg
   for (const rel of hidden) {
     const file = path.resolve(root,rel)
     if (!inside(root,file) || file === root || fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) throw Error("Неверный защищённый путь")
-    flags.push("--ro-bind",guardedPath(rel) && !privateFile(rel) ? file : "/dev/null",file)
+    // Публичный тестовый сертификат разрешает только доверенная установка по точному пути и хешу.
+    const certHash = !agent && rel.endsWith(".pem") && profile.testCertificates?.[rel]
+    const template = profile.templates?.includes(rel) && /(^|\/)\.env(?:[.\w-]*)\.(example|sample|template)$/.test(rel)
+    if (!agent && (template || certHash)) {
+      const committed = execFileSync("git",["show","HEAD:"+rel],{cwd:root,maxBuffer:1048576})
+      if (certHash && !publicTestCertificate(committed,certHash)) throw Error("Изменён тестовый сертификат: "+rel)
+      if (!fs.readFileSync(file).equals(committed)) throw Error("Шаблон отличается от HEAD: "+rel)
+      const temp = path.join(data,"public-templates")
+      fs.mkdirSync(temp,{recursive:true,mode:0o700})
+      // Используем только проверенные байты Git, даже если исходный файл подменят после сравнения.
+      const copy = path.join(temp,createHash("sha256").update(committed).digest("hex"))
+      if (!fs.existsSync(copy)) writeAtomicSync(copy,committed,{mode:0o400})
+      if (!fs.lstatSync(copy).isFile() || !fs.readFileSync(copy).equals(committed))
+        throw Error("Повреждён сохранённый шаблон")
+      flags.push("--ro-bind",copy,file)
+    } else flags.push("--ro-bind",guardedPath(rel) && !privateFile(rel) ? file : "/dev/null",file)
   }
-  return {cmd:bwrapPath,args:[...flags,"--chdir",opts.cwd || root,"--",cmd,...args],opts:{...opts,env,shell:false,cwd:root}}
+  const argv = [bwrapPath,...flags,"--chdir",opts.cwd || root,"--",...(profile.entry || []),cmd,...args]
+  if (profile.scope?.length) {
+    argv.unshift(...profile.scope)
+    env.XDG_RUNTIME_DIR = "/run/user/"+process.getuid()
+    // Сокет шины сеанса нужен обёртке на хосте, внутри /run пуст.
+  }
+  return {cmd:argv.shift(),args:argv,opts:{...opts,env,shell:false,cwd:root}}
 }
 
 export function fenced(spawn,policy,log=()=>{}) {
@@ -93,4 +135,9 @@ export function fenced(spawn,policy,log=()=>{}) {
     p.once("close",done)
     return p
   }
+}
+
+export function publicTestCertificate(bytes,expected) {
+  return createHash("sha256").update(bytes).digest("hex") === expected &&
+    /^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*$/.test(bytes.toString("utf8"))
 }

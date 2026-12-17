@@ -3,6 +3,7 @@
 export const EPIC_FIELDS = ["epic", "tree", "key", "slot", "orch", "from", "to"];
 
 export const GLOBAL_EVENTS = new Map([
+    ["machine.limits", "лимиты машины действуют для всех эпиков"],
     ["dispatcher.inbox", "сообщение владельца агенту-диспетчеру — он один на установку, не эпика"],
     ["dispatcher.run", "обход агента-диспетчера вне расписания — по всем эпикам"],
     ["fullrun.start", "полный прогон по частям — на коммите staging, не эпика"],
@@ -11,6 +12,9 @@ export const GLOBAL_EVENTS = new Map([
     ["fullrun.prep.fail", "подготовка машин с кнопки упала"],
     ["fullrun.history.clear", "история полного прогона очищена с кнопки"],
     ["fullrun.enqueue.fail", "полный прогон: часть не встала в очередь"],
+    ["fullrun.pause", "пауза полного прогона staging"],
+    ["fullrun.resume", "продолжение полного прогона staging"],
+    ["fullrun.resume.fail", "не удалось вернуть часть полного прогона staging в очередь"],
     ["fullrun.cancel", "полный прогон остановлен"],
     ["fullrun.balance", "полный прогон: части заново поделены на корзины равной длительности"],
     ["fullrun.balance.fail", "полный прогон: корзины не собраны — части как в каталоге"],

@@ -9,17 +9,17 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { OWN, orchDirName, ownerOf, registeredDirs, slotDirName, splitWorktrees } from "./ownership.mjs"
+import { OWN, orchDirName, ownerOf, slotDirName, splitWorktrees } from "./ownership.mjs"
 import { trainSlotName } from "./dashboard/train-rules.mjs"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const WT = "/work/demo-wt", MAIN = "/work/demo"
 const own = (name, ctx = {}) => ownerOf(path.posix.join(WT, name), { wtRoot: WT, main: MAIN, ...ctx })
 
-test("строители имён диспетчерской проходят правило «моё»", () => {
+test("знакомое имя без отметки не подтверждает владение", () => {
   for (const n of [slotDirName("0001", "login-form-big"), slotDirName("12345", "wave"), trainSlotName("api", "my-epic"),
     trainSlotName("web", "my-epic", 2), orchDirName("demo")])
-    assert.equal(own(n), OWN.SLOT, n)
+    assert.equal(own(n), OWN.FOREIGN, n)
 })
 
 test("служебные папки — свои, но не слоты; чужое имя в папке слотов — чужое", () => {
@@ -37,17 +37,16 @@ test("основная папка, папка вне папки слотов и 
   assert.equal(ownerOf("/work/demo-wt-2/wv0001-a", { wtRoot: WT, main: MAIN }), OWN.OUTSIDE, "соседняя папка с тем же началом")
 })
 
-test("реестр: слот с особым именем — свой; эпик другого репозитория и оркестратор вне папки слотов — нет", () => {
+test("реестр защищает живые папки, но не заменяет отметку владения", () => {
   const epics = [
     { id: "a", status: "closed", orch: { path: WT + "/epic-a" }, slots: [{ slot: "custom" }] },
     { id: "b", status: "closed", orch: { path: "/elsewhere/orch-b" }, slots: [] },
     { id: "c", status: "closed", repo: { main: "/other" }, orch: { path: WT + "/c-orch" }, slots: [{ slot: "theirs" }] },
   ]
-  const known = registeredDirs(epics, WT)
-  assert.equal(own("custom", { known }), OWN.SLOT)
-  assert.equal(own("theirs", { known }), OWN.FOREIGN)
-  assert.equal(own("c-orch", { known }), OWN.FOREIGN)
-  const { extra, foreign } = splitWorktrees([{ p: "/elsewhere/orch-b" }, { p: WT + "/custom" }], epics, { wtRoot: WT, main: MAIN })
+  assert.equal(own("custom"), OWN.FOREIGN)
+  const { extra, foreign } = splitWorktrees([{ p: "/elsewhere/orch-b" }, { p: WT + "/custom" }], epics, {
+    wtRoot: WT, main: MAIN, isOwned: (p) => p === WT + "/custom",
+  })
   assert.deepEqual([extra.map((w) => w.p), foreign.map((w) => w.own)], [[WT + "/custom"], [OWN.OUTSIDE]])
 })
 
@@ -79,12 +78,15 @@ const usesRule = (src) => /from\s+["'][./]*\/?ownership\.mjs["']/.test(src) && /
 
 // rule: true — уборка рабочих копий этой машины, цели обязаны идти через ownership.mjs.
 const ALLOW = {
+  "tools/runtime-smoke.mjs": {
+    sites: 1, rule: false,
+    why: "Только приватный временный каталог CLI smoke из mkdtemp; перед уборкой сверяются тип, устройство и inode",
+  },
   "scripts/dev/dashboard/audit-tree.mjs": {
     sites: 1, rule: false,
     why: "Только неопубликованный временный каталог снимка из mkdtemp вне слотов, со сверкой устройства и inode",
   },
   "scripts/dev/dashboard/worktree-hygiene.mjs": { sites: 1, rule: true, why: "уборка лишних папок слотов (кнопка страницы)" },
-  "scripts/dev/epic.mjs": { sites: 1, rule: true, why: "epic.mjs close --remove-worktrees" },
   "scripts/dev/dashboard/machines.mjs": {
     sites: 3, rule: false,
     why: "удалённая машина: папки прогонов <dir>-wt/<ключ>-p<N> создаёт и ведёт только диспетчерская; живые ключи — в команде",

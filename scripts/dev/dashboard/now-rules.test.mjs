@@ -2,7 +2,7 @@
 // Без браузера: чистые функции, на вход данные, на выход объекты.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ageText, groupItems, healthView, inFlight, modeView, rankItems, settingChanges, shiftDigest } from "./ui/now-rules.js";
+import { ageText, groupItems, healthView, inFlight, modeView, operatorInbox, rankItems, settingChanges, shiftDigest } from "./ui/now-rules.js";
 
 test("rankItems: сначала последствие, потом возраст, потом исходный порядок", () => {
     const now = 1_000_000;
@@ -156,4 +156,15 @@ test("ageText: минуты, часы, сутки", () => {
     assert.equal(ageText(35 * 60_000), "35 мин");
     assert.equal(ageText(2 * 3600_000 + 14 * 60_000), "2 ч 14 мин");
     assert.equal(ageText(2 * 86400_000 + 3 * 3600_000), "2 сут 3 ч");
+});
+
+
+test("light: вопрос владельцу и вердикт доступны без навигации по поездам", () => {
+    const question = { k: "warn", group: "Вопросы", t: "Выбрать вариант" };
+    const stall = { k: "warn", group: "Прогоны", t: "Ждёт ресурса" };
+    const recent = { kind: "slot", exists: true, title: "Правка", review: { verdict: "ЗА", fresh: false, reportedAt: 12 } };
+    const unrelated = { kind: "main", exists: true, review: { verdict: "ЗА", fresh: true } };
+    const result = operatorInbox([question, stall], [recent, unrelated]);
+    assert.deepEqual(result.decisions, [question]);
+    assert.deepEqual(result.verdicts, [{ title: "Правка", verdict: "ЗА", current: false, at: 12 }]);
 });

@@ -55,6 +55,8 @@ export function applyEpics() {
                     path: path.join(WT, x.slot),
                     plannedBranch: x.branch,
                     area: x.area || null,
+                    ...(x.allowEdit?.length ? {allowEdit:[...x.allowEdit]} : {}),
+                    ...(x.deny?.length ? {deny:[...x.deny]} : {}),
                     ...(x.after?.length ? { after: x.after } : {}),
                     readOnly: isReconSlot(x),
                     ...(isTrain(x)

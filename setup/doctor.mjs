@@ -3,11 +3,13 @@
 // Только читает. Каждая проверка — { id, level, title, detail, fix }; level: ok | warn | error | info.
 import fs from "node:fs"
 import path from "node:path"
+import os from "node:os"
 import { execFileSync } from "node:child_process"
 import { loadHome, loadProject, loadProjectCode, formatIssues, homeFile, isBareCommand, projectFile, ProjectConfigError } from "../scripts/dev/project.mjs"
 import { canonPath } from "../scripts/dev/paths.mjs"
 import { moduleStates } from "../scripts/dev/modules-catalog.mjs"
-import { whichBin } from "./detect.mjs"
+import { readSettings } from "../scripts/dev/dashboard/settings.mjs"
+import { AGENT_BINS, findAgentBin, ownBinName } from "../scripts/dev/runtimes/bin.mjs"
 
 const MIN_NODE = 22
 const run = (cmd, args, opts = {}) => {
@@ -23,6 +25,7 @@ const run = (cmd, args, opts = {}) => {
     return null
   }
 }
+const isDir = (p) => { try { return fs.statSync(p).isDirectory() } catch { return false } }
 const git = (repo, args) => run("git", ["-C", repo, ...args])
 
 /**
@@ -92,11 +95,21 @@ function checkRole(checks, project, role) {
     })
 }
 
-/** Можно ли создать папку: существует сама или существует и доступен на запись ближайший предок. */
-function dirState(dir) {
+/** У существующего предка должен быть тип каталога и право доступа. */
+export function dirState(dir) {
   let p = dir
-  while (!fs.existsSync(p)) { const up = path.dirname(p); if (up === p) return { ok: false, exists: false }; p = up }
-  try { fs.accessSync(p, fs.constants.W_OK); return { ok: true, exists: p === dir } } catch { return { ok: false, exists: p === dir } }
+  for (;;) {
+    try {
+      if (!fs.statSync(p).isDirectory()) return { ok: false, exists: p === dir, why: "не каталог: " + p }
+      fs.accessSync(p, fs.constants.W_OK | fs.constants.X_OK)
+      return { ok: true, exists: p === dir }
+    } catch (e) {
+      if (e.code !== "ENOENT") return { ok: false, exists: p === dir, why: "недоступная папка: " + p + " (" + e.code + ")" }
+      const up = path.dirname(p)
+      if (up === p) return { ok: false, exists: false, why: "нет доступного родительского каталога" }
+      p = up
+    }
+  }
 }
 
 /**
@@ -214,85 +227,70 @@ export async function runDoctor({
       id: "dir." + id,
       level: st.ok ? "ok" : "error",
       title,
-      detail: dir + (st.ok ? (st.exists ? "" : " — будет создана") : " — нет прав на запись"),
+      detail: dir + (st.ok ? (st.exists ? "" : " — будет создана") : " — " + st.why),
     })
   }
   const settingsFile = path.join(project.repo.data, "settings.json")
-  add(
-    fs.existsSync(settingsFile)
-      ? { id: "settings", level: "ok", title: "Переключатели", detail: settingsFile.replace(/\\/g, "/") }
-      : {
-          id: "settings",
-          level: "warn",
-          title: "Переключатели",
-          detail: "settings.json ещё нет — диспетчерская стартует с безопасными умолчаниями (всё по кнопке)",
-          fix: "node setup.mjs apply … создаёт его по ответу об автономии",
-        },
-  )
+  const st = readSettings(settingsFile)
+  const known = { id: "settings", title: "Переключатели" }
+  if (st.status === "invalid")
+    add({ ...known, level: "error", detail: st.issues.join("; "), fix: "исправьте " + settingsFile })
+  else if (st.status === "missing")
+    add({ ...known, level: "warn", detail: "settings.json ещё нет — будут безопасные умолчания", fix: "node setup.mjs apply …" })
+  else if (st.unknown.length)
+    add({ ...known, level: "warn", detail: "Неизвестные ключи не применяются: " + st.unknown.join(", ") })
+  else add({ ...known, level: "ok", detail: settingsFile })
 
-  // бинарник агента
-  // `agent.bin` уже развёрнут при загрузке конфига (agentBinPath): путь — абсолютный, голое имя — имя в PATH
-  const rt = project.agent.runtime,
-    cfgBin = project.agent.bin,
-    bare = !!cfgBin && isBareCommand(cfgBin)
-  const bin = !cfgBin ? whichBin(rt, env, platform) : bare ? whichBin(cfgBin, env, platform) : cfgBin
-  // Квиз путь к бинарнику не спрашивает: обычно агент есть в PATH. Если нет — ключ `agent.bin` правится руками.
-  if (!cfgBin && !bin)
+
+  // Проходим через тот же способ запуска, что адаптеры; npm .cmd на Windows разворачивается в node + пакет.
+  const defaultRuntime = project.agent.runtime
+  for (const rt of new Set([defaultRuntime, ...Object.values(project.agent.runtimes).filter(Boolean)])) {
+    const cfgBin = ownBinName(project.agent.bin, rt)
+    const name = cfgBin || AGENT_BINS[rt].name
+    let bin = findAgentBin(rt, { bin: cfgBin, env, platform })
+    if (!bin && rt === "opencode") {
+      const alt = [path.join(os.homedir(), ".opencode", "bin", "opencode"), "/usr/local/bin/opencode", "/usr/bin/opencode", "/snap/bin/opencode"]
+        .find((p) => fs.existsSync(p))
+      if (alt) bin = { cmd: alt, pre: [] }
+    }
+    const info = { id: rt === defaultRuntime ? "agent" : "agent." + rt, title: "Агент (" + rt + ")" }
+    if (!bin || (cfgBin && !isBareCommand(cfgBin) && !fs.existsSync(cfgBin))) {
+      const detail = cfgBin && !isBareCommand(cfgBin) ? `путь из \`agent.bin\` отсутствует или не подходит для запуска: ${cfgBin}`
+        : `\`${name}\`${cfgBin ? " из \`agent.bin\`" : ""} не найден в PATH или не запускается адаптером; проверьте \`agent.bin\``
+      add({ ...info, level: "error", detail, fix: "установите CLI или укажите рабочий путь в `agent.bin`" })
+      continue
+    }
+    const probe = (args) => run(bin.cmd, [...bin.pre, ...args], { env })
+    const version = probe(["--version"])
+    const needsServer = rt === "codex" && env.DASH_CODEX_EXEC !== "1"
+    const missingServer = version !== null && needsServer && probe(["app-server", "--help"]) === null
+    const shown = cfgBin && !isBareCommand(cfgBin) ? cfgBin : bin.pre[0] || bin.cmd
     add({
-      id: "agent",
-      level: "error",
-      title: "Агент",
-      detail: `\`${rt}\` не найден в PATH, и ключ \`agent.bin\` не задан`,
-      fix:
-        `установите ${rt === "claude" ? "Claude Code" : "Codex CLI"} так, чтобы \`${rt}\` был в PATH, или ` +
-        `впишите полный путь к нему в \`agent.bin\` (раздел \`agent\` в dispatcher.project.json; \`~/…\` и ` +
-        `путь от папки конфига тоже подходят)`,
-    })
-  else if (bare && !bin)
-    add({
-      id: "agent",
-      level: "error",
-      title: "Агент",
-      detail: `\`${cfgBin}\` из \`agent.bin\` не найден в PATH`,
-      fix: "впишите в `agent.bin` полный путь к агенту или уберите ключ, чтобы искался `" + rt + "`",
-    })
-  else if (!bare && cfgBin && !fs.existsSync(cfgBin))
-    add({
-      id: "agent",
-      level: "error",
-      title: "Агент",
-      detail: `файла из \`agent.bin\` нет: ${cfgBin}`,
-      fix: "исправьте путь в `agent.bin` (`~/…` — от домашней папки, относительный — от папки конфига) или уберите ключ, чтобы агент искался в PATH",
-    })
-  else {
-    // .cmd и .bat на Windows запускаются только через оболочку; путь — в кавычках, аргументов от человека здесь нет
-    const version = /\.(cmd|bat)$/i.test(bin) ? run(`"${bin}" --version`, [], { shell: true }) : run(bin, ["--version"])
-    const missingServer = rt === "codex" && !(/\.(cmd|bat)$/i.test(bin)
-      ? run(`"${bin}" app-server --help`, [], { shell: true })
-      : run(bin, ["app-server", "--help"]))
-    add({
-      id: "agent",
-      level: missingServer ? "warn" : "ok",
-      title: "Агент",
-      detail:
-        `${rt}: ${bin}` +
-        (version ? ` (${version.split("\n")[0]})` : "") +
-        (missingServer
-          ? "\n  • Не удалось проверить App Server. Обновите Codex CLI или включите DASH_CODEX_EXEC=1"
-          : ""),
+      ...info,
+      level: version === null || missingServer ? "error" : "ok",
+      detail: version === null ? `${shown} — команда --version завершилась ошибкой`
+        : shown + (version ? ` (${version.split("\n")[0]})` : "")
+          + (missingServer ? "\n  • App Server недоступен. Обновите Codex CLI или явно включите DASH_CODEX_EXEC=1" : ""),
     })
   }
 
+  const reviewer = project.agent.runtimes.review || defaultRuntime
+  if (project.modules?.review !== false && reviewer !== "codex") add({
+    id: "agent.review", level: "warn", title: "Изоляция ревью",
+    detail: "Роль настроена на " + reviewer + "; принудительный режим только чтения не подтверждён",
+    fix: "задайте Codex в `agent.runtimes.review` и проверьте его доступность",
+  })
+
   // задачи и области
   if (fs.existsSync(repo)) {
-    const lostCwd = Object.values(project.tasks).filter((t) => t.cwd && !fs.existsSync(path.join(repo, t.cwd)))
+    const lostCwd = Object.values(project.tasks).filter((t) => t.cwd && !isDir(path.join(repo, t.cwd)))
     add(
       lostCwd.length
         ? {
             id: "tasks",
             level: "error",
             title: "Задачи",
-            detail: "папки запуска нет в репозитории: " + lostCwd.map((t) => `${t.id} → ${t.cwd}`).join(", "),
+            detail: "путь запуска отсутствует или не является папкой: " + lostCwd.map((t) => `${t.id} → ${t.cwd}`).join(", "),
           }
         : {
             id: "tasks",

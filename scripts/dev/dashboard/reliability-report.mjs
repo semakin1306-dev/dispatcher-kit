@@ -3,11 +3,11 @@ import fs from "node:fs"
 import path from "node:path"
 import { skillAudit } from "../../../setup/skills.mjs"
 import { manualCases, suggestions, usageSummary } from "./reliability.mjs"
-import { readJsonlTail } from "./store.mjs"
+import { readEventJournal } from "./event-journal.mjs"
 import { pending, lookup } from "./attempts.mjs"
 
 export function report(data, profiles, items = []) {
-  const events = readJsonlTail(path.join(data,"events.jsonl"))
+  const events = readEventJournal(path.join(data,"events.jsonl")).rows
   const operations = path.join(data,"operations"), active = []
   if (fs.existsSync(operations)) for (const dir of fs.readdirSync(operations)) {
     const current = path.join(operations,dir,"current")

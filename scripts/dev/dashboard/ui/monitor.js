@@ -55,15 +55,15 @@ function hostCards() {
         }).join("");
         const top = (h.top || []).slice(0, 6).map((p) => `<div class="kv"><span>${esc(p.name)}${p.n > 1 ? ` <span class="mute">×${p.n}</span>` : ""}</span><b>${mbs(p.mb)}</b></div>`).join("");
         const dk = (h.docker || []).map((d) => `<div class="kv"><span><span class="dot ${d.state === "running" ? "" : "bad"}"></span> ${esc(d.name)}</span><b class="mute" style="font-weight:400">${esc(d.status)}</b></div>`).join("");
-        const jr = (S.jobs || []).filter((j) => j.runOn === k && j.status === "running").map((j) => {
+        const jr = S.workload.active.filter((j) => j.runOn === k && j.status === "running").map((j) => {
             const t = treeOf(j.tree);
-            return (t ? t.tag : j.tree) + " " + j.label;
+            return (t ? t.tag : [j.epic,j.tree].filter(Boolean).join(" · ")) + " " + j.label;
         });
         const sr = S.shard && S.shard.status === "running" ? "полный прогон staging: идёт" : "";
         const la = h.loadAvg ? h.loadAvg.map((x) => x.toFixed(1)).join(" / ") : "?";
         const diskBad = (h.disks || []).filter((d) => d.totalGB && (100 * d.usedGB) / d.totalGB >= 85).map((d) => `<div class="kv" style="color:var(--bad)"><span>⚠ диск ${esc(d.mount)}</span><b>${Math.round((100 * d.usedGB) / d.totalGB)}% занято</b></div>`).join("");
         const store = (h.swapNote ? `<div class="kv mute" title="Linux не поднимает страницы из подкачки, пока их не тронут; без обмена это не тормозит"><span>swap</span><b style="font-weight:400">${esc(h.swapNote)}</b></div>` : "") +
-            (sw != null ? `<div class="kv"><span>swap</span><b>${gbs(h.swapUsedGB)} из ${h.swapTotalGB.toFixed(0)} ГБ · ${sw}%</b></div><div class="bar" style="--c:${loadColor(sw)}"><i style="width:${sw}%"></i></div>` : "") + disks;
+            (sw != null ? `<div class="kv"><span>swap</span><b>${h.swapUsedGB.toFixed(2)} из ${h.swapTotalGB.toFixed(2)} ГиБ · ${sw}%</b></div><div class="bar" style="--c:${loadColor(sw)}"><i style="width:${sw}%"></i></div>` : "") + disks;
         const storeNote = [sw != null ? "swap " + sw + "%" : "", ...(h.disks || []).filter((d) => d.totalGB).map((d) => esc(d.mount) + " " + Math.round((100 * d.usedGB) / d.totalGB) + "%")].filter(Boolean).join(" · ");
         const work = [jr.length ? "прогоны " + jr.join(", ") : "", sr].filter(Boolean).join(" · ");
         const tip = ["нагрузка 1 / 5 / 15 мин: " + la, h.upSec ? "работает " + fmtUp(h.upSec) : "", work ? "от диспетчерской: " + work : ""].filter(Boolean).join("\n");
@@ -95,13 +95,15 @@ export function renderMon() {
     }).join("");
     const stackBad = (S.stack || []).filter(x => !x.ok).length;
     const requiredBad = (S.stack || []).some(x => !x.ok && x.need);
-    const jr = S.jobs.filter((j) => ["running", "waiting", "queued"].includes(j.status)), jd = S.jobs.filter((j) => ["ok", "fail"].includes(j.status)).slice(-4).reverse();
+    const { runners: counts, active: jr } = S.workload;
+    const jd = S.allJobs.filter((j) => ["ok", "fail"].includes(j.status)).slice(-4).reverse();
     const who = (j) => {
+        if (j.epic && j.epic !== S.activeEpic) return esc(j.epic) + " · " + esc(j.tree);
         const t = treeOf(j.tree);
         return t ? t.emoji + " " + esc(t.tag) : j.tree === "orchestrator-staging" ? "staging" : j.tree === "orchestrator-main" ? "main" : esc(j.tree);
     };
     const jrows = [
-        ...jr.map((j) => `<div class="prow"><div class="t"><b>${j.status === "running" ? SPIN : "⏸"} ${who(j)} <span class="tag t1">${esc(j.label)}</span></b><span>${j.status === "running" ? "идёт " + dur(j) : j.status === "waiting" ? "ждёт память" : "в очереди"}${j.input ? " · " + esc(j.input) : ""}</span></div><button class="kill" data-act="cancel" data-id="${j.id}" title="Остановить">⏹</button></div>`),
+        ...jr.map((j) => `<div class="prow"><div class="t"><b>${j.status === "running" ? SPIN : "⏸"} ${who(j)} <span class="tag t1">${esc(j.label)}</span></b><span>${j.status === "running" ? "идёт " + dur(j) : j.status === "waiting" ? "ждёт память" : "в очереди"}${j.input ? " · " + esc(j.input) : ""}</span></div>${j.epic && j.epic !== S.activeEpic ? "" : `<button class="kill" data-act="cancel" data-id="${j.id}" title="Остановить">⏹</button>`}</div>`),
         ...jd.map((j) => `<div class="prow" style="cursor:pointer" data-act="log" data-id="${j.id}"><div class="t"><b><span class="chip ${j.status}">${j.status === "ok" ? "✓ ок" : "✗ упал"}</span> ${who(j)}</b><span>${esc(j.label)} · ${dur(j)}</span></div><span></span></div>`),
     ].join("");
     el.innerHTML = `
@@ -113,5 +115,5 @@ export function renderMon() {
     ${monFold("pc-mem", "Больше всего памяти", top)}</div>
   ${hostCards()}
   ${stack ? `<div class="mc"><h3><span>Службы</span><span class="chip ${requiredBad ? "fail" : stackBad ? "queued" : "ok"}">${stackBad ? "Проблемы · " + stackBad : "всё ок"}</span></h3>${stack}</div>` : ""}
-  <div class="mc"><h3><span>Запуски дашборда</span><span class="mute">${jr.length} идёт/ждёт</span></h3><div>${jrows || '<div class="sub">Сейчас ничего не запущено.</div>'}</div></div>`;
+  <div class="mc"><h3><span>Все эпики</span><span class="mute">раннеры ${counts.act} · ждут ${counts.wait}</span></h3><div>${jrows || '<div class="sub">Сейчас ничего не запущено.</div>'}</div></div>`;
 }

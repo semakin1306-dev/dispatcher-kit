@@ -1,7 +1,7 @@
 // Заготовки разбора вывода на синтетическом выводе jest, vitest, go test, pytest и пользовательские регулярки.
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { PRESETS, compileParser, parseWith, parseTaskLog, specAware, lineVerdict } from "./parsers.mjs"
+import { testFailureAdvice, PRESETS, compileParser, parseWith, parseTaskLog, specAware, lineVerdict } from "./parsers.mjs"
 
 const JEST = `
 PASS src/a.test.ts (2.1 s)
@@ -128,4 +128,10 @@ test("задачи демо-проекта: разбор по полю parser, s
   assert.deepEqual(lineVerdict("web-test", " ✓ src/a.test.ts (3 tests) 5ms"), { spec: "src/a.test.ts", ok: true })
   assert.deepEqual(lineVerdict("api-test", "FAIL src/b.test.ts"), { spec: "src/b.test.ts", ok: false })
   assert.equal(lineVerdict("lint", "FAIL src/b.test.ts"), null)
+})
+
+test("Составной прогон различает ошибку теста и устаревшую сборку",()=>{
+  assert.match(testFailureAdvice(JEST).text,/b.test.ts/)
+  assert.equal(testFailureAdvice("stale-output").act,"build")
+  assert.equal(testFailureAdvice("остановка").act,"report")
 })

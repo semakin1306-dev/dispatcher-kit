@@ -271,6 +271,9 @@ test("«на стенде» вагона — по его вливу, а не п�
     // и WV-1238/1239… показывались «не на стенде», хотя были на стенде с прошлого выката.
     const wagon = { train: true, wave: "WV-1238", standWaves: ["WV-1237", "WV-1238"], stages: [{ id: "stand", done: false }] };
     assert.equal(R.accWaveOnStand(wagon), true, "влив вагона был до выката — на стенде");
+    const row = { ...wagon, train: false, wagonOf: "tr-x" };
+    assert.equal(R.accWaveOnStand(row), true);
+    assert.equal(R.accWaveOnStand({ ...row, wave: "WV-1295", stages: [{ id: "stand", done: true }] }), false);
     assert.equal(R.accWaveOnStand({ ...wagon, wave: "WV-1295" }), false, "новый вагон после выката — не на стенде");
     assert.equal(R.accWaveOnStand({ train: false, stages: [{ id: "stand", done: true }] }), true, "слот — по станции");
     assert.equal(R.accWaveOnStand({ train: false, stages: [{ id: "stand", done: false }] }), false);

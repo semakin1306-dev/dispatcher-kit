@@ -58,6 +58,7 @@ process.stdin.on("end", () => {
 })
 `)
 const LOG = path.join(TMP, "calls.jsonl")
+process.env.DISPATCHER_AGENT_FORWARD_ENV = "FAKE_CODEX_LOG"
 process.env.FAKE_CODEX_LOG = LOG
 const BIN = { cmd: process.execPath, pre: [FAKE] }
 const calls = () => fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []

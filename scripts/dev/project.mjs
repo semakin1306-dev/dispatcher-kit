@@ -25,9 +25,9 @@ export const RUNTIMES = ["claude", "codex", "acp", "opencode"]
 /** Заготовки разбора вывода задачи. `exit-code` — только код возврата, без имён спек. */
 export const PARSERS = ["exit-code", "jest", "vitest", "go-test", "pytest"]
 /** Функции, которые проект может дать кодом в dispatcher.project.mjs. Список закрытый. */
-export const CODE_HOOKS = ["buildSteps", "slotPrepare", "remoteCmd", "parseOutput", "checkScopes"]
+export const CODE_HOOKS = ["buildSteps", "slotPrepare", "remoteCmd", "parseOutput", "checkScopes", "sandboxProfile", "reviewReferences"]
 export const SLOT_PREPARE_WHEN = ["always", "build"]
-/** Режим проекта. `light` — маленький репозиторий без поездов, стенда и прода; в разработке, пока ведётся как `full`. */
+/** Полный режим сохраняет прежние умолчания; light включает только ядро и ревью. */
 export const PROJECT_MODES = ["full", "light"]
 
 export const ID_RE = /^[a-z][a-z0-9-]{0,39}$/
@@ -125,7 +125,6 @@ export function validateProject(raw) {
   if (raw.name !== undefined && !isStr(raw.name)) E("name", "название проекта — непустая строка")
   if (raw.mode !== undefined) {
     if (!PROJECT_MODES.includes(raw.mode)) E("mode", "режим проекта — один из: " + PROJECT_MODES.join(", "))
-    else if (raw.mode === "light") W("mode", "лёгкий режим в разработке: пока проект ведётся как полный")
   }
 
   const optObj = (key) => { const v = raw[key]; if (v === undefined) return null; if (!isObj(v)) { E(key, "ожидается объект"); return null } return v }
@@ -186,6 +185,7 @@ export function validateProject(raw) {
           if (!ok) E(p + "." + k, "ожидается непустой регэксп (строка)")
         }
       if (t.naList !== undefined && t.naLog === undefined) E(p + ".naList", "naList работает только вместе с naLog")
+      optList(t, p, "regressExclude")
       if (t.split !== undefined) validateSplit(t.split, t, p + ".split", E)
     }
   }
@@ -362,6 +362,7 @@ export function validateProject(raw) {
       try { if (new RegExp("(?:" + fullRun.listRe + ")|").exec("").length < 2) E("fullRun.listRe", "нужна группа 1 — id части") }
       catch (e) { E("fullRun.listRe", "неверная регулярка: " + e.message) }
     }
+    if (fullRun.quarantineParser !== undefined) validateParser(fullRun.quarantineParser, "fullRun.quarantineParser", E)
     if (fullRun.exclude !== undefined && !isStrList(fullRun.exclude)) E("fullRun.exclude", "список id частей")
     // runDir — части на этой машине идут в своей папке прогона на sha прогона (как на удалённых), а не в основной папке
     if (fullRun.runDir !== undefined && typeof fullRun.runDir !== "boolean") E("fullRun.runDir", "true/false")
@@ -467,6 +468,16 @@ function validateMachines(machines, p0, E) {
     if (m.prefer !== undefined && typeof m.prefer !== "boolean") E(p + ".prefer", "prefer — true/false (машина первой в очереди мест)")
     if (m.view !== undefined && typeof m.view !== "boolean") E(p + ".view", "view — true/false (экран прогонов на этой машине)")
     if (m.view === true && !isStr(m.ssh)) E(p + ".view", "экран ставится на удалённую машину по ssh — у машины нужен `ssh`")
+    if (m.lastFreeGB !== undefined && !(Number.isFinite(m.lastFreeGB) && m.lastFreeGB >= 0)) E(p + ".lastFreeGB", "минимум доступной памяти для последнего места в ГБ")
+    if (m.memory !== undefined && !(id === "local" && isObj(m.memory) && Number.isFinite(m.memory.stop) && m.memory.stop > 0 && Number.isFinite(m.memory.resume) && m.memory.resume >= m.memory.stop))
+      E(p + ".memory", "только local: 0 < stop <= resume в ГБ")
+    if (m.ready !== undefined && !(id === "local" && isObj(m.ready) && Object.entries(m.ready).every(([lane, c]) =>
+      ID_RE.test(lane) && isObj(c) && isStr(c.name) && isStrList(c.argv) && isStr(c.argv[0]))))
+      E(p + ".ready", "только local: дорожка → { name, argv: [команда, ...аргументы] }")
+    if (m.budget !== undefined && !(isObj(m.budget) && Object.entries(m.budget).every(([lane, b]) =>
+      ID_RE.test(lane) && isObj(b) && isStr(b.env) && /^[A-Z_][A-Z0-9_]*$/.test(b.env) &&
+      [b.per, b.max, b.total].every(v => Number.isInteger(v) && v > 0) && b.per <= b.max && b.max <= b.total)))
+      E(p + ".budget", "дорожка → { env, per, max, total }, 1 <= per <= max <= total")
     if (m.laneMax !== undefined && !(isObj(m.laneMax) && Object.entries(m.laneMax).every(([k, v]) => ID_RE.test(k) && Number.isInteger(v) && v >= 1)))
       E(p + ".laneMax", "laneMax — объект { <дорожка>: целое от 1 }")
     if (m.lanes !== undefined) {
@@ -556,6 +567,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       cwd: t.cwd ? fwd(t.cwd).replace(/\/+$/, "") : "", lane: t.lane || "main",
       parser: t.parser || "exit-code", gate: !!t.gate, timeoutMin: t.timeoutMin || 30,
       naLog: t.naLog || "", naList: t.naList || "",
+      ...(t.regressExclude ? { regressExclude: t.regressExclude.map(fwd) } : {}),
       split: isObj(t.split) ? {
         mode: t.split.mode || "files", from: t.split.from || "input", dir: t.split.dir ? fwd(t.split.dir).replace(/\/+$/, "") : "",
         minFiles: t.split.minFiles || 6, minSec: t.split.minSec ?? 120, maxParts: t.split.maxParts || 4, timeRe: t.split.timeRe || "",
@@ -580,6 +592,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     prepare: m.prepare || [], services: (m.services || []).map((s) => ({ name: s.name, up: s.up, down: s.down || "", check: s.check || "" })),
     // prefer — машина в очереди мест первой и без ожидания (по умолчанию эта машина последняя: SPILL_MS);
     // laneMax — потолок одновременных прогонов дорожки на машине ({ "db": 4 }), сверх него места дорожке не даются.
+    lastFreeGB: m.lastFreeGB, memory: m.memory, ready: m.ready, budget: m.budget,
     prefer: m.prefer === true, laneMax: isObj(m.laneMax) ? { ...m.laneMax } : null,
     view: m.view === true, // экран прогонов этой машины (laptop-view.mjs): окно на машине, данные — только чтение отсюда
     // procs — число процессов задачи, когда она на машине одна (split-rules.mjs procsFor): { env, per, max }
@@ -635,6 +648,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     },
     fullRun: raw.fullRun && isObj(raw.fullRun) ? {
       task: raw.fullRun.task, listCmd: raw.fullRun.listCmd, listRe: raw.fullRun.listRe,
+      ...(raw.fullRun.quarantineParser ? { quarantineParser: raw.fullRun.quarantineParser } : {}),
       exclude: raw.fullRun.exclude || [], pin: isObj(raw.fullRun.pin) ? { ...raw.fullRun.pin } : {},
       rerunFiles: isObj(raw.fullRun.rerunFiles) ? { ...raw.fullRun.rerunFiles } : null,
       runDir: raw.fullRun.runDir !== false,

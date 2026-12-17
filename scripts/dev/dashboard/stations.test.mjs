@@ -11,7 +11,8 @@ await import("./wiring.mjs");
 const { S } = await import("./state.mjs");
 // весь конвейер станций: модули ревью, выката и приёмки включены (в демо-конфиге выкат и приёмка выключены)
 (await import("./modules.mjs")).setModuleStates({ review: true, release: true, accept: true });
-const { STATIONS, applyReqs, dropEmptyChecks, mergedCarry, stagesOf, scanSecrets, scanReadability, migrationRollback } = await import("./stations.mjs");
+const { STATIONS, applyReqs, dropEmptyChecks, mergedCarry, markMergedTree, notRequired, deriveStationResults,
+    stagesOf, scanSecrets, scanReadability, migrationRollback } = await import("./stations.mjs");
 const { frozenAfterCommit } = await import("./autochain.mjs");
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const FP = "6ba8276c1c0ee27e", KEY = "wv0000-sample";
@@ -40,8 +41,7 @@ describe("dropEmptyChecks — пустая ветка проверки не за
             assert.equal(k in auto, false, k);
         assert.equal(auto.plan, "найден файл плана волны");
         const st = stagesOf(t, auto, {});
-        // Мягкие станции (секреты, тексты, доступность, перф, миграции, откат) при пустой ветке считаются не требующими проверки.
-        assert.deepEqual(done(st), ["plan", "secrets", "copy", "a11y", "perf", "migrations", "rollback"]);
+        assert.deepEqual(done(st), ["plan"], "нет результата — не пройдено");
     });
     test("влитая ветка (своего кода впереди staging нет) — отметки остаются", () => {
         const t = tree({ ahead: 0, hasCode: false }), auto = { ...greenAuto(), commit: "влито в staging", staging: "влито: 2cb6848a05" };
@@ -115,7 +115,7 @@ describe("mergedCarry — влитая ветка засчитывает про�
         assert.equal(t.verdict.build, "notneeded");
     });
     test("после влива доделка (коммиты или правки) — проверки заново, вердикт не трогается (влита, впереди 2 коммита)", () => {
-        for (const o of [{ ahead: 2 }, { ahead: 0, dirtyTracked: 1 }]) {
+        for (const o of [{ ahead: 2 }, { ahead: 0, dirtyTracked: 1 }, { ahead: 0, dirtyUntracked: 1 }]) {
             const t = tree({
                     ...o,
                     verdict: {
@@ -232,7 +232,7 @@ describe("stagesOf — ручная отметка сильнее автомат
         assert.equal(r.hint, "снято вручную (авто: соседи зелёные на текущем коде (красное staging не в счёт): API-тесты)");
     });
     test("отмечено вручную без авто; без отметок — «не пройдено · авто: как»; порядок станций — STATIONS", () => {
-        const st = stagesOf(tree(), {}, { review: true });
+        const st = stagesOf(tree({ manualReviewStamp: "current" }), {}, { review: true, review_stamp: "current" });
         assert.deepEqual(st.map((x) => x.id), STATIONS.map((x) => x.id));
         const rv = st.find((x) => x.id === "review");
         assert.equal(rv.done, true);
@@ -366,17 +366,17 @@ describe("сканеры станций «Секреты», «Тексты», «
 describe("станции, которых правка не касается, в путь не выводятся (владелец 05.12.2026)", () => {
     test("каждая авто-отметка «проверять нечего» убирает станцию из stagesOf", () => {
         const auto = {
-            build: "сборка не нужна: правка не касается областей со сборкой",
-            guards: "продуктовый код не тронут — гарды не нужны (их проверит поезд влива)",
-            tests: "у вагона WV-0002 нет своих тестов — станция не нужна (гарды — своя станция)",
-            review: "быстрый путь: правка только спек и документов — ревью не нужно",
-            regress: "тронутые пути не задевают соседей",
-            secrets: "секретов в правке нет",
-            copy: "читательских текстов не касались",
-            a11y: "экранов не касались — доступность не проверяется",
-            perf: "бандл и страницы не трогались",
-            migrations: "миграций и SQL нет",
-            rollback: "решается перед выкатом в прод",
+            build: notRequired("сборка не нужна: правка не касается областей со сборкой"),
+            guards: notRequired("продуктовый код не тронут — гарды не нужны (их проверит поезд влива)"),
+            tests: notRequired("у вагона WV-0002 нет своих тестов — станция не нужна (гарды — своя станция)"),
+            review: notRequired("быстрый путь: правка только спек и документов — ревью не нужно"),
+            regress: notRequired("тронутые пути не задевают соседей"),
+            secrets: notRequired("секретов в правке нет"),
+            copy: notRequired("читательских текстов не касались"),
+            a11y: notRequired("экранов не касались — доступность не проверяется"),
+            perf: notRequired("бандл и страницы не трогались"),
+            migrations: notRequired("миграций и SQL нет"),
+            rollback: notRequired("решается перед выкатом в прод"),
         };
         const ids = stagesOf(tree(), auto, {}).map((x) => x.id);
         for (const id of Object.keys(auto))
@@ -384,12 +384,78 @@ describe("станции, которых правка не касается, в 
         assert.ok(ids.includes("impl") && ids.includes("commit") && ids.includes("staging"), "путь самой работы остался");
     });
     test("ручная отметка владельца возвращает станцию в путь", () => {
-        const st = stagesOf(tree(), { migrations: "миграций и SQL нет" }, { migrations: true });
+        const st = stagesOf(tree(), { migrations: notRequired("миграций и SQL нет") }, { migrations: true });
         assert.ok(st.some((x) => x.id === "migrations"), "отметил вручную — станция видна");
     });
     test("«сборка не нужна» и быстрый путь по спекам: станции нет, но станции самой работы на месте", () => {
-        const st = stagesOf(tree(), { build: "быстрый путь: правка только спек — сборка не нужна", review: "быстрый путь: правка только спек и документов — ревью не нужно" }, {});
+        const st = stagesOf(tree(), { build: notRequired("быстрый путь: правка только спек — сборка не нужна"),
+            review: notRequired("быстрый путь: правка только спек и документов — ревью не нужно") }, {});
         assert.deepEqual(st.map((x) => x.id).filter((id) => ["build", "review"].includes(id)), []);
         assert.ok(st.some((x) => x.id === "tests"), "тесты остаются, пока спека не сказала иначе");
     });
+});
+
+test("неприменимость не выводится, но сохраняется для допуска; текст не управляет результатом", () => {
+    const hint = "совершенно другой текст", auto = { regress: notRequired(hint), tests: "быстрый путь: обычная подсказка" };
+    const all = deriveStationResults(tree(), auto, {});
+    assert.equal(all.find(s => s.id === "regress").outcome, "not_required");
+    assert.equal(all.find(s => s.id === "regress").hint, hint);
+    assert.equal(all.find(s => s.id === "tests").outcome, "passed");
+    assert.equal(all.find(s => s.id === "build").outcome, "pending");
+    assert.equal(all.find(s => s.id === "review").outcome, "pending");
+    const marked = deriveStationResults(tree({ manualReviewStamp: "current" }), auto, { review: true, review_stamp: "current", tests: false });
+    assert.equal(marked.find(s => s.id === "review").outcome, "overridden");
+    assert.equal(marked.find(s => s.id === "tests").outcome, "failed");
+});
+
+test("оптимистичный влив не красит проверки зелёным для нового файла", () => {
+    const t = tree({ dirtyUntracked: 1, verdict: { tests: "stale" } });
+    t.stationResults = deriveStationResults(t, {}, {});
+    t.stages = t.stationResults.filter(s => !s.optional);
+    const merged = markMergedTree(t);
+    assert.equal(merged.verdict.tests, "stale");
+    assert.equal(merged.stationResults.find(s => s.id === "tests").outcome, "pending");
+});
+
+test("ручной вердикт не переносится с прошлой версии диффа или старого формата", () => {
+    const outcome = (stamp) => deriveStationResults(tree({ manualReviewStamp: "current" }), {}, {
+        review: true, review_stamp: stamp,
+    }).find(x => x.id === "review").outcome;
+    assert.equal(outcome("current"), "overridden");
+    assert.equal(outcome("previous"), "pending");
+    assert.equal(outcome(undefined), "pending");
+});
+
+test("штамп ручного ревью меняется при смене базы; грязное дерево не принимается", async () => {
+    const { manualReviewStamp } = await import("./stations.mjs");
+    let dirty = false, base = "b".repeat(40);
+    const run = async (_, args) => ({ ok: true, out: args[0] === "status" ? (dirty ? " M tracked" : "")
+        : args[1] === "HEAD" ? "a".repeat(40) : base });
+    const original = await manualReviewStamp("fixture", run);
+    assert.ok(original);
+    base = "c".repeat(40);
+    assert.notEqual(await manualReviewStamp("fixture", run), original);
+    dirty = true;
+    assert.equal(await manualReviewStamp("fixture", run), "");
+});
+
+test("ручные отметки проверок актуальны только для записанного отпечатка", () => {
+    for (const id of ["build", "tests", "guards", "regress"]) {
+        const state = (fp, value) => deriveStationResults(tree(), {}, { [id]: value, [id + "_fp"]: fp })
+            .find((s) => s.id === id);
+        assert.equal(state(FP, true).outcome, "overridden");
+        assert.equal(state("previous", true).outcome, "pending");
+        assert.equal(state(undefined, true).outcome, "pending");
+        assert.equal(state(undefined, false).outcome, "failed");
+    }
+});
+
+test("строгое ревью: даже свежая ручная отметка не заменяет недостающий отчёт до влива", () => {
+    const t = tree({ manualReviewStamp: "current", reviewProofIssue: "Нет полного отчёта" });
+    const mk = { review: true, review_stamp: "current" };
+    const review = (landed) => deriveStationResults(t, greenAuto(), mk, landed).find(x => x.id === "review");
+    assert.equal(review(false).outcome, "failed");
+    assert.equal(review(false).done, false);
+    assert.match(review(false).hint, /Нет полного отчёта/);
+    assert.equal(review(true).done, true);
 });

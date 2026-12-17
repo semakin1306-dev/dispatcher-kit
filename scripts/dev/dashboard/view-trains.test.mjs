@@ -14,7 +14,7 @@ const { settings } = await import("./config.mjs");
 settings.selfCommit = "station";
 // весь конвейер станций: модули ревью, выката и приёмки включены (в демо-конфиге выкат и приёмка выключены)
 (await import("./modules.mjs")).setModuleStates({ review: true, release: true, accept: true });
-const { stagesOf } = await import("./stations.mjs");
+const { stagesOf, notRequired } = await import("./stations.mjs");
 const { farOf, nextStep, slotGroup, stagesView, wagonsView } = await import("./view.mjs");
 after(async () => {
     const st = await import("./store.mjs");
@@ -61,7 +61,8 @@ const tree = (o = {}) => ({
     ...o,
 });
 
-const AUTO = { plan: "план", impl: "коммитов 2", build: "не нужна", tests: "зелёные" };
+const AUTO = { ...Object.fromEntries(["secrets", "copy", "a11y", "perf", "migrations", "rollback"].map(id => [id, notRequired("в тесте не применимо")])),
+ plan: "план", impl: "коммитов 2", build: "не нужна", tests: "зелёные" };
 
 const view = (t, auto) => {
     t.stages = stagesOf(t, auto, {});

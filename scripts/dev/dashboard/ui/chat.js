@@ -321,6 +321,7 @@ function makeChat(key, inline) {
     <div class="ch-log"></div><button class="ch-down" type="button" data-chat="down" title="Вниз, к последним сообщениям">↓</button>
     <div class="ch-live" data-r="live" hidden><span data-r="liveagi" style="display:inline-flex"></span><span data-r="livetext"></span></div>
     <form class="ch-in"><div class="ch-box">
+      <a class="scenario-link" data-r="scenario" hidden target="_blank" rel="noopener"></a>
       <div class="ch-atts" data-r="atts" hidden></div>
       <div class="ch-ta"><textarea rows="2" placeholder="Напишите агенту…  Enter — отправить, Shift+Enter — новая строка. Скриншот из буфера — Ctrl+V"></textarea></div>
       <div class="ch-bar">
@@ -346,6 +347,12 @@ const getChat = (key, inline) => CHATS.get(key) || makeChat(key, inline);
 
 function chatState(c, d) {
     c.st = d;
+    const link = c.el.querySelector('[data-r="scenario"]');
+    link.hidden = !d.scenarioWave;
+    if (d.scenarioWave) {
+        link.href = "/efficiency#" + encodeURIComponent(d.scenarioWave);
+        link.textContent = d.scenarioWave + " · Для начала работы подтвердите сценарий ↗";
+    }
     const chip = c.el.querySelector('[data-r="state"]');
     chip.className = "chip " + (d.pending ? "waiting" : d.busy ? "running" : d.running ? (d.idleSec != null && d.idleSec >= (d.cacheTtl || 3600) ? "queued" : "ok") : "");
     const idle = d.running && d.idleSec != null && d.idleSec >= (d.cacheTtl || 3600);

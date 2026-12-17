@@ -11,6 +11,7 @@ import { loadEpics } from "./slots.mjs";
 import { DATA } from "./dashboard/config.mjs";
 import { digestLog, sliceLog } from "./dashboard/digest.mjs";
 import { journalCounts, journalLine, journalOf } from "./dashboard/epic-journal.mjs";
+import { readEventJournal } from "./dashboard/event-journal.mjs";
 
 const argv = process.argv.slice(2), id = argv.find((a) => /^j\d+$/.test(a));
 
@@ -31,14 +32,7 @@ if (argv.includes("--epic")) {
         process.exit(1);
     }
     const from = opt("hours", "") ? Date.now() - Number(opt("hours", "0")) * 3600e3 : 0;
-    const evs = fs.readFileSync(path.join(data, "events.jsonl"), "utf8").split("\n").map((l) => {
-        try {
-            return JSON.parse(l);
-        }
-        catch {
-            return null;
-        }
-    }).filter(Boolean);
+    const evs = readEventJournal(path.join(data, "events.jsonl"), Infinity).rows;
     const out = journalOf(evs, { epic: ep.id, keys: (ep.slots || []).map((x) => x.slot), from, types: opt("types", "") ? opt("types", "").split(",") : null, limit: Number(opt("limit", "0")) });
     if (argv.includes("--json"))
         console.log(JSON.stringify({ epic: ep.id, n: out.length, counts: journalCounts(out) }, null, 1));

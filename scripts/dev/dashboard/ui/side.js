@@ -197,14 +197,15 @@ function slotsPanel() {
 }
 
 function runsPanel() {
-    const run = S.jobs.filter((j) => j.status === "running"), wait = S.jobs.filter((j) => j.status === "queued" || j.status === "waiting"), bad = failedUnresolved(), now = Date.now();
+    const run = S.workload.active.filter(j => j.status === "running"), wait = S.workload.active.filter(j => ["queued", "waiting"].includes(j.status)), bad = failedUnresolved(), now = Date.now();
     const pend = pendingCards(run, wait), pendN = (pend.match(/class="tk run"/g) || []).length, done = S.jobs.filter((j) => j.status === "ok" && j.endedAt && now - j.endedAt < FLY_MS + 800);
     const sec = (title, n, body) => body ? `<div class="sp-h">${title} <span class="chip">${n}</span></div><div class="tklist">${body}</div>` : "";
     return sec("Требуют внимания", bad.length + (bad.length ? ` <button class="sm ghost" data-act="dismissall">убрать все</button>` : ""), bad.map((j) => taskCard(j, "bad")).join("")) +
-        sec("Выполняются", run.length + pendN, pend + run.map((j) => taskCard(j, "run")).join("")) +
-        sec("Ждут", wait.length, wait.map((j) => taskCard(j, "wait")).join("")) +
+        sec("Раннеры всех эпиков", run.length, run.map(j => taskCard(j, "run")).join("")) +
+        sec("Подготовка", pendN, pend) +
+        sec("Общая очередь", wait.length, wait.map((j) => taskCard(j, "wait")).join("")) +
         sec("Только что завершились", done.length, done.map((j) => taskCard(j, "ok")).join("")) +
-        `<div class="sp-h" style="margin-top:12px">Все запуски</div><div class="filters">${filters()}</div><div style="overflow:auto">${jobsTable()}</div>`;
+        `<div class="sp-h" style="margin-top:12px">Запуски этого эпика</div><div class="filters">${filters()}</div><div style="overflow:auto">${jobsTable()}</div>`;
 }
 
 function reviewPanel() {
@@ -213,7 +214,7 @@ function reviewPanel() {
         return '<div class="calm">Здесь появятся ветки с коммитами.</div>';
     return '<div class="tklist">' + ts.map((t) => {
         const r = t.review, nn = (NOTES[t.key] || []).length;
-        return `<div class="tk ${r && r.verdict === "ПРОТИВ" ? "bad" : r && r.verdict === "ЗА" && r.fresh ? "ok" : "go"}"><div class="tkh"><b><span class="dotc" style="--c:${t.color}"></span>${esc(t.tag)}</b><span class="chips">${extraChips(t)}</span></div><div class="tkt">${esc(t.title)}</div>${r && r.text ? `<pre class="sub" style="white-space:pre-wrap;font-size:11.5px;max-height:240px;overflow:auto;margin:6px 0">${esc(r.text)}</pre>` : '<div class="sub">Ревью ещё не было.</div>'}<div class="chips">${reviewBtn(t)}<button class="sm" data-act="changes" data-tree="${esc(t.key)}">Дифф${nn ? " · замечаний " + nn : ""}</button></div></div>`;
+        return `<div class="tk ${r && r.verdict === "ПРОТИВ" ? "bad" : r && r.verdict === "ЗА" && r.fresh ? "ok" : "go"}"><div class="tkh"><b><span class="dotc" style="--c:${t.color}"></span>${esc(t.tag)}</b><span class="chips">${extraChips(t)}</span></div><div class="tkt">${esc(t.title)}</div>${r && r.text ? `<pre class="sub" style="white-space:pre-wrap;font-size:11.5px;max-height:240px;overflow:auto;margin:6px 0">${esc(r.text)}</pre>` : '<div class="sub">Ревью ещё не было.</div>'}<div class="chips">${reviewBtn(t)}<button class="sm" data-act="stage" data-stage="review" data-tree="${esc(t.key)}">Проверить вручную</button><button class="sm" data-act="changes" data-tree="${esc(t.key)}">Дифф${nn ? " · замечаний " + nn : ""}</button></div></div>`;
     }).join("") + "</div>";
 }
 
@@ -376,7 +377,7 @@ export function bnavBadges() {
         el.textContent = n > 99 ? "99+" : n;
         el.className = "bd " + (cls || "");
     };
-    const run = S.jobs.filter((j) => ["running", "queued", "waiting"].includes(j.status)).length, fail = failedUnresolved().length, you = (S.inbox || []).length;
+    const run = S.jobs.filter(j => j.status === "running" ? !j.splitParent : ["queued", "waiting"].includes(j.status)).length, fail = failedUnresolved().length, you = (S.inbox || []).length;
     set("bd-tasks", fail || you || run, fail ? "bad" : you ? "warn" : "");
     const att = document.querySelectorAll("#att > .it").length;
     set("bd-lines", att, "warn");

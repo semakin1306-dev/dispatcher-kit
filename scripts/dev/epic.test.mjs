@@ -113,6 +113,16 @@ test("add-train и add-wagon: поезд области конфига, ваго
     assert.match(tr.stdout, /WV-0003 Корзина: следующий/);
 });
 
+test("один номер не выдаётся второму слоту и вагону", () => {
+    const before = reg();
+    const s = cli("add-slot", "--title", "Другой слот", "--wave", "0003", "--read-only", "--no-worktree");
+    const w = cli("add-wagon", "--train", "Т1", "--title", "Другой вагон", "--wave", "0001");
+    for (const r of [s, w]) {
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /номер волны уже занят в реестре/);
+    }
+    assert.deepEqual(reg(), before);
+});
 test("presets: белый список — задачи конфига проекта", () => {
     ok(cli("presets", "П1", "lint", "api-test=wv-0001"));
     assert.deepEqual(epic().slots[0].presets, [{ task: "lint" }, { task: "api-test", input: "wv-0001" }]);

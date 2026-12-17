@@ -91,3 +91,31 @@ test("ускоренная выдача мест сохраняет ограни
     assert.equal(pick(3000, { cpu: 85 }), null);
     assert.equal(pick(3000, { memUsedGB: 14 }), null);
 });
+
+test("последнее место на сервере доступно только с запасом памяти", () => {
+    const pool = profilesOf({ build1: { workers: 3, laneMax: { db: 3 }, lastFreeGB: 6 } });
+    const pick = (used, n) => pickPlace("db", ctx({ build1: mach({
+        ld: ld({memUsedGB: used}), reserved: Array.from({length: n}, (_,i) => res("db",i)),
+    }) }, pool));
+    assert.equal(pick(11, 1).idx, 1);
+    assert.equal(pick(10.1, 2), null);
+    assert.deepEqual(pick(10, 2), {mk:"build1", idx:2});
+});
+
+test("при выдаче полного прогона сначала менее занятые машины, с учётом лимитов и закреплений", () => {
+    const cfg = profilesOf({local:{prefer:true,workers:6},home:{ssh:"home",workers:4},book:{ssh:"book",workers:2}});
+    const machines={local:mach(),home:mach(),book:mach()};
+    const choose = (extra={})=>pickPlace("db",{...cfg,now:NOW,machines,spread:true,...extra})?.mk;
+    assert.equal(choose(),"local");
+    machines.local.reserved.push(res("db",0));
+    assert.equal(choose(),"home");
+    assert.equal(choose({spread:false}),"local");
+    machines.home.reserved.push(res("db",0));
+    assert.equal(choose(),"book");
+    machines.book.online=false;
+    assert.equal(choose(),"local");
+    assert.equal(choose({only:["home"]}),"home");
+    machines.home.ld=ld({memUsedGB:16});
+    machines.home.reserved=[res("db",0)];
+    assert.equal(choose({only:["home"]}),undefined);
+});

@@ -1,3 +1,4 @@
+import { childEnv } from "./child-env.mjs"
 import { factory, scrub } from "../factory.mjs"
 import { codexEnv } from "../runtime-guards.mjs"
 // Чаты работают через App Server. Разовые задания и резервный режим — codex exec.
@@ -299,7 +300,8 @@ export function startExec(opts, { spawn, kill = killTree, onEvent, platform = pr
     if (opts.readTokens) args.splice(2,0,"-c","tool_output_token_limit="+opts.readTokens)
     hist.write({ type: "user", text })
     let proc
-    try { proc = spawn(bin.cmd, [...bin.pre, ...args], { cwd: opts.cwd, windowsHide: true, env: codexEnv({ ...process.env, ...(opts.env || {}) }) }) } catch (e) { fail(e); return }
+    const env = codexEnv(childEnv("agent", { runtime: name, extra: opts.env }))
+    try { proc = spawn(bin.cmd, [...bin.pre, ...args], { cwd: opts.cwd, windowsHide: true, env }) } catch (e) { fail(e); return }
     const turn = { proc, interrupted: false, grace: null, done: false }
     cur = turn
 

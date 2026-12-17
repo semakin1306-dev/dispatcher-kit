@@ -52,7 +52,7 @@ export function renderKanban() {
     }
     const card = (t) => {
         const n = t.exists ? nextStep(t) : { kind: "info", text: "папка слота готовится" }, ag = (S.agents || {})[t.key] || {};
-        const js = S.jobs.filter((j) => j.tree === t.key && ["running", "queued", "waiting"].includes(j.status));
+        const js = S.jobs.filter((j) => (!j.splitParent || j.status !== "running") && j.tree === t.key && ["running", "queued", "waiting"].includes(j.status));
         const run = js.filter((j) => j.status === "running").length, q = js.length - run;
         const need = ["bad", "go", "warn"].includes(n.kind);
         const ic = [run ? `<span title="идёт прогонов: ${run}">${SPIN}</span>` : "", q ? `<span title="ждут в очереди: ${q}">⏳${q > 1 ? q : ""}</span>` : "", ag.busy ? `<span title="агент пишет">🤖</span>` : "", ag.pending ? `<span title="агент просит разрешение">✋</span>` : ""].filter(Boolean).join("");
@@ -461,7 +461,7 @@ function track(t) {
         const wagon = here
             ? backMark + `<span class="wagchip${edge}" style="--w:${wagonColor(tag, t.wagons)}" title="${esc(tag + (busy ? ": в работе" : ": ждёт действия") + (back ? " · " + back : ""))}"><b>${esc(tag)}</b></span>`
             : "";
-        return `<button class="st ${cls}" aria-label="${esc([x.label, state].filter(Boolean).join(", "))}" ${action} data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${wagon}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d">${running ? (job.count > 1 ? job.count : "") : queued ? "◷" : failed ? "!" : stageGlyph(x)}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !job && !x.done && original < far && !x.cancelled ? " ?" : ""}</span></button>`;
+        return `<button class="st ${cls}" aria-label="${esc([x.label, state].filter(Boolean).join(", "))}" ${action} data-tree="${esc(t.key)}" data-stage="${x.id}" data-done="${x.done}" data-src="${x.source}" title="${esc(tip)}">${wagon}${x.source === "manual" ? '<span class="man"></span>' : ""}<span class="d">${running ? job.count : queued ? "◷" : failed ? "!" : stageGlyph(x)}</span><span>${esc(x.label)}${x.q ? " · вопрос владельцу" : !job && !x.done && original < far && !x.cancelled ? " ?" : ""}</span></button>`;
     }).join("")}</div>`;
 }
 

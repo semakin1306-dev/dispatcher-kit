@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dash-token" content="__TOKEN__"><title>Эффективность эпиков</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.5 system-ui;background:#10171e;color:#eef3f6;margin:0}main{max-width:1180px;margin:auto;padding:30px 4vw}a,small,dt{color:#91d9ce}h1{font-size:clamp(26px,4vw,40px);margin:18px 0 0;letter-spacing:-.04em}h2{font-size:20px;margin-top:30px}select,button{padding:10px;border:1px solid #536575;border-radius:8px;color:inherit;background:#20313e;font:inherit;max-width:100%}button{cursor:pointer;background:#95e0c7;color:#102624}button:disabled{opacity:.55}section,article{background:#19242e;border:1px solid #324451;border-radius:14px;padding:18px;margin:12px 0;overflow:auto}article{background:#111c25}p,th,dd{color:#bfced9}dd{margin:0 0 10px;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:10px;white-space:nowrap;border-bottom:1px solid #324451}th:first-child,td:first-child{text-align:left}th{font-weight:500}.up,#error{color:#ffb48e}.down{color:#93e5c4}.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}label{flex:1;min-width:210px}select{display:block;width:100%;margin-top:5px}#slow:empty,#plans:empty{display:none}#error{position:sticky;top:0;background:#10171e}small{display:block;margin:10px 0}</style></head>
+<body><main><a href="/">← Диспетчерская</a><h1>Эффективность эпиков</h1>
+<p id="status"></p><p id="error" role="alert"></p>
+<div id="plans"></div><div id="slow"></div>
+<section><div class="line"><label>Базовый эпик<select id="a"></select></label><label>Сравниваемый эпик<select id="b"></select></label><button id="refresh">Обновить</button></div>
+<div id="summary"></div></section>
+<p>Исторические значения ограничены коммитом выпуска. Текущие показатели обновляются раз в минуту. В расход включены ревью и визуальная приёмка. Время ходов суммируется при параллельной работе. Токены без кеша включают ответ.</p>
+<p>Счётчики учитывают события диспетчерской. Пропущенные измерения не оценивались. Пропуск передачи отчёта не гарантирует экономию одного хода. Ожидание более минуты и пять минут тишины требуют проверки, прогоны автоматически не прерываются.</p>
+</main><script>
+const el=id=>document.getElementById(id)
+function add(parent,tag,text,cls=""){const e=document.createElement(tag);e.textContent=text;e.className=cls;parent.append(e);return e}
+const f=n=>Number.isFinite(n)?n.toLocaleString("ru-RU",{maximumFractionDigits:2}):"—"
+const fields=[["Принятых волн","waves"],["Часов по календарю",x=>(x.end-x.start)/36e5],["Минут в ходах",x=>x.seconds/60],["Ходов","turns"],["Ходов оркестратора","orch"],["Служебных вызовов","service"],["Токенов, млн",x=>x.tokens/1e6],["Без кеша, млн",x=>x.fresh/1e6],["Вызовов без показаний","missing"],["Ходов на волну",x=>x.turns/x.waves],["Оркестратор на волну · цель ≤ 10",x=>x.orch/x.waves],["Без кеша на волну, млн · цель ≤ 0,88",x=>x.fresh/x.waves/1e6],["Ревью на волну",x=>x.reviews/x.waves],["Перепроверено замечаний","rechecked"],["Подтверждено исправлений","resolved"],["Ожидание P95, с","p95"],["Ждали более минуты","long"],["Отказы из-за версии сборки","stale"],["Остановлено до очереди","blocked"],["Объединено повторов","coalesced"],["Пропущенные передачи","filtered"],["Повторные чтения","rereads"],["Сигналы задержки","alerts"]]
+let rows=[]
+function compare(){
+ const root=el("summary");root.replaceChildren()
+ const list=["a","b"].map(k=>rows.find(r=>r.id===el(k).value))
+ if(!list.every(Boolean)){add(root,"p","Пока нет эпиков с измерениями.");return}
+ const selected=list[1]
+ add(root,"h2","Ретроспектива · "+selected.id)
+ for(const line of selected.notes||[])add(root,"p",line)
+ const t=add(root,"table",""),head=add(t,"tr","")
+ for(const label of ["Показатель",...list.map(r=>r.id),"Изменение"])add(head,"th",label)
+ for(const [name,key] of fields){
+  const tr=add(t,"tr","");add(tr,"td",name)
+  const [a,b]=list.map(x=>typeof key==="string"?x[key]:key(x))
+  add(tr,"td",f(a));add(tr,"td",f(b))
+  const d=a>0&&Number.isFinite(b)?100*(b-a)/a:NaN
+  add(tr,"td",Number.isFinite(d)?(d>0?"+":"")+f(d)+"%":"—",d>0?"up":d<0?"down":"")
+ }
+ for(const x of list) add(root,"small",x.id+" · "+(x.status==="release"?"релиз":x.status==="closed"?"закрыт":"в работе")+" · "+new Date(x.start).toLocaleString("ru-RU")+" — "+new Date(x.end).toLocaleString("ru-RU"))
+}
+async function request(path,opts){const res=await fetch(path,{cache:"no-store",...opts});const data=await res.json();if(!res.ok)throw Error(data.error||res.status);return data}
+async function refresh(){
+ try {
+ const data=await request("/api/efficiency")
+ el("error").textContent=""
+ rows=data.rows
+ el("status").textContent=(data.dry?"Сухой режим · ":"")+"Неподтверждённых сценариев "+data.scenarios.filter(s=>!s.approved&&!s.preview&&!s.paused).length+" · Задержек "+data.slow.length
+ for(const [i,k] of ["a","b"].entries()){
+  const sel=el(k),value=sel.value;sel.replaceChildren()
+  for(const r of rows)add(sel,"option",r.id).value=r.id
+  sel.value=rows.some(x=>x.id===value)?value:rows.at(i-2)?.id||rows.at(-1)?.id||""
+  sel.onchange=compare
+ }
+ compare()
+ const slow=el("slow"),plans=el("plans");slow.replaceChildren();plans.replaceChildren()
+ if(data.slow.length)add(slow,"h2","Проверить задержки")
+ for(const j of data.slow)add(slow,"p",[j.id,j.tree,j.task,Math.floor(j.seconds/60)+" мин",j.why].join(" · "))
+ if(data.scenarios.length)add(plans,"h2","Сценарии до начала разработки")
+ for(const s of data.scenarios){
+  const card=add(plans,"article","")
+  if(location.hash.toUpperCase()==="#"+encodeURIComponent(s.wave).toUpperCase())requestAnimationFrame(()=>card.scrollIntoView({block:"center"}))
+  add(card,"strong",[s.epic,s.key,s.wave].filter(Boolean).join(" · "))
+  if(!s.body){add(card,"p","Оркестратору нужно заполнить блок dispatcher-scenario в плане волны.");continue}
+  const dl=add(card,"dl","")
+  for(const [k,v] of Object.entries({actor:"Кто",input:"Пример",action:"Действие",result:"Ожидаемый результат"})){add(dl,"dt",v);add(dl,"dd",s.body[k])}
+  if(s.preview||s.paused){add(card,"small",s.paused?"Эпик на паузе. Подтверждение доступно после возобновления и выдачи волны.":"Просмотр плана. Подтверждение доступно только для текущей волны.");continue}
+  if(s.approved){add(card,"small","Подтверждено. Можно выдавать задачу.");continue}
+  const btn=add(card,"button","Подтвердить сценарий");btn.disabled=data.dry
+  btn.onclick=async()=>{btn.disabled=true;try{await request("/api/efficiency/approve",{method:"POST",headers:{"content-type":"application/json","x-dash-token":document.querySelector('meta[name="dash-token"]').content},body:JSON.stringify({key:s.key,stamp:s.stamp})});await refresh()}catch(e){el("error").textContent=e.message;btn.disabled=false}}
+ }
+ }catch(e){el("error").textContent=e.message}
+}
+el("refresh").onclick=refresh;refresh()
+</script></body></html>

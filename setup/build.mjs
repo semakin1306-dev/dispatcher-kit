@@ -92,8 +92,8 @@ export function buildProject({ repo, answers, facts = null }) {
   const acceptRun = standRun ? String(A("accept.run", "") || "").trim() : ""
   const remoteMachines = A("machines.remote", [])
   const services = A("tests.services", [])
-  const optional = A("modules.optional", ["review", "backlog"])
   const autonomy = A("autonomy", "manual"), mode = A("mode", "full")
+  const optional = A("modules.optional", mode === "light" ? ["review"] : ["review", "backlog"])
   if (!AUTONOMY[autonomy]) problems.push("`autonomy` — один из: " + Object.keys(AUTONOMY).join(", "))
   if (!PROJECT_MODES.includes(mode)) problems.push("`mode` — один из: " + PROJECT_MODES.join(", "))
   if (!Array.isArray(remoteMachines)) problems.push("`machines.remote` — список машин")
@@ -150,6 +150,7 @@ export function buildProject({ repo, answers, facts = null }) {
   const opt = Array.isArray(optional) ? optional : []
   project.modules = {
     review: opt.includes("review"), backlog: opt.includes("backlog"), retro: opt.includes("retro"),
+    ...(mode === "light" ? { trains: opt.includes("trains") } : {}),
     machines: Object.keys(machines).length > 1,
     release: !!project.release, accept: !!project.accept,
     tg: !!A("modules.tg", false), "win-desktop": opt.includes("win-desktop"),

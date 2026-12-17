@@ -43,26 +43,27 @@ let inflight = false;
 export async function autoMerge(key, why = "автопоезд") {
     if (DRY || inflight)
         return { ok: false, why: inflight ? "влив уже ставится" : "сухой режим" };
-    let t = (snapNow() && snapNow().trees.find((x) => x.key === key)) || null;
-    if (t && t.ahead > 0 && t.conflict == null)
-        t = (await rebuildOne(key).catch(() => null)) || t;
-    const d = autoMergeAct({
-        on: autoMergeOn(key),
-        drain: !!drainState(),
-        t,
-        final: !!t && waveFinalOf(t),
-        mergeLive: mergeLive(),
-        busy: busyOf(key),
-        hold: t ? holdReason(slotDecisionOf(key), t.fp) : "",
-    });
-    if (d.act !== "merge")
-        return { ok: false, why: d.why };
-    if (standBusy()) {
-        logEvent("merge.auto.stand-busy", { tree: key, why });
-        return { ok: false, why: "идёт приёмка/сид стенда — автовлив подождёт" };
-    }
+    // Захватываем до первого await: параллельные обновления снимка иначе ставят один и тот же влив несколько раз.
     inflight = true;
     try {
+        let t = (snapNow() && snapNow().trees.find((x) => x.key === key)) || null;
+        if (t && t.ahead > 0 && t.conflict == null)
+            t = (await rebuildOne(key).catch(() => null)) || t;
+        const d = autoMergeAct({
+            on: autoMergeOn(key),
+            drain: !!drainState(),
+            t,
+            final: !!t && waveFinalOf(t),
+            mergeLive: mergeLive(),
+            busy: busyOf(key),
+            hold: t ? holdReason(slotDecisionOf(key), t.fp) : "",
+        });
+        if (d.act !== "merge")
+            return { ok: false, why: d.why };
+        if (standBusy()) {
+            logEvent("merge.auto.stand-busy", { tree: key, why });
+            return { ok: false, why: "идёт приёмка/сид стенда — автовлив подождёт" };
+        }
         const p = await preflight("merge", key);
         const bad = (p.checks || []).filter((c) => c.ok === false);
         if (bad.some(c => c.id === "base") && !bad.some(c => ["dep", "branch", "clean"].includes(c.id))) {
@@ -93,11 +94,11 @@ export async function autoMerge(key, why = "автопоезд") {
         }
         const tt = (p.trees || []).find((x) => x.key === key) || {}, br = tt.branch || t.branch;
         const pin = mergePin({ head: (await git(MAIN, ["rev-parse", "--verify", "--quiet", br + "^{commit}"])).out, snapSha: (t.last || {}).sha });
-        if (!pin.ok) {
-            logEvent("merge.auto.refused", { tree: key, why, detail: pin.why });
-            return { ok: false, why: pin.why };
+        if (!pin.ok || !p.pin || p.pin.source !== pin.sha || p.pin.branch !== br) {
+            logEvent("merge.auto.refused", { tree: key, why, detail: pin.why || "снимок проверки не совпадает с закреплённым SHA" });
+            return { ok: false, why: pin.why || "снимок проверки не совпадает с закреплённым SHA" };
         }
-        const r = recipe("merge", { slotKey: key, branch: br, sha: pin.sha });
+        const r = recipe("merge", { slotKey: key, branch: br, pin: p.pin });
         const job = await enqueue({
             treeKey: r.treeKey,
             cwd: r.cwd,
@@ -105,7 +106,7 @@ export async function autoMerge(key, why = "автопоезд") {
             taskId: "merge",
             lane: r.lane,
             steps: r.steps,
-            extra: { pipeline: true, by: "автовлив (слово владельца 20.11)", auto: true, slot: key },
+            extra: { pipeline: true, actionPin: p.pin, by: "автовлив (слово владельца 20.11)", auto: true, slot: key },
         });
         refused.delete(key);
         logEvent("merge.auto", { tree: key, why, job: job && job.id, branch: br, sha: pin.sha });

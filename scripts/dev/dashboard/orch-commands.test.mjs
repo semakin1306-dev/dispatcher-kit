@@ -265,7 +265,7 @@ test("команда подтягивает локальный staging в наз
     assert.equal(fs.readFileSync(path.join(cwd, "local.txt"), "utf8"), "demo");
 });
 
-test("принятое ревью ручного слота не обещает коммит при включённом общем автопоезде", async () => {
+test("оркестратор предлагает ручное ревью, но не выдаёт его за решение владельца", async () => {
     const { settings } = await import("./config.mjs");
     (await import("./stations.mjs")).loadStationMarks();
     const { autoTrain, autoTrainOff } = settings;
@@ -274,8 +274,9 @@ test("принятое ревью ручного слота не обещает 
         settings.autoTrainOff = { "wv9003-a": 1 };
         const a = orchAgent("статус");
         await R.orchAcceptReview(a, "ПРИНЯТЬ РЕВЬЮ П3");
-        assert.ok(a.items.some(x => x.text?.includes("автопоезд выключен")));
-        assert.ok(sends.some(x => x.text.includes("продолжение вручную")));
+        assert.ok(a.items.some(x => x.text?.includes("владелец должен проверить дифф")));
+        const { S } = await import("./state.mjs");
+        assert.ok(Object.values(S.manual).every(mark => mark.review !== true));
     } finally {
         Object.assign(settings, { autoTrain, autoTrainOff });
     }

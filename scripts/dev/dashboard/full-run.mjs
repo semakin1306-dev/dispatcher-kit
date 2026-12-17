@@ -1,3 +1,4 @@
+import { childEnv } from "../runtimes/child-env.mjs";
 // full-run.mjs — полный прогон по частям: каталог частей проекта → по прогону на часть → машины прогонов разбирают очередь.
 // Конфиг проекта `fullRun`: { task, listCmd, listRe, exclude?, pin? } (project.mjs). Решения — в full-run-rules.mjs.
 // Подключается в boot.mjs поверх реализации машин (installFullRun): shardApi().start/cancel/pub/summary/log.
@@ -106,9 +107,10 @@ export function prepOnce(sha, write, { dir = RUN_DIR, cmds = runDirPrepare(), sh
     return p;
 }
 
-function shRun(cmd, cwd, write) {
+export function shRun(cmd, cwd, write, { spawnFn = spawn } = {}) {
     return new Promise((res) => {
-        const c = spawn("bash", ["-lc", cmd], { cwd, env: { ...process.env, FORCE_COLOR: "0" }, stdio: ["ignore", "pipe", "pipe"] });
+        const env = childEnv("job", { extra: { FORCE_COLOR: "0" } });
+        const c = spawnFn("bash", ["-lc", cmd], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
         c.stdout.on("data", (d) => write(String(d)));
         c.stderr.on("data", (d) => write(String(d)));
         c.on("error", (e) => { write("✗ " + e.message + "\n"); res(127); });
@@ -117,12 +119,10 @@ function shRun(cmd, cwd, write) {
 }
 
 /** Команда каталога частей в основной папке (staging): stdout, без прокси, с таймаутом. */
-function runList(cmd, timeoutMs = 120000) {
+export function runList(cmd, timeoutMs = 120000, { spawnFn = spawn, cwd = MAIN } = {}) {
     return new Promise((res, rej) => {
-        const env = { ...process.env };
-        for (const k of ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"])
-            delete env[k];
-        const c = spawn("bash", ["-lc", cmd], { cwd: MAIN, env, stdio: ["ignore", "pipe", "pipe"] });
+        const env = childEnv("job", { directNetwork: true });
+        const c = spawnFn("bash", ["-lc", cmd], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
         let out = "", err = "";
         const t = setTimeout(() => {
             try { c.kill("SIGKILL"); } catch { /* уже нет */ }
@@ -165,6 +165,7 @@ export async function balancePlan(ids, bal, filesOf, times = {}) {
 /** Снять прогон диспетчерской (как кнопка ✕ на странице): из очереди — сразу, идущий — отметкой и сигналом. */
 async function cancelJob(j, slotCancel) {
     if (j.status === "queued") {
+        j.cancelled = true;
         for (const q of Object.values(queues)) {
             const i = q.indexOf(j);
             if (i >= 0)
@@ -173,8 +174,11 @@ async function cancelJob(j, slotCancel) {
         j.status = "cancelled";
         j.endedAt = Date.now();
     }
-    else if (j.status === "waiting")
+    else if (j.status === "waiting") {
         j.cancelled = true;
+        j.status = "cancelled";
+        j.endedAt = Date.now();
+    }
     else if (j.status === "running") {
         j.cancelled = true;
         if (j.runOn && slotCancel)
@@ -409,6 +413,79 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
         return { ok: true, id: run.id, parts: order.length, sha: run.sha.slice(0, 10) };
     }
 
+    // Пауза снимает незаконченные попытки. Сам прогон продолжает владеть
+    // папкой, снимком кода и планом разбиения до отмены или завершения.
+    async function pause(id) {
+        const run = active();
+        if (!run || run.id !== id || run.paused)
+            return { ok: false, error: "Состояние прогона изменилось, обновите страницу" };
+        const jobs = byId();
+        const pending = Object.values(run.parts).map(p => [p, jobs.get(p.jobs.at(-1))])
+            .filter(([, j]) => j && ["running", "queued", "waiting"].includes(j.status));
+        if (!pending.length) return { ok: false, error: "Нет незавершённых частей" };
+        if (pending.some(([, j]) => j.fullRun !== run.id))
+            return { ok: false, error: "Часть выполняется отдельной задачей, дождитесь её завершения" };
+        // Длинная пауза может пережить вытеснение старых заданий из журнала в памяти.
+        for (const p of Object.values(run.parts)) {
+            const j = jobs.get(p.jobs.at(-1));
+            if (j && ["ok","fail","skipped"].includes(j.status)) {
+                const {id,status,runOn,startedAt,endedAt,na,quarantineClosed} = j;
+                p.finished = {id,status,runOn,startedAt,endedAt,na,quarantineClosed,summary:String(j.summary || "").slice(0,300)};
+            }
+        }
+        run.paused = true;
+        // Сначала синхронно снимаем очередь, до первого ожидания SSH.
+        for (const [p] of pending) p.paused = true;
+        const stopping = pending.map(([,j]) => cancelJob(j, base.slotCancel));
+        save();
+        await persist();
+        await Promise.all(stopping);
+        kick(50);
+        logEvent("fullrun.pause", { id, count: pending.length });
+        return { ok: true, message: "После остановки частей измените лимиты и нажмите «Продолжить»" };
+    }
+
+    async function resume(id) {
+        const run = active();
+        if (!run?.paused || run.id !== id)
+            return { ok: false, error: "Нет такого прогона на паузе" };
+        if (summarize(run, byId()).draining)
+            return { ok: false, error: "Предыдущие процессы ещё завершаются" };
+        const head = await git(run.runDir || MAIN, ["rev-parse","HEAD"]);
+        if (!head.ok || head.out !== run.sha)
+            return { ok: false, error: "Коммит в папке прогона изменился. Нужен новый полный прогон." };
+        let count = 0;
+        for (const key of run.order) {
+            const p = run.parts[key];
+            if (!p.paused) continue;
+            const prev = p.jobs.at(-1);
+            try {
+                const job = await enqueuePart(run, key, p.only, p.note, p.input);
+                if (!job?.id || job.id === prev) throw Error("не получен новый номер задания");
+                // Прерванная попытка не должна исчерпывать повтор из-за сбоя машины.
+                (p.pausedJobs ??= []).push(prev);
+                p.jobs = p.jobs.filter(j => j !== prev);
+                delete p.paused;
+                count++;
+                await persist();
+            } catch (e) {
+                // Частичная постановка не должна оставлять работающие задания под вывеской паузы.
+                if (count) {
+                    delete run.paused;
+                    const stopped = await pause(id);
+                    if (!stopped.ok) { run.paused = true; await persist(); }
+                }
+                logEvent("fullrun.resume.fail", { id, part:key, error:e.message });
+                return { ok:false, error:"Не удалось поставить " + key + ": " + e.message + ". Повторите продолжение." };
+            }
+        }
+        delete run.paused;
+        await persist();
+        kick(50);
+        logEvent("fullrun.resume", { id, count });
+        return { ok:true, message:"Заново распределено частей: " + count };
+    }
+
     async function cancel() {
         const run = active();
         if (!run)
@@ -420,6 +497,8 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
                 if (j && ["queued", "waiting", "running"].includes(j.status))
                     await cancelJob(j, base.slotCancel);
             }
+        delete run.paused;
+        for (const p of Object.values(run.parts)) delete p.paused;
         run.status = "cancelled";
         run.endedAt = Date.now();
         mergeTimes(st.times, run, jobs);
@@ -431,10 +510,16 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
     }
 
     // Слежение: окружное падение на удалённой — повтор на этой машине; все части с итогом — прогон закончен.
-    let ticking = false;
+    let ticking = false, changing = false;
+    const exclusive = fn => async (...args) => {
+        if (changing || ticking) return { ok:false, error:"Прогон обновляется, повторите действие" };
+        changing = true;
+        try { return await fn(...args); }
+        finally { changing = false; }
+    };
     async function tick() {
         const run = active();
-        if (!run || ticking)
+        if (!run || run.paused || ticking || changing)
             return;
         ticking = true;
         try {
@@ -469,9 +554,11 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
 
     const last = () => st.runs[st.runs.length - 1] || null;
     return {
-        start,
-        cancel,
-        forget,
+        start: exclusive(start),
+        pause: exclusive(pause),
+        resume: exclusive(resume),
+        cancel: exclusive(cancel),
+        forget: exclusive(forget),
         tick,
         fullRunOn: () => false, // части идут обычными прогонами через места машин — слоты не ждут конца полного прогона
         fullRunLeft: () => {
@@ -483,6 +570,7 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
             const b = base.pub ? base.pub() : {};
             return {
                 ...b,
+                pauseSupported: true,
                 configured: !!(cfg && task),
                 run: runView(last(), byId(), { label }),
                 history: st.runs.slice(-KEEP).reverse().map((r) => summarize(r, byId())),

@@ -146,10 +146,10 @@ test("без дома — как прежде: конфиг рядом с мес
   assert.equal(p.limits.shared, null); assert.equal(p.mode, "full"); assert.equal(p.machines.local.workers, 4)
 })
 
-test("режим проекта: full | light; light — предупреждение «в разработке»", () => {
+test("режим проекта: full и light допустимы без предупреждений", () => {
   const r = (mode) => validateProject({ ...demo(), mode })
   assert.deepEqual(r("full").errors, []); assert.deepEqual(r("full").warnings, [])
-  assert.deepEqual(r("light").errors, []); assert.match(r("light").warnings[0].message, /в разработке/)
+  assert.deepEqual(r("light").errors, []); assert.deepEqual(r("light").warnings, [])
   assert.equal(r("heavy").errors[0].path, "mode")
   assert.equal(normalizeProject({ ...demo(), mode: "light" }).mode, "light")
 })

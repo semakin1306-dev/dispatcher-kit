@@ -250,6 +250,7 @@ document.addEventListener("click", async (e) => {
             const v = a === "auto" ? null : c.dataset.v === "1";
             if (v === true && STN.data && STN.data.running && !confirm("Сейчас идёт «" + STN.data.running.label + "». Всё равно отметить станцию «" + STN.data.label + "» пройденной? Автопоезд сразу пойдёт дальше."))
                 return;
+            if (v === true && STN.id === "review" && !confirm("Дифф проверен, замечаний, блокирующих влив, нет?")) return;
             c.disabled = true;
             c.innerHTML = SPIN + " сохраняю…";
             await toggleStage(tree, STN.id, v);
@@ -923,7 +924,7 @@ document.addEventListener("click", async (e) => {
         else if (a === "epicretro")
             openRetro(el.dataset.id);
         else if (a === "hygiene") {
-            if (confirm("Убрать лишние папки слотов (" + ((S.hygiene || {}).extra || 0) + ")? Незакоммиченное — в git stash, невлитые ветки останутся."))
+            if (confirm("Убрать лишние папки слотов (" + ((S.hygiene || {}).extra || 0) + ")? Занятые папки, несохранённые файлы и все ветки останутся."))
                 press("hygiene", () => call("/api/hygiene", { op: "run" }), (r) => r.message);
         }
         else if (a === "tgbot")

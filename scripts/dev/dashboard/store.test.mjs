@@ -29,6 +29,30 @@ describe("атомарная запись", () => {
         assert.equal(fs.readFileSync(f, "utf8"), JSON.stringify({ a: 1, b: [1, 2] }, null, 1));
         assert.deepEqual(leftovers(), []);
     });
+    test("временный файл при совпадении имени не перезаписывается и не удаляется", () => {
+        const f = path.join(dir, "state.json"), orig = fs.openSync;
+        fs.writeFileSync(f, "старое состояние");
+        let tmp;
+        fs.openSync = (file, flags, mode) => {
+            if (typeof file === "string" && file.startsWith(f + ".tmp-")) {
+                tmp = file;
+                const other = orig(file, "wx");
+                try { fs.writeFileSync(other, "другая запись"); }
+                finally { fs.closeSync(other); }
+            }
+            return orig(file, flags, mode);
+        };
+        try { assert.throws(() => writeJsonSync(f, { next: 1 }), { code: "EEXIST" }); }
+        finally { fs.openSync = orig; }
+        assert.equal(fs.readFileSync(f, "utf8"), "старое состояние");
+        assert.equal(fs.readFileSync(tmp, "utf8"), "другая запись");
+    });
+    test("writeJsonSync: закрытые права на новый файл", { skip: process.platform === "win32" }, () => {
+        const f = path.join(dir, "control.json");
+        fs.writeFileSync(f, "старое состояние", { mode: 0o644 });
+        writeJsonSync(f, { pid: 42 }, { mode: 0o600 });
+        assert.equal(fs.statSync(f).mode & 0o077, 0);
+    });
     test("writeAtomic: Buffer как есть", async () => {
         const f = path.join(dir, "v.bin"), buf = Buffer.from([0, 1, 2, 250, 255]);
         await writeAtomic(f, buf);

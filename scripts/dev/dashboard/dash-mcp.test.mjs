@@ -81,3 +81,18 @@ test("описание сервера для рантайма: команда no
     assert.match(s.dash.args[0], /mcp-dash\.mjs$/);
     assert.deepEqual(s.dash.env, { DASH_PORT: "4788", DASH_DATA: "/tmp/d", DISPATCHER_PROJECT: "/tmp/p.json" });
 });
+
+test("Журнал своего эпика и перенесённого слота доступен только на чтение",async()=>{
+    const epic="active", args={job:"j1"};
+    let logReads=0;
+    const run=(owner,tree)=>M.callTool("dash_log",args,{epic,fetchFn:async url=>{
+        if(url.includes("/api/job/"))return reply({epic:owner,tree});
+        if(url.includes("/api/state"))return reply({trees:[{epic,kind:"slot",key:"moved"}]});
+        logReads++;
+        return reply("FAIL unit.test.ts");
+    }});
+    assert.match((await run(epic,"a")).text,/FAIL/);
+    assert.match((await run("old","moved")).text,/FAIL/);
+    await assert.rejects(run("other","foreign"),/другого эпика/);
+    assert.equal(logReads,2);
+});

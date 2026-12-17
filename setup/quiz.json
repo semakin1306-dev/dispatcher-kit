@@ -25,7 +25,7 @@
     {
       "id": "mode", "block": "project", "type": "choice", "ask": "never", "options": ["full", "light"],
       "text": "Какой режим у проекта: full — эпики, поезда, стенд и прод; light — маленький репозиторий с одной веткой?",
-      "why": "Лёгкий режим (флаг --light у `node setup.mjs add`) пока в разработке: ключ записывается в конфиг, а проект ведётся как полный."
+      "why": "Лёгкий режим (флаг --light у `node setup.mjs add`) отключает поезда и сторонние модули по умолчанию; явно выбранные модули остаются."
     },
     {
       "id": "git.remote", "block": "git", "type": "choice", "ask": "auto", "optionsFrom": "git.remotes",
@@ -160,8 +160,8 @@
       "why": "Нужен свой бот (токен от @BotFather); настраивается отдельной командой после установки."
     },
     {
-      "id": "modules.optional", "block": "autonomy", "type": "multi", "ask": "always", "options": ["review", "backlog", "retro", "win-desktop"],
-      "text": "Какие необязательные модули включить: review — независимое ревью перед вливом; backlog — карточки идей вне эпика; retro — разбор эпика после закрытия; win-desktop — раскладка окон и монитор машины (только Windows)?",
+      "id": "modules.optional", "block": "autonomy", "type": "multi", "ask": "always", "options": ["review", "backlog", "retro", "win-desktop", "trains"],
+      "text": "Какие необязательные модули включить: review — независимое ревью перед вливом; backlog — карточки идей вне эпика; retro — разбор эпика после закрытия; win-desktop — раскладка окон и монитор машины (только Windows); trains — поезда в режиме light?",
       "why": "Выключенный модуль не стартует и не виден. Включить позже — ключ `modules` в dispatcher.project.json."
     }
   ]

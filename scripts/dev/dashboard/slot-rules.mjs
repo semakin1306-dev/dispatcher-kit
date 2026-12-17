@@ -160,3 +160,11 @@ export function firstSlotWait(t) {
     if (head.state === "wait" || t.current !== head.wave) return "Жду готовность " + head.wave;
     return "";
 }
+
+// У Codex сессия появляется ещё до отправки задания. У первого вагона сверяем именно выдачу.
+export function slotAlreadyStarted(ap, t) {
+    if (ap.running || ap.busy || ap.pending || ap.last) return true;
+    if (t?.train && t.head && t.head === t.wagons?.[0]?.wave && t.wagon === t.head &&
+        t.issued === "" && t.ahead === 0) return false;
+    return !!ap.hasLast;
+}

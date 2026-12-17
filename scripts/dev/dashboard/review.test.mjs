@@ -266,6 +266,12 @@ test("технические сбои тормозят повторы тольк
     const j = { tree: "x", task: "review", status: "fail", reviewRoute: "a", endedAt: now, startedAt: now - 90000 };
     assert.equal(R.reviewDelay([j,j], "a", now), 1800000);
     assert.equal(R.reviewDelay([j,j], "b", now), 0);
+    const probe = { ...j, summary: "✗ Модель ревью недоступна — снят по времени" };
+    assert.equal(R.reviewDelay([probe,probe], "a", now), 60000);
+    assert.equal(R.reviewDelay([probe,probe], "a", now + 60000), 0);
+    const scope = { ...j, summary: "✗ За границами волны: lock.yaml" };
+    assert.equal(R.reviewDelay([j,scope], "a", now), 0);
+    assert.equal(R.reviewDelay([scope,j], "a", now), 0);
     assert.equal(R.reviewCapped("x", [j,j]), false);
     const q = { ...j, review: { verdict: "ВОПРОСЫ" } };
     assert.equal(R.reviewDelay([j,q], "a", now), 0);
@@ -422,4 +428,34 @@ test("конец длинного ответа второго ревьюера �
     assert.equal(job.review.verdict, "ВОПРОСЫ");
     const [card] = job.review.findings;
     assert.deepEqual([card.author.name, card.before, card.check, card.reproduce], ["B","hash","test=one","открыть"]);
+});
+
+test("после краткого сбоя Codex через минуту проверяем маршрут заново", async () => {
+    const opts = { model: "retry-probe", rt: { name: "codex" }, cwd: "." };
+    const err = "WARNING: This thread is configured to ask a human for approval.\n- To disable prompts\nснят по времени: 1 мин";
+    const first = await R.probeReviewer({ ...opts, now: 1, run: async () => ({ ok:false, err }) });
+    assert.equal(first.why, "снят по времени: 1 мин");
+    const run = async () => ({ ok:true, text:"OK" });
+    assert.equal((await R.probeReviewer({ ...opts, now: 50000, run })).ok, false);
+    assert.equal((await R.probeReviewer({ ...opts, now: 60001, run })).ok, true);
+});
+
+test("правила снимка для ревью не открывают внешние ссылки и маскируют секреты", () => {
+    const root = fs.mkdtempSync(path.join(DATA,"rules-"));
+    fs.writeFileSync(path.join(root,"CLAUDE.md"),"Правила проекта\ntoken=synthetic-value");
+    fs.writeFileSync(path.join(root,"outside"),"внешний документ");
+    fs.symlinkSync("outside",path.join(root,"AGENTS.md"));
+    const rules = R.snapshotRules(root);
+    assert.match(rules,/Правила проекта/);
+    assert.doesNotMatch(rules,/внешний документ|synthetic-value/);
+});
+
+test("ревью получает только правила областей с изменёнными файлами", () => {
+    const root = fs.mkdtempSync(path.join(DATA,"areas-"));
+    const rules = path.join(root,".claude","rules");
+    fs.mkdirSync(rules,{recursive:true});
+    for (const area of ["app","ops"]) fs.writeFileSync(path.join(rules,area+".md"),'---\npaths:\n  - "'+area+'/**"\n---\n'+area);
+    const text = R.snapshotRules(root,["app/x.ts"]);
+    assert.match(text,/app.md/);
+    assert.doesNotMatch(text,/ops.md/);
 });

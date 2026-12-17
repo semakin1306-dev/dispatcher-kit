@@ -104,3 +104,22 @@ test("адаптер Codex получает фрагменты в режиме �
   const wrong = await runOnce({prompt:"x",model:"wrong",cwd:data,rt:{...rt,onceCommand:o => rt.onceCommand({...o,model:"demo"})}})
   assert.match(wrong.err,/не подтверждает/)
 })
+
+test("Индекс сначала читает файлы по теме, исчерпание времени не блокирует старт",async()=>{
+  const root = path.join(data,"large")
+  fs.mkdirSync(root)
+  execFileSync("git",["init","-q"],{cwd:root})
+  for(let i=0;i<170;i++)fs.writeFileSync(path.join(root,i+".js"),"const skip = 0")
+  fs.writeFileSync(path.join(root,"zebra.js"),"function relevant() {}")
+  assert.match(await hints(data,root,"zebra"),/zebra.js:1 relevant/)
+  assert.equal(await hints(data,root,"zebra",0),"")
+})
+
+test("Codex получает связанный патч целиком и проверяет все 12 направлений", async () => {
+  const calls = []
+  const result = await audit({data,identity:"C",snapshot:"whole",runtime:"codex",parts,risky:true,render:s => s,
+    progress:p => calls.push(p),cancelled:() => false,run:s => { assert.ok(s.includes(parts[0].block)); return answer(s) }})
+  assert.equal(result.ok,true)
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].marks.length,12)
+})

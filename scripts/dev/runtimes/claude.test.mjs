@@ -352,9 +352,9 @@ describe("интерфейс рантайма", () => {
         assert.equal(opts.env.A, "1")
         return p
     }
-    assert.deepEqual(await runOnce({ prompt: "вопрос", cwd: TMP, rt, spawnFn: spawnOk }), { ok: true, text: "ответ на вопрос", code: 0, err: "" })
+    assert.deepEqual(await runOnce({ prompt: "вопрос", cwd: TMP, rt, readOnly: false, spawnFn: spawnOk }), { ok: true, text: "ответ на вопрос", code: 0, err: "" })
     const spawnHang = () => { const p = fakeProc(); p.stdin = new PassThrough(); p.pid = 0; p.kill = () => setImmediate(() => p.emit("close", null)); return p }
-    const r = await runOnce({ prompt: "x", cwd: TMP, rt, spawnFn: spawnHang, killFn: (p) => p.kill(), timeoutMs: 20 })
+    const r = await runOnce({ prompt: "x", cwd: TMP, rt, readOnly: false, spawnFn: spawnHang, killFn: (p) => p.kill(), timeoutMs: 20 })
     assert.equal(r.ok, false); assert.match(r.err, /снят по времени/)
   })
 })

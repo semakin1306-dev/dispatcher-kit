@@ -18,6 +18,7 @@
 // Код возврата: 0 — все выбранные шаги выполнены; 1 — хоть один упал; 2 — неверные аргументы, ничего не сделано.
 // «Пропущено» печатается отдельно от «выполнено»: молчаливый пропуск читался бы как покрытие.
 import "./select-project.mjs"; // первым: выбор проекта дома (--project) до загрузки slots.mjs
+import { childEnv } from "./runtimes/child-env.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,6 +30,7 @@ import { slotPolicy } from "./areas.mjs";
 import { installSlotHooks } from "./hooks/commit-msg.mjs";
 import { runtime } from "./runtimes/index.mjs";
 import { insidePath, samePath } from "./paths.mjs";
+import { markOwnedWorktree } from "./ownership.mjs";
 
 const VALUE_FLAGS = new Set(["branch", "from", "root", "area"]);
 const BOOL_FLAGS = new Set(["list", "dirty", "all", "fetch", "no-prepare", "no-build", "reuse", "dry-run", "help", "sparse", "no-sparse"]);
@@ -98,7 +100,7 @@ function cmdList(main, root, o) {
 function runLogged(cmd, cwd, logFile) {
     fs.appendFileSync(logFile, `\n=== ${new Date().toISOString()} · ${cmd}\n`);
     const fd = fs.openSync(logFile, "a");
-    const r = spawnSync(cmd, { cwd, shell: true, stdio: ["ignore", fd, fd] });
+    const r = spawnSync(cmd, { cwd, shell: true, stdio: ["ignore", fd, fd], env: childEnv("job") });
     fs.closeSync(fd);
     return r.status ?? 1;
 }
@@ -218,6 +220,8 @@ async function main() {
             result("worktree", "fail", w.err.split("\n").pop());
             return summarize(plan);
         }
+        try { markOwnedWorktree(slotDir); }
+        catch (e) { console.warn("⚠ не удалось подтвердить владение: уборка оставит папку. " + e.message); }
         if (sp.cone) {
             // sparse-checkout в worktree пишет настройку в его config.worktree; выкладка — git checkout: после --no-checkout индекс пуст.
             const s = spawnSync("git", ["sparse-checkout", "set", "--cone", "--stdin"], { cwd: slotDir, encoding: "utf8", input: sp.cone.join("\n") + "\n" });

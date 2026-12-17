@@ -156,3 +156,11 @@ test("вагон на линии не дублируется в очереди �
     assert.deepEqual(waitingCars(t),[next]);
     assert.deepEqual(waitingCars({...t,issued:current.wave,wagon:current.wave}),[next]);
 });
+
+test("разделённый регресс показывает один работающий прогон на станции родителя", () => {
+    const parent = {id:"p",tree:"a",task:"suite",input:"a|b",splitParent:{n:2},status:"running"};
+    const child = {id:"c",tree:"a",task:"suite",input:"a",splitOf:"p",status:"running"};
+    const live = stationActivity({key:"a",regress:[parent]},[parent,child],[],[],["suite"],"W");
+    assert.equal(live.size,1);
+    assert.equal(live.get("regress").count,1);
+});

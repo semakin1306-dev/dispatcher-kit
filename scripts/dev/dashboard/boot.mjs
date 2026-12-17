@@ -1,3 +1,8 @@
+import {createOrchStart, observeStarts, epicStateChanged} from "./orch-start.mjs"
+import { slotAlreadyStarted } from "./slot-rules.mjs";
+import {factory} from "../factory.mjs"
+import {loadEpics} from "../slots.mjs"
+import {monitorEfficiency} from "./efficiency-store.mjs"
 // boot.mjs — порядок запуска сервера: файлы состояния, пульс, таймеры ядра, включённые модули, HTTP-сервер.
 //
 // Вызовы нижних модулей вверх (late.mjs) подключает wiring.mjs — он импортируется первым, до кода этого файла.
@@ -21,7 +26,8 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
 import path from "node:path"
-import { flushSync, readJson, readJsonlTail, saveJson, setCorruptHook, sweepTmp, writeJsonSync } from "./store.mjs"
+import { flushSync, readJson, saveJson, setCorruptHook, sweepTmp, writeJsonSync } from "./store.mjs"
+import { appendEvent, readEventJournal } from "./event-journal.mjs"
 import { S } from "./state.mjs"
 import { jobList, keepLastJobs, loadJobs } from "./jobs.mjs"
 import { infraFailure } from "./host-health.mjs"
@@ -46,8 +52,9 @@ import {
     resumeInterrupted,
 } from "./agents.mjs"
 import { kickStalled, waitWatch } from "./autochain.mjs"
+import { readSettings } from "./settings.mjs"
 import { DATA, DRY, EVENTS_JSONL, FINAL, HERE, HOST, KEEP_JOBS, LOGS, PORT, SETTINGS_FILE, TOKEN, logEvent, rotateLogs, setEventEpicOf, settings } from "./config.mjs"
-import { autoSyncSlots, drainState, loadSyncMarks, orchFollow, provisionMissing } from "./epics.mjs"
+import { autoSyncSlots, drainState, loadSyncMarks, orchFollow, provisionMissing, setDrain } from "./epics.mjs"
 import { pauseWatch } from "./epic-freeze.mjs"
 import { pausedEpicIds } from "./epic-pause.mjs"
 import { reviewRouteError, stallDigestDue } from "./loops.mjs"
@@ -87,7 +94,7 @@ import { loadReviewNotes } from "./review.mjs"
 import { loadTrains } from "./trains.mjs"
 import { loadSlotDone } from "./slot-done.mjs"
 import { RETRO_AUTO_MS, loadRetro, retroAuto } from "./retro.mjs"
-import { hygieneRefresh } from "./worktree-hygiene.mjs"
+import { hygieneNow, hygieneRefresh } from "./worktree-hygiene.mjs"
 import { quarantineTick } from "./quarantine.mjs"
 import { enqueue, flushRuns, killTree, loadRuns, procs, pumpAll, queues, requeueInterrupted, runsSeen, save, sweepPhantomStations } from "./runner.mjs"
 import { kick, rebuildFresh, snapNow, startSnapshotLoop } from "./snapshot.mjs"
@@ -107,7 +114,16 @@ import { enabled, onModuleBoot, startModules } from "./modules.mjs"
 import { standDeployDue } from "./train-rules.mjs"
 import { latest, standBatchDecision } from "./deploy-batch-rules.mjs"
 import { lostStagingMerges } from "./staging-watch-rules.mjs"
-import { installShutdown } from "./shutdown.mjs"
+import { installShutdown, shutdownNow } from "./shutdown.mjs"
+import { identityOf, publishLocalControl, sameProof, stopProof } from "./local-control.mjs"
+
+const persistedSettings = readSettings(SETTINGS_FILE)
+if (persistedSettings.status === "invalid") {
+    console.error("settings.json: " + persistedSettings.issues.join("; ") + ". Сервер не запущен; исправьте файл и повторите запуск.")
+    process.exit(1)
+}
+if (persistedSettings.unknown.length) console.warn("settings.json: неизвестные ключи: " + persistedSettings.unknown.join(", "))
+Object.assign(settings, persistedSettings.values)
 
 // ── папка данных и файлы состояния ──
 fs.mkdirSync(LOGS, { recursive: true })
@@ -119,6 +135,7 @@ sweepTmp(DATA)
 // ── пульс и причина остановки ──
 // При запуске — событие server.start (версия, причина, когда замолчал прошлый экземпляр); раз в минуту — pulse.json для
 // внешнего сторожа и событие server.pulse с задержкой цикла событий и очередью git. При выходе причина пишется синхронно.
+
 const PULSE_FILE = path.join(DATA, "pulse.json"), BOOT_STARTED = Date.now()
 // сухой экземпляр на общей папке данных не перетирает пульс настоящего сервера; со своей папкой (DASH_DATA) — пишет
 const pulseWrite = !DRY || !!process.env.DASH_DATA
@@ -183,19 +200,16 @@ const noteExit = (extra) => {
   const rec = exitRecord({ pid: process.pid, now: Date.now(), ...extra })
   try { writeJsonSync(EXIT_FILE, rec) } catch { /* диск недоступен */ }
   try {
-      fs.appendFileSync(
-          EVENTS_JSONL,
-          JSON.stringify({
-              at: rec.at,
-              type: "server.exit",
-              pid: process.pid,
-              code: rec.code,
-              signal: rec.signal,
-              ...(rec.error ? { error: rec.error, origin: rec.origin } : {}),
-          }) + "\n",
-      )
-  } catch {
-      /* как выше */
+      appendEvent(EVENTS_JSONL, {
+          at: rec.at,
+          type: "server.exit",
+          pid: process.pid,
+          code: rec.code,
+          signal: rec.signal,
+          ...(rec.error ? { error: rec.error, origin: rec.origin } : {}),
+      })
+  } catch (e) {
+      console.error("событие завершения не записано:", e.message)
   }
 }
 process.on("exit", (code) => noteExit({ code }))
@@ -311,7 +325,7 @@ loadSessions()
 // отметки «жил к остановке» — ещё и по журналу событий: прошлый запуск мог быть кодом без отметки live
 if (!DRY) {
   try {
-    const ks = adoptJournalLive(liveAtStop(readJsonlTail(EVENTS_JSONL, 8e6), BOOT_STARTED))
+    const ks = adoptJournalLive(liveAtStop(readEventJournal(EVENTS_JSONL, 8e6).rows, BOOT_STARTED))
     if (ks.length) console.log("жили к остановке (по журналу):", ks.join(", "))
   } catch (e) { console.error("журнал при запуске:", e.message) }
 }
@@ -453,7 +467,6 @@ loadMergeWait()
 if (!DRY) setTimeout(() => setInterval(() => { if (!drainState()) mergeWaitTick().catch((e) => console.error("ожидание влива:", e.message)) }, 60000).unref(), 90000).unref()
 // старые карточки с общим адресом «orchestrator» — на ключ оркестратора их эпика (иначе передача не найдёт агента)
 for (const x of inboxCards()) { const ep = x.epic || (viewEpic() && viewEpic().id); if (x.to === "orchestrator" && ep) x.to = orchKey(ep); if (x.tree === "orchestrator" && ep) x.tree = orchKey(ep) }
-Object.assign(settings, readJson(SETTINGS_FILE, {}))
 for (const [k, v] of Object.entries(readJson(RELAY_FACTS_FILE, {}) || {})) lastRelay.set(k, v)
 loadRelaySent()
 loadOrchLog()
@@ -541,7 +554,7 @@ setInterval(() => {
     for (const x of epicSlots()) {
       if (pausedEpicIds().has(x.__epic)) continue // 04.12: эпик на паузе — карточку «запустить слот» не предлагаем
       const t = snapNow().trees.find((z) => z.key === x.slot), ap = agentPublic(x.slot)
-      if (!t || !t.exists || t.unbuilt || ap.running || ap.hasLast || startOffered.has(x.slot)) continue
+      if (!t || !t.exists || t.unbuilt || slotAlreadyStarted(ap,t) || startOffered.has(x.slot)) continue
       if (jobList().some((j) => j.tree === x.slot && j.task === "slot-up" && !FINAL.includes(j.status))) continue
       // без плана волны и стартового сообщения агенту нечего делать — карточку не предлагать
       if (!planExists(t) || !slotPromptText(x.slot)) continue
@@ -664,6 +677,17 @@ if (!DRY) {
 loadTestReqs()
 mergeExtraPresets()
 
+if (!DRY && factory("economy")) {
+  observeStarts(createOrchStart({
+    list:openEpics,
+    blocked:id=>!!drainState() || pausedEpicIds().has(id) || !!agents.get(orchKey(id))?.busy,
+    ensure:id=>ensureAgent(orchKey(id)),
+    send:(agent,text)=>deliver(agent,text,"msg",{reason:"epic-start"}),
+    log:logEvent
+  }))
+  setInterval(epicStateChanged,4000).unref()
+}
+
 // ── подготовка слотов и слежение за реестром эпиков ──
 setTimeout(() => provisionMissing().catch(() => { }), 15000).unref()
 setInterval(() => provisionMissing().catch(() => { }), 60000).unref()
@@ -730,6 +754,7 @@ onModuleBoot("machines", () => {
   }
 })
 onModuleBoot("retro", () => {
+  if(!DRY && factory("economy")) monitorEfficiency({data:DATA,epics:()=>loadEpics().epics,jobs:jobList,log:logEvent})
   if (!DRY) { const rt = () => retroAuto().catch((e) => console.error("ретро:", e.message)); setTimeout(rt, 240000).unref(); setInterval(rt, RETRO_AUTO_MS).unref() }
 })
 onModuleBoot("accept", () => { if (typeof acceptMod.startAccept === "function") acceptMod.startAccept({ DRY }) })
@@ -870,16 +895,39 @@ const uiStamp = () => {
     }
 }
 const UI_TYPES = { css: "text/css; charset=utf-8", svg: "image/svg+xml", png: "image/png" }
+let controlKey = null
+let controlStopping = false
 S.server = http.createServer(async (req, res) => {
   try {
     activity("http " + req.method + " " + String(req.url || "").split("?")[0])
     if (!okHost(req)) return send(res, 403, { error: "неверный Host" }, "text/plain; charset=utf-8")
     const url = new URL(req.url, `http://${req.headers.host}`)
+    if (url.pathname === "/api/local-control/identity" && req.method === "GET" && controlKey)
+      return send(res, 200, { proof: identityOf(controlKey), pid: process.pid })
+    if (url.pathname === "/api/local-control/stop" && req.method === "POST") {
+      if (!controlKey || !sameProof(req.headers["x-dispatcher-stop"], stopProof(controlKey)))
+        return send(res, 403, { error: "экземпляр не подтверждён" })
+      const pub = shardApi().pub(), full = pub && (pub.run || pub)
+      const busy = hygieneNow.running || jobList().some((j) => ["running", "waiting"].includes(j.status))
+        || [...agents.values()].some((a) => !a.dead && (a.busy || a.pending?.size))
+        || (full && ["prep", "running"].includes(full.status))
+      if (busy) return send(res, 409, { error: "идёт работа" })
+      if (!controlStopping) {
+        controlStopping = true
+        setDrain({ since: Date.now(), by: "local-control" })
+        res.once("finish", () => setImmediate(() => shutdownNow({ procs, agents, noteExit, flushRuns, flushSync, signal: "SIGTERM" })))
+      }
+      return send(res, 200, { proof: identityOf(controlKey) })
+    }
     if (url.pathname === "/" || url.pathname === "/index.html") {
       const html = fs.readFileSync(path.join(HERE, "index.html"), "utf8").replace("__TOKEN__", TOKEN).split("__UIVER__").join(String(uiStamp()))
       return send(res, 200, html, "text/html; charset=utf-8")
     }
     // страница полного прогона по частям (кнопка «Полный прогон» на линии staging): токен — как у главной страницы
+    if (url.pathname==="/efficiency" && req.method==="GET") {
+      const html=fs.readFileSync(path.join(HERE,"efficiency.html"),"utf8").replace("__TOKEN__",TOKEN)
+      return send(res,200,html,"text/html; charset=utf-8")
+    }
     if (url.pathname === "/shard" && req.method === "GET") {
       const html = fs.readFileSync(path.join(HERE, "full-run.html"), "utf8").replace("__TOKEN__", TOKEN)
       return send(res, 200, html, "text/html; charset=utf-8")
@@ -894,7 +942,14 @@ S.server = http.createServer(async (req, res) => {
     }
     if (url.pathname.startsWith("/api/")) return await api(req, res, url)
     send(res, 404, "нет такой страницы", "text/plain; charset=utf-8")
-  } catch (e) { send(res, 500, { error: String(e && e.message || e) }) }
+  } catch (e) {
+    const conflict = e?.code === "DISPATCHER_STATE_STALE" || e?.code === "DISPATCHER_STATE_BUSY"
+    send(res, conflict ? 409 : 500, { error: String(e && e.message || e) })
+  }
 })
-S.server.listen(PORT, HOST, () => console.log(`Диспетчерская: http://${HOST}:${PORT}  (данные: ${fwd(DATA)})`))
+S.server.listen(PORT, HOST, () => {
+  try { controlKey = publishLocalControl(DATA, PORT) }
+  catch (e) { console.error("локальное управление отключено:", e.message) }
+  console.log(`Диспетчерская: http://${HOST}:${PORT}  (данные: ${fwd(DATA)})`)
+})
 S.server.on("error", (e) => { console.error(e.code === "EADDRINUSE" ? `Порт ${PORT} занят — диспетчерская уже запущена? http://${HOST}:${PORT}` : e.message); process.exit(1) })

@@ -251,7 +251,7 @@ export function renderStation() {
     if (!d || !t)
         return;
     const launch = earlyCheckBtn(t, STN.id);
-    const mark = d.info ? "" : d.source === "manual" ? `<button class="sm" data-stn="auto" title="Вернуть автоматическую отметку">Вернуть авто («${esc(d.label)}» отмечена вручную)</button>` : d.done ? `<button class="sm" data-stn="mark" data-v="0">Снять отметку «${esc(d.label)}»</button>` : `<button class="sm primary" data-stn="mark" data-v="1">Отметить «${esc(d.label)}» пройденной</button>`;
+    const mark = d.info || (STN.id === "review" && !d.done && !d.reviewStamp) ? "" : d.source === "manual" ? `<button class="sm" data-stn="auto" title="Вернуть автоматическую отметку">Вернуть авто («${esc(d.label)}» отмечена вручную)</button>` : d.done ? `<button class="sm" data-stn="mark" data-v="0">Снять отметку «${esc(d.label)}»</button>` : `<button class="sm primary" data-stn="mark" data-v="1">Отметить «${esc(d.label)}» пройденной</button>`;
     const runNote = d.running ? `<div class="sub" style="color:var(--warn,#d97706)">${SPIN} Сейчас идёт: ${esc(d.running.label)} (${esc(d.running.id)})</div>` : "";
     const acts = (d.actions || []).map((a) => `<button class="sm" data-stn="act" data-a="${esc(a.id)}">${esc(a.label)}</button>`).join("");
     const links = (d.links || []).map((l) => `<a class="sm" style="text-decoration:none;display:inline-block;padding:3px 10px;border:1px solid var(--line);border-radius:99px" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join("");
@@ -290,13 +290,14 @@ export function closeStation() {
 
 export async function toggleStage(tree, stage, value) {
     const t = treeOf(tree), s = t && stagesOf(t).find((x) => x.id === stage);
-    if (s) {
+    const requiresStamp = value === true && (stage === "review" || ["build", "tests", "guards", "regress"].includes(stage));
+    if (s && !requiresStamp) {
         if (value !== null)
             s.done = value;
         s.source = value === null ? "auto" : "manual";
         render();
     }
-    await call("/api/stage", { tree, stage, value });
+    await call("/api/stage", { tree, stage, value, ...(requiresStamp ? { reviewStamp: STN.data?.reviewStamp, codeStamp: STN.data?.codeStamp } : {}) });
     await refresh(true);
     await reloadStation();
 }
@@ -471,9 +472,13 @@ export async function openPipeline(action, slot, service) {
     $("mb").innerHTML = `<h3>${t ? t.emoji + " " : ""}${TITLES[action] || action}</h3>
     ${prod ? '<div class="warnbox"><b>Это живой прод.</b> Выкат подействует сразу.</div>' : ""}
     <div class="sub" style="font-size:11.5px;margin:-2px 0 7px">Это проверка: пульт только считает условия и показывает команду. Ничего не выполнено, пока не нажмёте «Выполнить».</div>
-    ${prod ? '<div class="sub" style="font-size:11.5px;margin:-2px 0 7px">Второй глаз: приёмка на стенде, слово ВЫКАТ и проверки выше — три разных подтверждения.</div>' : ""}
+    ${prod ? '<div class="sub" style="font-size:11.5px;margin:-2px 0 7px">Введите полный SHA из сведений о версии работающего стенда, не из окна Dispatcher. Если стенд не сообщает SHA, уточните его у команды выката.</div>' : ""}
     <div class="ck">${checks}</div><div class="cmd">${esc(pf.cmd || (CMDS[action] ? CMDS[action](t) : action))}</div>
-    ${prod ? '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="acc"> Принято на стенде, дерево main будет совпадать с проверенным staging</label><input type="text" id="word" placeholder="введите слово: ВЫКАТ" autocomplete="off">' : ""}
+    ${prod ? `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="acc">
+        Приёмка на работающем стенде пройдена</label>
+        <label for="standSha">Полный SHA с работающего стенда</label>
+        <input type="text" id="standSha" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <input type="text" id="word" placeholder="введите слово: ВЫКАТ" autocomplete="off">` : ""}
     ${soft ? `<div class="warnbox">Не выполнены только проверки: ${missing.map((c) => SOFT_LABELS[c.id] || c.id).join(", ")}. Их можно прогнать ниже или снять своим решением: «Влить всё равно». Конфликт, незакоммиченное и порядок волн так не снимаются.${runBtns ? `<div class="chips" style="margin-top:7px">${runBtns}<span class="sub" style="font-size:11px">Прогнать недостающие проверки, не снимая их.</span></div>` : ""}</div>` : ""}
     <div style="display:flex;gap:8px;justify-content:flex-end"><button class="ghost" data-act="mclose">Отмена</button>${action === "merge" && pf.checks.some((c) => c.id === "conflict" && c.ok === false) ? `<button class="primary" data-act="slotsync" data-tree="${esc(slot)}" title="Влить staging в ветку волны: конфликт — откат и список файлов агенту слота">⤓ Подтянуть staging</button>` : ""}${soft ? '<button id="force" class="danger">Влить всё равно</button>' : `<button id="ok" class="${prod ? "danger" : "primary"}" ${pf.ok ? "" : "disabled"}>${pf.ok ? "Выполнить" : "Условия не выполнены"}</button>`}</div>`;
     $("modal").classList.add("on");
@@ -488,11 +493,12 @@ export async function openPipeline(action, slot, service) {
     }
     const ok = $("ok"), sync = () => {
         if (prod && ok)
-            ok.disabled = !(pf.ok && $("acc").checked && $("word").value === "ВЫКАТ");
+            ok.disabled = !(pf.ok && pf.pin && $("acc").checked && $("word").value === "ВЫКАТ" && $("standSha").value.trim() === pf.pin.source);
     };
     if (prod) {
         $("acc").onchange = sync;
         $("word").oninput = sync;
+        $("standSha").oninput = sync;
         sync();
     }
     if (ok)
@@ -500,14 +506,18 @@ export async function openPipeline(action, slot, service) {
             ok.disabled = true;
             ok.innerHTML = SPIN + " выполняю…";
             try {
-                const j = await call("/api/pipeline", { action, slot, service, confirm: prod ? $("word").value : undefined, accepted: prod ? $("acc").checked : undefined });
+                const j = await call("/api/pipeline", {
+                    action, slot, service, pin: pf.pin, confirm: prod ? $("word").value : undefined,
+                    accepted: prod ? $("acc").checked : undefined, observedSha: prod ? $("standSha").value.trim() : undefined,
+                });
                 $("modal").classList.remove("on");
                 await refresh(true);
                 openLog(j.id);
             }
             catch (e) {
                 toast(e.message);
-                ok.disabled = false;
+                if (prod) sync();
+                else ok.disabled = false;
                 ok.textContent = "Выполнить";
             }
         };
@@ -517,7 +527,7 @@ export async function openPipeline(action, slot, service) {
             f.disabled = true;
             f.innerHTML = SPIN + " вливаю…";
             try {
-                const j = await call("/api/pipeline", { action, slot, force: true });
+                const j = await call("/api/pipeline", { action, slot, force: true, pin: pf.pin });
                 $("modal").classList.remove("on");
                 await refresh(true);
                 openLog(j.id);

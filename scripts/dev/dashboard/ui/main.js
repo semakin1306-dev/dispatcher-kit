@@ -296,6 +296,8 @@ document.addEventListener("click", async (e) => {
             closeStation();
             if (id === "diff")
                 openChanges(tree);
+            else if (id === "run-review")
+                press("run|" + tree + "|review", () => call("/api/run", { tree, task: "review" }), started);
             else if (id.startsWith("annot-"))
                 openAnnot(id.slice(6), tree);
             else if (id === "ask-red") {

@@ -194,7 +194,7 @@ function blocking(review) {
 }
 
 export function unchecked(ids, votes) {
-    return (ids || []).filter(id => !votes.every(v => v.verdict === "ЗА" &&
+    return (ids || []).filter(id => !votes.length || !votes.every(v => v.verdict &&
         v.text.split("\n").some(s => s.trim().startsWith("ПРОВЕРЕНО " + id + " ") && s.trim().length > id.length + 15)));
 }
 
@@ -640,6 +640,11 @@ export function reviewCapped(key, jobs = jobList(), t = {}) {
     const reds = jobs.filter(j => j.tree === key && j.task === "review" && j.status === "fail"
         && ["ВОПРОСЫ", "ПРОТИВ"].includes(j.review?.verdict) && (j.endedAt || 0) > Math.max(day, lastZa));
     const last = reds.at(-1);
+    // Старые отказы не блокируют новый проверенный код. На том же коде повтор не разрешаем.
+    if (reds.length >= 2 && t.reviewProofIssue && t.review?.fresh === false && last.id && t.review.jobId === last.id &&
+        t.fp && last.fpEnd && last.fpStart === last.fpEnd && t.verdict?.tests === "green" &&
+        t.proofChecks?.length && t.proofChecks.every(c => c.state === "ok") &&
+        !reds.some(j => j.fpStart === t.fp || j.fpEnd === t.fp)) return false;
     if (reds.length === 2 && t.fp && last.fpEnd && (t.fp !== last.fpEnd || (t.reviewDocs && !sameDocs(last, t.reviewDocs))) && blocking(last.review).length) return false;
     // Дополнительный круг только после правки всех указанных файлов и успешных проверок.
     // Это разрешение запросить вердикт, а не принять замечания автоматически.

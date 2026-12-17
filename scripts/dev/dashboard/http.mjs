@@ -2150,6 +2150,8 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const k = `${tree.key}|${br}`;
         if (PROJECT.stations.beforeBuild.includes(b.stage) && b.value !== undefined)
             return send(res, 409, {error:"Эта станция закрывается результатом проверки текущего кода"});
+        if (b.stage === "review" && b.value === true && snapNow()?.trees?.find(t => t.key === tree.key)?.reviewProofIssue)
+            return send(res, 409, { error: "Нужен независимый отчёт. Откройте станцию «Ревью» для повторного запуска." });
         const stamp = b.stage === "review" && b.value === true ? await manualReviewStamp(tree.path) : "";
         if (b.stage === "review" && b.value === true && (!stamp || b.reviewStamp !== stamp))
             return send(res, 409, { error: "Дифф изменился или недоступен. Откройте текущий дифф и проверьте его снова." });

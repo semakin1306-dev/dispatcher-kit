@@ -1246,8 +1246,10 @@ export async function sendUserText(key, text, { by = "", owner = true, model = "
   const scenario = owner && !by && slotAgentKey(key) && scenarioFor(key)
   const discussion = !!scenario && !scenario.approved && runtimeNameFor(key) === "codex"
   if (!a || a.dead) a = await ensureAgent(key, model, discussion)
-  a = await rotateOrchIfDue(a)
-  if (!discussion) a = await rotateSlotIfDue(a)
+  if (!owner || by) {
+    a = await rotateOrchIfDue(a)
+    a = await rotateSlotIfDue(a)
+  }
   deliver(a, text, owner ? "owner" : "user", { owner, by, operationId, discussion })
   return a
 }
@@ -1536,14 +1538,16 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
   const wave = waveOfAgent(a.key)
   const scenario = slotAgentKey(a.key) ? scenarioFor(a.key) : null
-  if (opt.discussion && kind === "owner" && opt.owner && !opt.by && a.runtimeName === "codex" && runtime("codex").caps.permissionHook) {
+  // Прямой чат сохраняет сессию и оставляет накопленные материалы следующему автоматическому ходу.
+  const direct = kind === "owner" && opt.owner && !opt.by
+  if (opt.discussion && direct && a.runtimeName === "codex" && runtime("codex").caps.permissionHook) {
     if (a.busy || a.switching) throw Error("Дождитесь завершения хода слота")
     kind = "discussion"
   }
   else if (scenario) requireScenario(scenario)
   if (wave) { diskGate(DATA); diskGate(a.cwd) }
   let attachedPlan = ""
-  if (kind !== "discussion" && wave && factory("sandbox") && !DRY && !opt.reserveOp) {
+  if (!direct && kind !== "discussion" && wave && factory("sandbox") && !DRY && !opt.reserveOp) {
     const t = treeByKey(a.key)
     const { planFileOf, wagonPlanFile } = late("stations.mjs", ["planFileOf","wagonPlanFile"])
     const file = trainWaveOf(a.key) ? wagonPlanFile(t,wave) : planFileOf({...t,wave})
@@ -1565,7 +1569,7 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   if (attachedPlan) a.planStamp = attachedPlan
   a.turnFindingIds = opt.findingIds
   a.turnReason = wakeReason(a.key, msg, kind, opt)
-  if (kind !== "triz") msg = withPrimer(a, msg)
+  if (!direct && kind !== "triz") msg = withPrimer(a, msg)
   a.turnWave = slotAgentKey(a.key) ? waveOfAgent(a.key) : ""
   // В уже открытой сессии старый системный текст. Передаём правило при ближайшем рабочем ходе без отдельного вызова.
   if (!opt.relay && a.turnWave && a.autonomyWave !== a.turnWave && !opt.owner && kind !== "commit-plan" && kind !== "triz") {
@@ -1573,11 +1577,13 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
     msg += "\n\n" + prompt("slot-autonomy")
   }
   a.targetWave = opt.targetWave || a.turnWave
-  if (a.memory && a.memory.wave === a.turnWave) msg += "\n\n" + a.memory.text
-  a.memory = null
-  if (a.symbols && a.symbols.wave === a.turnWave) msg += "\n\n"+a.symbols.text
-  a.symbols = null
-  if (feature("reads") && (a.turnWave || isOrch(a.key)) && a.rereads >= 3) msg += "\n\n" + prompt("read-budget")
+  if (!direct) {
+    if (a.memory && a.memory.wave === a.turnWave) msg += "\n\n" + a.memory.text
+    a.memory = null
+    if (a.symbols && a.symbols.wave === a.turnWave) msg += "\n\n"+a.symbols.text
+    a.symbols = null
+    if (feature("reads") && (a.turnWave || isOrch(a.key)) && a.rereads >= 3) msg += "\n\n" + prompt("read-budget")
+  }
   a.turnId = a.operation?.row.attempt || randomUUID()
   a.turnRepeated = !!opt.repeated
   a.reads = 0
@@ -1590,8 +1596,8 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
     const current = notes.filter(n => n.wave === a.turnWave)
     if (current.length) msg += "\n\n" + current.map(n => n.text).join("\n")
   }
-  if (scenario) msg += scenarioNotice([scenario])
-  else if (isOrch(a.key) && factory("economy")) {
+  if (!direct && scenario) msg += scenarioNotice([scenario])
+  else if (!direct && isOrch(a.key) && factory("economy")) {
     const rows = TREES.filter(t=>t.kind==="slot" && !t.archived && t.epic===epicOfKey(a.key)).map(t=>{
       try { return scenarioFor(t.key) } catch { return null }
     })
@@ -1605,7 +1611,7 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   a.turnKind = kind; a.busy = true
   // Агент слота должен знать, КТО с ним говорит: слово владельца из чата слота помечаем явно (оркестратор и диспетчерская
   // приходят со своими шапками), иначе он отвечает на любой вопрос докладом оркестратору. В чате показываем без метки.
-  const toAgent = kind === "owner" && opt.owner && !isOrch(a.key) && !/^\[(Владелец|Диспетчерская)/.test(msg) ? OWNER_TAG + msg : msg
+  const toAgent = !direct && kind === "owner" && opt.owner && !isOrch(a.key) && !/^\[(Владелец|Диспетчерская)/.test(msg) ? OWNER_TAG + msg : msg
   const question = "Только обсуждение до подтверждения сценария. Ответь на вопрос без изменений, запусков и команд диспетчерской.\n"
   try { agentSend(a, kind === "discussion" ? question + toAgent : toAgent) } catch (e) {
     a.busy = false

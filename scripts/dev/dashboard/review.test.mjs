@@ -459,3 +459,21 @@ test("ревью получает только правила областей �
     assert.match(text,/app.md/);
     assert.doesNotMatch(text,/ops.md/);
 });
+
+test("подтверждение старого замечания учитывается отдельно от новых вопросов", () => {
+    const vote = { verdict: "ВОПРОСЫ", text: "ПРОВЕРЕНО rc-j1-0 проверка в файле a.js" };
+    assert.deepEqual(R.unchecked(["rc-j1-0", "rc-j1-1"], [vote, { ...vote, verdict: "ЗА" }]), ["rc-j1-1"]);
+    assert.deepEqual(R.unchecked(["rc-j1-0"], []), ["rc-j1-0"]);
+});
+
+test("строгое ревью после лимита требует нового кода и зелёных доказательств", () => {
+    const j = { id:"j5", tree:"x", task:"review", status:"fail", fpStart:"a", fpEnd:"a",
+        endedAt:Date.now(), review:{verdict:"ВОПРОСЫ"} };
+    const t = { fp:"b", reviewProofIssue:"12/12", review:{fresh:false, jobId:j.id},
+        verdict:{tests:"green"}, proofChecks:[{state:"ok"}] };
+    const cap = overrides => R.reviewCapped("x", Array(5).fill(j), {...t,...overrides});
+    assert.equal(cap({}),false);
+    assert.equal(cap({fp:"a"}),true);
+    assert.equal(cap({proofChecks:[{state:"fail"}]}),true);
+    assert.equal(cap({review:{fresh:true,jobId:j.id}}),true);
+});

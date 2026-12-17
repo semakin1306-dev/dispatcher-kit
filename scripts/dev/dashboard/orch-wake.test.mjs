@@ -152,3 +152,16 @@ describe("журнал эпика: что будило оркестратора 
         assert.equal(r.byKind["dispatcher.message"].cut, 0);
     });
 });
+
+test("прямой чат передаёт ровно текст и сохраняет контекст автоматике", async () => {
+    const sent = [];
+    const a = {key:"chat-slot", rt:{send:t=>sent.push(t)}, items:[], rev:0, primer:"план",
+        memory:{wave:"",text:"память"},symbols:{wave:"",text:"файлы"}};
+    A.deliver(a,"пример ревью","owner",{owner:true,by:""});
+    await a.sendQ;
+    assert.deepEqual(sent,["пример ревью"]);
+    assert.equal(a.items[0].text,"пример ревью");
+    assert.equal(a.memory.text,"память");
+    assert.equal(a.symbols.text,"файлы");
+    assert.match(A.withPrimer(a,"авто"),/план/);
+});

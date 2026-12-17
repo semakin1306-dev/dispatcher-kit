@@ -1586,7 +1586,14 @@ export async function stationInfo(t, id) {
             r = guardsFor(t);
             break;
         case "review":
-            r = await manualReviewInfo(t);
+            if (t.reviewProofIssue && !base.done) {
+                const rv = t.review;
+                const blocks = [{ kind: "pre", title: "Независимое ревью", text: t.reviewProofIssue }];
+                if (rv?.jobId) blocks.push({ kind: "pre", title: rv.jobId + (rv.fresh ? "" : " · устарело"), text: rv.text || rv.verdict || "Нет вердикта" });
+                const actions = [{ id: "diff", label: "Изменения" }];
+                if (!run && !(rv?.fresh && rv.verdict)) actions.unshift({ id: "run-review", label: "Запустить ревью" });
+                r = { blocks, actions };
+            } else r = await manualReviewInfo(t);
             break;
         case "commit":
             r = await commitFor(t);

@@ -10,7 +10,7 @@ import { hints } from "./symbol-index.mjs"
 import { codexEnv, quotaHealth } from "../runtime-guards.mjs"
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(),"audit-"))
-after(() => fs.rmSync(data,{recursive:true,force:true}))
+after(() => fs.rmSync(data,{recursive:true,force:true,maxRetries:5,retryDelay:150}))
 const parts = [{file:"src/a.js",block:"a".repeat(22000)}]
 const answer = (input, vote="ЗА") => {
   const [,id,marks] = /ОЦЕНКИ (\w+) (\++)/.exec(input)

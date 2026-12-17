@@ -1115,6 +1115,14 @@ export async function orchAcceptReview(a, text) {
         }
         const br = (await git(t.path, ["rev-parse", "--abbrev-ref", "HEAD"])).out, k = `${t.key}|${br}`;
         markStage(k, "review", undefined, "Оркестратор рекомендует принять ревью.");
+        const current = snapNow()?.trees?.find(x => x.key === t.key);
+        if (current?.reviewProofIssue) {
+            const answered = current.review?.fresh && current.review.verdict;
+            say(answered ? "Сначала устраните замечания ревью " + current.review.jobId :
+                "Рекомендация сохранена. " + current.reviewProofIssue + ". Повтор доступен на станции «Ревью».");
+            if (!answered && autoTrainActive(t.key)) await autoChain(t.key, "рекомендация оркестратора");
+            continue;
+        }
         say("рекомендация сохранена; владелец должен проверить дифф и отметить ревью вручную.");
     }
 }

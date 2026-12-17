@@ -459,3 +459,14 @@ test("строгое ревью: даже свежая ручная отметк
     assert.match(review(false).hint, /Нет полного отчёта/);
     assert.equal(review(true).done, true);
 });
+
+test("для строгого ревью доступен повтор без ручного зачёта", async () => {
+    const { stationInfo } = await import("./stations.mjs");
+    const t = { key:"proof", reviewProofIssue:"12/12", review:{jobId:"j2",fresh:false,verdict:"ВОПРОСЫ"} };
+    const r = await stationInfo(t,"review");
+    assert.equal(r.reviewStamp,undefined);
+    assert.equal(r.actions[0].id,"run-review");
+    assert.match(r.blocks[1].title,/j2/);
+    t.review.fresh = true;
+    assert.ok(!(await stationInfo(t,"review")).actions.some(a => a.id === "run-review"));
+});

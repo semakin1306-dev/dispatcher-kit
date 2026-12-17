@@ -11,7 +11,10 @@ export function withStateLock(file, run, { waitMs = 350 } = {}) {
     for (;;) {
         try { fd = fs.openSync(lock, "wx", 0o600); break; }
         catch (e) {
-            if (e.code !== "EEXIST") throw e;
+            // Windows может вернуть EPERM, пока удаление предыдущей блокировки ещё завершается.
+            if (e.code !== "EEXIST") {
+                if (process.platform !== "win32" || e.code !== "EPERM" || Date.now() >= end) throw e;
+            }
             if (Date.now() >= end) {
                 const busy = new Error("Файл занят: " + path.basename(lock) + ". Повторите позже; брошенный lock требует сверки.");
                 busy.code = "DISPATCHER_STATE_BUSY";

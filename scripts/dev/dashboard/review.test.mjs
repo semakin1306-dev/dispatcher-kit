@@ -477,3 +477,16 @@ test("строгое ревью после лимита требует ново�
     assert.equal(cap({proofChecks:[{state:"fail"}]}),true);
     assert.equal(cap({review:{fresh:true,jobId:j.id}}),true);
 });
+
+test("ссылка на корень снимка допустима, ссылка на чужие правила внутри него запрещена", () => {
+    const tmp = fs.mkdtempSync(path.join(DATA,"alias-")), root = path.join(tmp,"root"), alias = path.join(tmp,"alias");
+    const rules = path.join(root,".claude","rules");
+    fs.mkdirSync(rules,{recursive:true});
+    fs.symlinkSync(root,alias,"junction");
+    fs.writeFileSync(path.join(rules,"app.md"),'---\npaths:\n  - "app/**"\n---\napp');
+    assert.match(R.snapshotRules(alias,["app/x.ts"]),/app.md/);
+    const external = path.join(tmp,"external");
+    fs.renameSync(rules,external);
+    fs.symlinkSync(external,rules,"junction");
+    assert.equal(R.snapshotRules(alias,["app/x.ts"]),"");
+});

@@ -1147,6 +1147,15 @@ export async function runJob(job) {
     liveTail.delete(job.id);
     progBuf.delete(job.id);
     suiteBuf.delete(job.id);
+    // Успех процесса ревьюера ещё ничего не говорит о его вердикте.
+    if (job.task === "review") {
+        try { parseReview(job); }
+        catch (e) {
+            job.status = job.cancelled ? "cancelled" : "fail";
+            job.summary = "Не удалось разобрать отчёт ревьюера";
+            console.error("разбор ревью:", e.message);
+        }
+    }
     logEvent("job.end", {
         id: job.id,
         tree: job.tree,
@@ -1160,7 +1169,7 @@ export async function runJob(job) {
         fpEnd: job.fpEnd || null,
         summary: (job.summary || "").slice(0, 160),
     });
-    if (job.task === "review" && job.status === "ok" && autoTrainActive(job.tree))
+    if (job.task === "review" && job.status === "ok" && job.review?.verdict === "ЗА" && autoTrainActive(job.tree))
         setTimeout(() => autoChain(job.tree, "ревью «ЗА»").catch((e) => console.error("автопоезд после ревью:", e.message)), 3000);
     if (job.task === "merge" && job.status === "ok") {
         const epic = job.slot && epicOfKey(job.slot);
@@ -1205,7 +1214,6 @@ export async function runJob(job) {
         setTimeout(() => acceptAutoRun().catch((e) => console.error("автоприёмка после чек-листа:", e.message)), 3000);
     try {
         if (job.task === "review") {
-            parseReview(job);
             // Умер за первые секунды — не вердикт и не повод звать владельца: повторяем сами (не чаще раза в 30 мин).
             if (reviewRouteError(job))
                 logEvent("review.route", { tree: job.tree, id: job.id, why: String(job.summary || "").replace(/\s+/g, " ").slice(0, 200) });

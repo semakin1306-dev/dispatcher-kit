@@ -210,7 +210,7 @@ export function snapshotRules(dir,changed = []) {
         if (!text.includes("\0")) docs.push(name+"\n"+mask(text));
     }
     const rules = path.join(dir,".claude","rules");
-    if (changed.length && fs.existsSync(rules) && fs.realpathSync(rules) === rules && fs.statSync(rules).isDirectory()) {
+    if (changed.length && fs.existsSync(rules) && fs.realpathSync(rules) === path.join(fs.realpathSync(dir),".claude","rules") && fs.statSync(rules).isDirectory()) {
         for (const leaf of fs.readdirSync(rules).sort()) {
             const name = ".claude/rules/"+leaf;
             if (!leaf.endsWith(".md") || privateFile(name)) continue;

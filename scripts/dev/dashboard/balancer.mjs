@@ -54,3 +54,13 @@ export async function runWithFallback({ role, primary, epic = {}, run, useDefaul
     }
     return { result: last, model: tried[tried.length - 1] || primary, usedFallback: tried.length > 1, tried };
 }
+
+// Окна подписки независимы. Остаток недельного окна не снимает исчерпанный часовой лимит.
+export function limitUntil(windows, now = Date.now()) {
+    let until = 0;
+    for (const w of windows?.values() || []) {
+        if (["limited", "rejected"].includes(w.status) && Number.isFinite(w.resetsAt) && w.resetsAt > now)
+            until = Math.max(until, w.resetsAt);
+    }
+    return until;
+}

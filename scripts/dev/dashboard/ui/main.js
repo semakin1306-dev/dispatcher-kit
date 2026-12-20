@@ -1036,10 +1036,7 @@ document.addEventListener("click", async (e) => {
                 pageScrollToEl(l, 80);
         }
         else if (a === "runreview") {
-            const force = !!el.dataset.force;
-            if (force && !confirm("Код не менялся после прошлого ревью: повтор, скорее всего, даст тот же вердикт и потратит лимит. Всё равно повторить?"))
-                return;
-            press("run|" + el.dataset.tree + "|review", () => call("/api/run", { tree: el.dataset.tree, task: "review", force }), started);
+            press("run|" + el.dataset.tree + "|review", () => call("/api/run", { tree: el.dataset.tree, task: "review" }), started);
         }
         else if (a === "archive") {
             const t = treeOf(el.dataset.tree);
@@ -1097,7 +1094,9 @@ document.addEventListener("click", async (e) => {
                 ls("dash.inputs", IN);
             };
             const note = r0.missing.length ? " · без ответа: " + r0.missing.join(", ") : "";
-            if (r0.mode === "chat")
+            const card = r0.mode === "chat" && (S.inbox || []).find(c => c.kind === "ownerq" &&
+                c.sources?.[key] && "chat:" + c.sources[key] === r0.scope);
+            if (r0.mode === "chat" && !card)
                 press("oqsubmit|" + r0.scope, async () => {
                     await call("/api/agent/send", { key, text: r0.text });
                     done();
@@ -1105,7 +1104,7 @@ document.addEventListener("click", async (e) => {
                 }, "Ответ отправлен" + note);
             else
                 press("oqsubmit|" + r0.scope, async () => {
-                    const r = await call("/api/ownerq-answer", { tree: key, text: r0.text });
+                    const r = await call("/api/ownerq-answer", { tree: card?.tree || key, text: r0.text, id: card?.id || r0.id });
                     done();
                     if (key !== "orchestrator") {
                         OPENCHAT.add(key);

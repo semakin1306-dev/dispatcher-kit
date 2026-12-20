@@ -29,3 +29,10 @@ export async function wagonParent(dir, wave) {
     if (!log.ok) throw Error("Не удалось определить начало вагона");
     return log.out.trim().split("\n").at(-1).split(" ")[0];
 }
+
+export function checksReady(t) {
+    const v = t?.verdict;
+    return !!v && !t.planError && ["ok","notneeded"].includes(v.build) &&
+        ["green","notneeded"].includes(v.guards) && ["green","notneeded"].includes(v.tests) &&
+        !!t.proofChecks?.length && t.proofChecks.every(p => p.state === "ok");
+}

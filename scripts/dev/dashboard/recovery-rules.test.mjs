@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { technicalRetry, restoreReason } from "./recovery-rules.mjs";
+import { technicalRetry, restoreReason, restoreViaChain } from "./recovery-rules.mjs";
 import { tokenParts } from "./token-stats.mjs";
 import { onceUsage } from "../runtimes/once-usage.mjs";
 
@@ -32,4 +32,14 @@ test("предварительная проверка кешируется то�
     assert.equal(ready([job]),true);
     for (const patch of [{fpStart:"b"},{fpEnd:"c"},{tree:"q"},{task:"other"}]) assert.equal(ready([{...job,...patch}]),false);
     assert.equal(ready([job,{...job,status:"fail"}]),false);
+});
+
+test("после паузы строгий автопоезд сам выбирает станцию для прерванного автопрогона", () => {
+    const automatic = { task:"parts", auto:true, pausedAt:1, status:"cancelled" };
+    const slot = {kind:"slot"};
+    assert.equal(restoreViaChain(automatic,slot,true),true);
+    assert.equal(restoreViaChain(automatic,slot,false),false);
+    assert.equal(restoreViaChain({...automatic,auto:false},slot,true),false);
+    assert.equal(restoreViaChain({...automatic,pipeline:true},slot,true),false);
+    assert.equal(restoreViaChain(automatic,{kind:"staging"},true),false);
 });

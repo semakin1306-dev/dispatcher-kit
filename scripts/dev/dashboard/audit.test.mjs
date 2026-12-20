@@ -123,3 +123,130 @@ test("Codex получает связанный патч целиком и пр�
   assert.equal(calls.length,1)
   assert.equal(calls[0].marks.length,12)
 })
+
+test("аудит Codex продолжает свой сеанс с новым заданием и проверяет все 12 оценок", async () => {
+  const calls = [], remembered = []
+  const opts = {data,identity:"slot-A",snapshot:"first",runtime:"codex",parts,risky:true,
+    render:s => "Полный снимок "+s, cancelled:()=>false,progress:()=>{},
+    run:async (s,id) => {calls.push({s,id});return {...answer(s),sessionId:"thread-A"}},
+    remember:(id,stats)=>remembered.push({id,...stats})}
+  assert.ok((await audit(opts)).ok)
+  const next = {...opts,snapshot:"second",previous:{id:remembered[0].id},delta:async()=>"Изменения и замечания"}
+  assert.ok((await audit(next)).ok)
+  assert.equal(calls[1].id,"thread-A")
+  assert.match(calls[1].s,/^Изменения и замечания/)
+  assert.doesNotMatch(calls[1].s,/Полный снимок/)
+  assert.match(calls[1].s,/ОЦЕНКИ \w+ \+{12}/)
+  assert.equal(remembered[1].continued,true)
+  await audit(next)
+  assert.equal(calls.length,2)
+  assert.equal((await audit({...next,snapshot:"third",run:async()=>({...answer(calls[1].s),sessionId:"thread-A"})})).ok,false)
+  assert.equal(remembered.length,2)
+  await audit({...next,snapshot:"fourth",delta:async()=>null})
+  assert.equal(calls.at(-1).id,undefined)
+  assert.match(calls.at(-1).s,/Полный снимок/)
+})
+
+test("разница снимков охватывает незакоммиченные добавления, удаления, правки и не доверяет испорченной базе", async () => {
+  const {snapshotDelta} = await import("./audit-delta.mjs")
+  const dir = fs.mkdtempSync(path.join(data,"delta-"))
+  execFileSync("git",["init","-q"],{cwd:dir})
+  const save = (f,s)=>fs.writeFileSync(path.join(dir,f),s)
+  save("same.js","untouched")
+  save("old.js","old")
+  save("edited.js","before")
+  const a = await freezeTree(data,dir,"scope","base")
+  fs.unlinkSync(path.join(dir,"old.js"))
+  save("new.js","added")
+  save("edited.js","after")
+  const b = await freezeTree(data,dir,"scope","base")
+  const diff = await snapshotDelta(b,a.content)
+  for(const key of ["-old","+added","-before","+after"]) assert.ok(diff.includes(key))
+  assert.doesNotMatch(diff,/untouched/)
+  fs.chmodSync(path.join(a.dir,"old.js"),0o600)
+  fs.writeFileSync(path.join(a.dir,"old.js"),"stale")
+  assert.equal(await snapshotDelta(b,a.content),null)
+})
+
+test("смена журнала сохраняет профиль аудита, новая база, модель или роль изолируют его", async () => {
+  const {auditSession,digest,sessionKey} = await import("./review-session.mjs")
+  const t = {epic:"demo",key:"slot",wave:"WV-0001",path:"repo"}, rv = {name:"A",rt:{name:"codex"}}
+  const key = sessionKey(t,"branch",digest(JSON.stringify(["plan","old",true,"base"])),rv,"model")
+  const prior = {reviewDocs:"old",reviewSessions:{A:{id:"thread-A",key}}}
+  const match = (prev,plan="plan",base="base",role=rv,model="model")=>auditSession(t,"branch",plan,true,base,role,model,prev)
+  const first = match(prior)
+  assert.equal(first.candidate.id,"thread-A")
+  const next = {reviewDocs:"changed",reviewSessions:{A:{id:"thread-A",key:first.key,profile:first.profile}}}
+  assert.equal(match(next).profile,key)
+  assert.equal(match(next).candidate.id,"thread-A")
+  assert.equal(match(next,"other").candidate,null)
+  const updated = match({...next,reviewScope:"plan",audit:{base:"base"}},"updated")
+  assert.equal(updated.replan,true)
+  assert.equal(updated.candidate.id,"thread-A")
+  assert.equal(updated.profile,key)
+  assert.notEqual(updated.key,first.key)
+  assert.equal(match(next,"plan","other").candidate,null)
+  assert.equal(match(next,"plan","base",{...rv,name:"B"}).candidate,null)
+  assert.equal(match(next,"plan","base",rv,"other").candidate,null)
+})
+
+test("при дорогом продолжении ревьюер получает только новое задание без длинной истории", async () => {
+  const {expensiveResume} = await import("./review-session.mjs")
+  const who = {tree:"slot",wave:"wv-1111",role:"A",model:"m",jobId:"now"}
+  const full = {type:"agent.service",runtime:"codex",key:"slot",wave:who.wave,purpose:"review-A",model:"m",ok:true,measured:true,continued:false,jobId:"before",in:120,cr:20}
+  const recent = {...full,continued:true,jobId:"now",in:300,cr:180}
+  assert.equal(expensiveResume([full,recent],who),true)
+  assert.equal(expensiveResume([full,{...recent,cr:220}],who),false)
+  assert.equal(expensiveResume([full,{...recent,measured:false}],who),false)
+  assert.equal(expensiveResume([full,recent],{...who,role:"B"}),false)
+  let stats
+  const result = await audit({data,identity:"review",snapshot:"next",runtime:"codex",parts,risky:true,clean:true,
+    previous:{id:"old-thread"},render:s=>"Полный снимок "+s,delta:async()=>"Прошлый вердикт и дифф",
+    cancelled:()=>false,progress:()=>{},remember:(id,s)=>{stats=s},
+    run:async (s,id)=>{
+      assert.equal(id,undefined)
+      assert.match(s,/^Прошлый вердикт и дифф/)
+      assert.doesNotMatch(s,/Полный снимок/)
+      assert.match(s,/ОЦЕНКИ \w+ \+{12}/)
+      return {...answer(s),sessionId:"new-thread"}
+    }})
+  assert.equal(result.ok,true)
+  assert.equal(stats.clean,true)
+  assert.ok(stats.sentChars<stats.fullChars)
+})
+
+test("правила и план образуют общий префикс полного ревью и проверки правок",async()=>{
+  const {reviewPrompt}=await import("./prompt.mjs")
+  const common={br:"demo",references:"общие нормы проекта",plan:"план поставки"}
+  const first=reviewPrompt({...common,prev:"история",diff:{patch:"первый"}})
+  const next=reviewPrompt({...common,phase:"проверка правок",diff:{patch:"второй"}})
+  assert.ok(first.includes(common.references))
+  assert.ok(next.startsWith(first.slice(0,first.indexOf(common.plan)+common.plan.length)))
+  assert.ok(next.includes("проверка правок"))
+})
+
+test("после раздельного аудита небольшой дифф получает один чистый контекст, без чужих сессий", async () => {
+  const calls = [], saved = []
+  const opts = {data,identity:"large-A",snapshot:"large",runtime:"codex",risky:true,
+    parts:[{file:"large",block:"a".repeat(197000)}],render:s => s,progress:()=>{},cancelled:()=>false,
+    run:async (s,id,isolated) => { calls.push({s,id,isolated});return {...answer(s),sessionId:"new"} },
+    remember:(id,stats) => saved.push({id,...stats})}
+  assert.ok((await audit(opts)).ok)
+  assert.equal(calls.length,2)
+  assert.equal(saved[0].segmented,true)
+  assert.equal(saved[0].id,null)
+  const next = {...opts,snapshot:"large-fix",previous:saved[0],clean:true,delta:async()=>"Прошлый вердикт и полный дифф"}
+  assert.ok((await audit(next)).ok)
+  assert.equal(calls.length,3)
+  assert.equal(calls.at(-1).isolated,true)
+  assert.equal(calls.at(-1).id,undefined)
+  assert.match(calls.at(-1).s,/^Прошлый вердикт и полный дифф/)
+  assert.match(calls.at(-1).s,/ОЦЕНКИ \w+ \+{12}/)
+  assert.equal(saved.at(-1).id,"new")
+  for (const [snapshot,delta] of [["lost",async()=>null],["big",async()=>"x".repeat(192001)]]) {
+    const n=calls.length
+    assert.ok((await audit({...next,snapshot,delta})).ok)
+    assert.equal(calls.length,n+2)
+    assert.ok(calls.slice(n).every(c => !c.id && !c.isolated))
+  }
+})

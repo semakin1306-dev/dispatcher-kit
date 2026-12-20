@@ -75,6 +75,7 @@ function norm(s) {
 function cases() {
   const out = {}
   const put = (k, v) => { out[k] = norm(v) }
+  put("review.receipts", prompt("review-receipts", { phase:"после тестов", records: JSON.stringify([{job:"j1",task:"tests",input:"",criteria:["i1"]}]) }))
   put("agents.orch", A.agentSystemPrompt("orchestrator@ep-g"))
   put("agents.orch.empty", A.agentSystemPrompt("orchestrator@ep-none"))
   put("agents.slot", A.agentSystemPrompt("wv-g1"))
@@ -223,4 +224,34 @@ test("каждый файл подсказки используется, и у �
   const calls = promptCalls()
   assert.deepEqual(files.filter((n) => !calls.has(n)), [], "файлы подсказок без вызова prompt(\"имя\")")
   assert.deepEqual([...calls.keys()].filter((n) => !files.includes(n)).map((n) => n + " (" + calls.get(n) + ")"), [], "вызовы без файла")
+})
+
+test("разведка получает задание на чтение без станций разработки", () => {
+  const slot = S.EPICS[0].slots[0]
+  const before = slot.readOnly
+  try {
+    slot.readOnly = true
+    const task = A.genSlotPrompt(slot.slot)
+    assert.match(task, /только чтение/)
+    assert.match(task, /WV-0001-first/)
+    assert.doesNotMatch(task, /красный тест|ЗАДАЧА СЛОТА/)
+  } finally {
+    if (before === undefined) delete slot.readOnly
+    else slot.readOnly = before
+  }
+})
+
+test("внутренние старты слотов разделяют роль и не дублируют её в задаче", () => {
+  const first = A.genSlotPrompt("wv-g1",{standalone:false})
+  const second = A.genSlotPrompt("wv-g2",{standalone:false})
+  assert.ok(personaTail.length > 100)
+  const a = A.agentSystemPrompt("wv-g1"), b = A.agentSystemPrompt("wv-g2")
+  assert.ok(a.startsWith(persona) && b.startsWith(persona))
+  const shared = a.slice(0,a.indexOf("ОКРУЖЕНИЕ ПАПКИ."))
+  assert.ok(shared.includes(prompt("slot-system")) && b.startsWith(shared), "номер слота не разбивает общую часть")
+  assert.ok(first && second && first !== second)
+  assert.ok(!first.includes(personaTail))
+  assert.ok(A.genSlotPrompt("wv-g1").includes(personaTail))
+  assert.equal(A.slotFileTask(personaTail+"\n\n=====\nЗАДАЧА СЛОТА\n=====\n\nМоя задача"), "Моя задача")
+  assert.equal(A.slotFileTask("Своя роль\nМоя задача"), "Своя роль\nМоя задача")
 })

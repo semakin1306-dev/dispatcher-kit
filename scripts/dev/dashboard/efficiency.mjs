@@ -12,10 +12,12 @@ export function scenario(plan) {
   return Object.fromEntries(fields.map(k=>[k,value[k].trim()]))
 }
 export function buildDecision(tree,fp,stamp,jobs) {
-  if (!tree?.buildNeeded || !fp || stamp?.fp===fp) return "ready"
+  if (!tree) return "ready"
   const last=jobs.findLast(j=>j.tree===tree.key && j.task==="build" && !j.cancelled)
   if (last && ["running","waiting","queued"].includes(last.status)) return "pending"
+  if (!(tree.buildNeeded || tree.proofChecks?.some(p=>p.task==="build")) || !fp) return "ready"
   if (last?.fpStart===fp && last.status==="fail") return "failed"
+  if (stamp?.fp===fp) return "ready"
   return "build"
 }
 export function priority(job,now=Date.now()) {
@@ -30,6 +32,7 @@ export function slowJobs(jobs,now=Date.now()){
     const ms=now-(queue?j.queuedAt:j.lastOutAt||j.startedAt)
     if(!(ms>=(queue?60000:300000))) return []
     return [{id:j.id,tree:j.tree,task:j.task,queue,seconds:Math.floor(ms/1000),
+      urgent:queue && ms>=15*60000,
       why:queue?j.waitReason||"Ожидание места":"Нет вывода более пяти минут"}]
   }).sort((a,b)=>b.seconds-a.seconds)
 }

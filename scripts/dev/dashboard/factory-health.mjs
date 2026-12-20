@@ -53,7 +53,6 @@ export async function preflightFactory({dry=false,agent=PROJECT.agent}={}) {
   }
   if (factory("sandbox") && (agent.runtimes?.slot || agent.runtime) !== "codex") errors.push("Для песочницы слота нужен Codex")
   if (factory("proof") && PROJECT.modules?.review === false) errors.push("Строгая приёмка требует включённого ревью")
-  if (factory("proof") && !agent.models?.reviewB) warnings.push("Для рискованных правок задайте reviewB")
   const roles = ["slot","orch","review","reviewB"]
   const hasCodex = roles.some(k => (agent.runtimes?.[k] || agent.runtime) === "codex")
   if (hasCodex && factory("routing") && !dry && !DRY) {

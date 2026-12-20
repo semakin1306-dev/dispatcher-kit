@@ -1,3 +1,4 @@
+import { changeRisk, riskLabel } from "./change-risk.mjs";
 import { factory } from "../factory.mjs";
 import { inspectWave, proofChecks, proofNeeds, reviewProof } from "./evidence.mjs";
 import { specsForWave } from "./accept-rules.mjs";
@@ -35,15 +36,15 @@ import { acceptSpecFiles, accEntry, accKey, checklistOf, chkKey, wagonAccepted }
 import { agents, waveOfAgent, push, deliver, ensureAgent } from "./agents.mjs";
 import { markSlotDone } from "./slot-done.mjs";
 import { brief } from "./epic-journal.mjs";
-import { autoAnswer } from "./auto-owner.mjs";
+import { autoAnswer, singleDecision } from "./auto-owner.mjs";
 import { branchChanges, workChanges } from "./changes.mjs";
 import { ANSI, DATA, DRY, FINAL, logEvent, logPath, settings } from "./config.mjs";
 import { syncAskOf, syncMarkOf } from "./epics.mjs";
 import { branchOfMerge, wavesOfMerge } from "./train-rules.mjs";
 import { ACC_SPEC_RE, DOC_RE, SPEC_RE, specOnlyOf, buildInput, DIST_TASKS, buildStampOf, codeFp, jobFresh, productFiles, setBuildStamp } from "./fingerprint.mjs";
 import { firstCommitAt, git, stagingTreeSha, untrackedShim, withGitPriority } from "./git.mjs";
-import { addCard, ibId, inboxCards, keepCards, addOwnerQuestion, ownerAnswers } from "./inbox.mjs";
-import { hasSafeDefault, ownerReuseText, recallAnswer, sameQuestion } from "./inbox-rules.mjs";
+import { addCard, ibId, inboxCards, addOwnerQuestion, ownerAnswers, saveInbox, waitsForOwner } from "./inbox.mjs";
+import { hasSafeDefault, ownerReuseText, recallAnswer } from "./inbox-rules.mjs";
 import { late } from "./late.mjs";
 import { verdictJob } from "./loops.mjs";
 import { depsOf } from "./pipeline.mjs";
@@ -68,7 +69,7 @@ import {
     touchedFiles,
 } from "./regress.mjs";
 import { parseTaskLog } from "./parsers.mjs";
-import { PRESETS, TREES, isOrch, orchOfKey, trainWaveOf, treeByKey } from "./trees.mjs";
+import { PRESETS, TREES, epicOfKey, isOrch, orchOfKey, trainWaveOf, treeByKey } from "./trees.mjs";
 import { earlyState } from "./early-checks.mjs";
 import { TASKS, buildHow, buildNeed } from "./tasks.mjs";
 import { autoChain, frozenAfterCommit } from "./autochain.mjs";
@@ -293,7 +294,7 @@ async function inspectDone(t, text) {
  * После хода агента: доклад «ГОТОВО» — отметка «волна закончена» и толчок автопоезда; раздел «Вопросы владельцу» —
  * карточка (или автоответ в режиме «без владельца»).
  */
-export function afterSlotTurn(key, text) {
+export function afterSlotTurn(key, text, sourceId = "") {
     const q = ownerQuestions(text);
     if (!isOrch(key)) {
         const hs = SLOT_STATUS_RE.exec(text);
@@ -315,29 +316,47 @@ export function afterSlotTurn(key, text) {
     else if (!q)
         return;
     // Тот же вопрос этого дерева уже висит без ответа: не заводим заново и не сбрасываем возраст (BL-0079).
-    if (q && !DRY) {
-        const same = inboxCards().find((c) => c && c.kind === "ownerq" && c.tree === key && !c.closed && !c.answered && sameQuestion(c.text, q));
+    if (!q) return;
+    const epic = epicOfKey(key) || "", wave = waveOfAgent(key) || "";
+    if (!DRY) {
+        const same = inboxCards().find(c => (c.epic || "") === epic && waitsForOwner(c, key) && c.text === q && (c.tree === key ? c.wave : c.waves?.[key]) === wave);
         if (same) {
-            same.text = q;
+            if (sourceId) same.sources = { ...same.sources, [key]: sourceId };
             same.lastAt = Date.now();
             same.repeats = (same.repeats || 0) + 1;
             logEvent("owner.question.repeat", { tree: key, n: same.repeats, safe: !!same.safe });
             return;
         }
     }
-    // Новый ответ заменяет прежнюю карточку вопросов этого дерева: старые вопросы либо повторены, либо уже не нужны.
-    keepCards((x) => !(x.kind === "ownerq" && x.tree === key));
-    // Тот же вопрос владельцу уже отвечали (память переживает сессии и перезапуски): отдаём агенту прежнее слово и
-    // карточку не заводим. Иначе один вопрос спрашивали снова после ротации контекста (28 вопросов на 9 ответов).
-    if (q && !DRY) {
-        const prev = recallAnswer(ownerAnswers(), q);
+    // Новый отчёт не отменяет открытый вопрос. Память не переносит согласие между волнами и эпиками.
+    const sid = agents.get(key)?.sessionId || null;
+    const current = () => (epicOfKey(key) || "") === epic && (waveOfAgent(key) || "") === wave;
+    const ask = () => {
+        const safe = hasSafeDefault(q) && !singleDecision(q);
+        addOwnerQuestion({ id: ibId(), kind: "ownerq", tree: key, epic, wave, sources: { [key]: sourceId }, text: q, at: Date.now(), safe, sid });
+        logEvent("owner.question", { tree: key, safe, n: (q.match(/^\s*\d+[.)]\s/gm) || []).length || 1, chars: q.length, brief: brief(q) });
+    };
+    const respond = (message, kind, delay, partial = false) => {
+        setTimeout(async () => {
+            if (!current()) return;
+            try {
+                const a = await ensureAgent(key);
+                await a.rt?.sessionReady?.();
+                if (!a.dead && !a.busy && !a.stopping && (!sid || a.sessionId === sid) && current() &&
+                    (kind !== "auto-owner" || settings.autoOwnerUntil > Date.now())) {
+                    deliver(a, message, kind, { owner: true });
+                    return;
+                }
+            } catch (e) { console.error("ответ слоту:", e.message); }
+            if (!partial && current()) { ask(); saveInbox(); }
+        }, delay);
+    };
+    if (!DRY && epic && wave && !singleDecision(q)) {
+        const prev = recallAnswer(ownerAnswers().filter(a => a.epic === epic && a.tree === key && a.wave === wave && a.q === q), q);
         if (prev) {
             const ago = new Date(Number(prev.at) || Date.now()).toLocaleDateString("ru-RU");
             logEvent("owner.reuse", { tree: key, q: brief(q), at: Number(prev.at) || 0 });
-            setTimeout(() => ensureAgent(key).then((a) => {
-                if (!a.busy)
-                    deliver(a, ownerReuseText(prev, ago), "owner-memory", { owner: true });
-            }).catch((e) => console.error("память ответа владельца:", e.message)), 1200);
+            respond(ownerReuseText(prev, ago), "owner-memory", 1200);
             return;
         }
     }
@@ -347,19 +366,12 @@ export function afterSlotTurn(key, text) {
         const ans = autoAnswer(q);
         if (ans) {
             logEvent("auto.owner", { tree: key, skipped: ans.skipped.length });
-            setTimeout(() => ensureAgent(key).then((a) => {
-                if (!a.busy)
-                    deliver(a, ans.text, "auto-owner", { owner: true });
-            }).catch((e) => console.error("автоответ владельца:", e.message)), 1500);
+            respond(ans.text, "auto-owner", 1500, !!ans.skipped.length);
             if (!ans.skipped.length)
                 return;
         }
     }
-    if (q) {
-        const safe = hasSafeDefault(q);
-        addOwnerQuestion({ id: ibId(), kind: "ownerq", tree: key, text: q, at: Date.now(), safe, sid: (agents.get(key) || {}).sessionId || null });
-        logEvent("owner.question", { tree: key, safe, n: (q.match(/^\s*\d+[.)]\s/gm) || []).length || 1, chars: q.length, brief: brief(q) });
-    }
+    ask();
 }
 
 // ───────────────────────────── вливы и планы ─────────────────────────────
@@ -508,7 +520,7 @@ export async function withStages(t, merges) {
     const hasCode = t.ahead > 0 || t.dirtyTracked > 0 || t.dirtyUntracked > 0;
     t.hasCode = hasCode;
     {
-        const oq = inboxCards().find((x) => x.kind === "ownerq" && x.tree === t.key);
+        const oq = inboxCards().find(x => waitsForOwner(x, t.key));
         t.ownerQ = oq ? oq.text : null;
     }
     if (!bn.needed && t.exists && hasCode)
@@ -516,17 +528,18 @@ export async function withStages(t, merges) {
     const bj = [...jobList()].reverse().find((j) => j.tree === t.key && j.task === "build" && ["ok", "fail"].includes(j.status));
     let bfresh = bj && bj.status === "ok" ? jobFresh(bj, t) : "no";
     // Код менялся после сборки, но не в её входах (тесты, документы): сборка годна, отметка сборки переносится на новый код.
-    if (bj && bj.status === "ok" && bfresh !== "ok" && bj.snap) {
+    if (bj && bj.status === "ok" && bfresh !== "ok" && bj.snap && bj.fpStart && bj.fpStart === bj.fpEnd && buildStampOf(t.key,t.path)?.job === bj.id) {
         const cur = await curSnapOf(t).catch(() => null);
         if (cur && [...new Set([...Object.keys(bj.snap), ...Object.keys(cur)])].filter(buildInput).every((f) => (bj.snap[f] || "—") === (cur[f] || "—"))) {
             bfresh = "ok";
-            if (t.fp && (buildStampOf(t.key) || {}).fp !== t.fp)
+            if (t.fp && (buildStampOf(t.key,t.path) || {}).fp !== t.fp)
                 setBuildStamp(t.key, { fp: t.fp, at: Date.now(), job: bj.id, carried: true });
         }
     }
+    if (bn.needed && bfresh === "ok" && buildStampOf(t.key,t.path)?.fp !== t.fp) bfresh = "stale";
     // Прогон на удалённой машине собирает там сам: его зелёный итог на этом коде засчитывает и сборку.
     if (bn.needed && bfresh !== "ok") {
-        const rj = [...jobList()].reverse().find((j) => j.tree === t.key && j.runOn && DIST_TASKS.has(j.task) && j.status === "ok");
+        const rj = [...jobList()].reverse().find((j) => j.tree === t.key && j.runOn && j.runOn !== "local" && DIST_TASKS.has(j.task) && j.status === "ok");
         if (rj && jobFresh(rj, t) === "ok") {
             bfresh = "ok";
             auto.build = "сборка шла на удалённой машине перед прогоном " + rj.id + " на текущем коде";
@@ -543,6 +556,7 @@ export async function withStages(t, merges) {
     }
     // Тесты волны: пресеты слота, иначе тесты по умолчанию из конфига (без ввода), иначе первый гард — чтобы станции было что ждать.
     const planFile = t.train ? wagonPlanFile(t, t.wagon) : planFileOf(t);
+    t.reviewDocs = hasCode && !t.readOnly ? await reviewDocs(t.path) : "";
     t.proofChecks = [];
     t.presets = PRESETS[t.key] || [];
     if (!t.readOnly && t.kind === "slot" && planFile) {
@@ -551,15 +565,20 @@ export async function withStages(t, merges) {
             const plan = fs.readFileSync(planFile, "utf8");
             t.presets = waveChecks(plan, t.wagon || t.wave, PROJECT.tasks, t.presets,
                 t.train ? t.trainArea : t.area, after);
-            if (factory("proof")) t.proofChecks = proofChecks(plan,t,jobList(),proofNeeds(plan,t));
+            if (factory("proof")) {
+                const last = jobList().findLast(j => belongsToWave(j,t) && j.audit?.complete && j.status === "ok");
+                const audited = t.fp && last && last.fpEnd === t.fp && last.fpStart === last.fpEnd && sameDocs(last,t.reviewDocs) ? last.audit : null;
+                t.proofChecks = proofChecks(plan,t,jobList(),proofNeeds(plan,t),audited);
+            }
         } catch (e) { t.planError = "План волны — " + e.message.slice(0, 170); }
     }
     const entries0 = t.presets.length ? t.presets : TEST_DEFAULT.length ? TEST_DEFAULT : GUARDS.slice(0, 1).map((task) => ({ task, input: "" }));
+    t.defaultChecks = !t.presets.length && !t.readOnly && !t.train ? entries0 : [];
     const taskIds = entries0.map((p) => p.task);
     const last = (id) => [...jobList()].reverse().find((j) => j.tree === t.key && j.task === id && ["ok", "fail"].includes(j.status));
     // Прогон-ответ по задаче: падение по признакам сбоя окружения (ENV_FAIL_RE) не считается — это не ответ о коде.
     const answerOf = (id, input) => verdictJob({ jobs: [...jobList()].reverse().filter((j) => j.tree === t.key && !(j.status === "fail" && ENV_FAIL_RE.test(j.summary || ""))),
-        task: id, input, fp: t.fp, fresh: (j) => jobFresh(j, t) === "ok" });
+        task: id, input, fp: t.fp, covers: input ? j => jobCovers(j, { task:id, input }) : null, fresh: (j) => jobFresh(j, t) === "ok" });
     const L = suiteLedger(t), cur = await curSnapOf(t), entries = entries0;
     t.suites = [];
     const states = entries.map((p) => {
@@ -607,8 +626,11 @@ export async function withStages(t, merges) {
     };
     const missing = t.proofChecks.filter(x => x.state === "none");
     if (missing.length && tv === "none") t.verdict.note = "Нужен точный прогон по плану — " + missing.map(p => p.task + (p.input ? "=" + p.input : "")).join(", ");
-    if (tv === "green")
-        auto.tests = `зелёные на текущем коде: ${taskIds.join(", ")}`;
+    if (tv === "green") {
+        const reused = [...new Set(t.proofChecks.map(p => p.reused).filter(Boolean))];
+        auto.tests = `зелёные на текущем коде: ${taskIds.join(", ")}` +
+            (reused.length ? " · по неизменным входам зачтены " + reused.join(", ") : "");
+    }
     else if (tv === "notneeded")
         auto.tests = notRequired("нет настроенных тестов для этого слота");
     {
@@ -621,13 +643,27 @@ export async function withStages(t, merges) {
         // выполнится никогда — кнопка скажет «уже зелёные на этом коде», а станция «Тесты» останется стоять (02.12.2026, Т3).
         t.reqs = frozen ? [] : pend.filter((r) => r.task !== "build" && !GUARD_REQ.has(r.task)).map((r) => ({ task: r.task, input: r.input || "" }));
     }
-    const touched = t.readOnly ? [] : await touchedFiles(t.path);
+    const base = t.readOnly ? null : await git(t.path, ["merge-base", "staging", "HEAD"]);
+    if (base && (!base.ok || !base.out)) throw Error("Не определена база регресса");
+    const touched = t.readOnly ? [] : await touchedFiles(t.path, base.out);
     t.touched = touched.filter((f) => !/__tests__\//.test(f));
     {
         // Станции-проверки по характеру правки: включаются, только когда файлы этого рода затронуты.
         // Не касается — станция пройдена с оговоркой; касается — стоит и ждёт отметки (авто-проверки у неё нет).
         const has = (re) => t.touched.some((f) => re.test(f));
-        const patch = t.readOnly || !t.touched.length ? "" : String((await git(t.path, ["diff", "-U0", "staging...HEAD"], 30000)).out || "");
+        const diff = !touched.length ? null : await git(t.path, ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "-U0", base.out, "--"], 30000, true);
+        const patch = diff?.out || "";
+        t.risk = changeRisk(touched, patch, { readOnly: t.readOnly, unknown: !!t.dirtyUntracked || diff?.ok === false });
+        if (t.risk.elevated && !t.presets.length) t.defaultChecks = entries0;
+        if (auto.plan) auto.plan += " · " + riskLabel(t.risk);
+        if (["docs","style","read"].includes(t.risk.kind))
+            auto.red = notRequired(t.risk.reason + " — проверка результата без искусственного падения");
+        if (t.risk.kind === "docs" && !t.presets.length && !t.proofChecks.length && !t.planError && !t.reqs?.length) {
+            t.verdict.tests = "notneeded";
+            t.verdict.note = "";
+            t.defaultChecks = [];
+            auto.tests = notRequired("только документация, обязательных тестов в плане нет");
+        }
         const secretHits = scanSecrets(patch);
         auto.secrets = has(/(^|\/)(\.env($|\.)|credentials|secrets?|id_rsa|id_ed25519|\.pem$|\.p12$)/i) || secretHits.length ? "" : notRequired("секретов в правке нет");
         if (secretHits.length) t.secretHits = secretHits;
@@ -645,7 +681,7 @@ export async function withStages(t, merges) {
     t.accTouched = touched.some((f) => ACC_SPEC_RE.test(f));
     {
         // гард нужен только при правке продуктового кода (пути областей конфига) или спек приёмки
-        const need = !!(t.prodTouched || t.accTouched);
+        const need = !!(t.prodTouched || t.accTouched || t.risk.elevated);
         const gs = GUARDS.map((id) => answerOf(id)), gst = gs.map((j) => (!need ? "ok" : !j ? "none" : j.status === "fail" ? "fail" : jobFresh(j, t)));
         t.verdict.guards =
             t.readOnly || !GUARDS.length || (!need && !gs.some(Boolean))
@@ -675,7 +711,7 @@ export async function withStages(t, merges) {
     {
         // Регресс — соседи по тронутым путям. Красное, которое есть и на самом staging (сверка прогоном staging), унаследовано и
         // ветке не вменяется; упавшие спеки, прошедшие позже на этом же коде, — зелёные.
-        const plan = t.readOnly || specOnlyOf(touched, hasCode) ? [] : await regressForTree(touched, t.path, t.fp);
+        const plan = t.readOnly || t.risk.kind === "docs" || (!t.risk.elevated && specOnlyOf(touched, hasCode)) ? [] : await regressForTree(touched, t.path, t.fp, t.risk.elevated);
         const stgSets = plan.some((it) => BASE_TASKS.has(it.task)) ? await stagingSpecSets().catch(() => null) : null;
         const calc = (it) => {
             const j = [...jobList()].reverse().find((k) => k.tree === t.key && jobCovers(k, it) && ["ok", "fail", "running", "queued", "waiting"].includes(k.status));
@@ -756,7 +792,6 @@ export async function withStages(t, merges) {
     }
     {
         // Ревью: последний прогон ревьюера; если у него нет вердикта (оборвался), берётся последний с вердиктом на том же коде.
-        t.reviewDocs = hasCode && !t.readOnly ? await reviewDocs(t.path) : "";
         const rAll = [...jobList()].reverse().filter((j) => belongsToWave(j, t) && ["ok", "fail"].includes(j.status));
         const last = rAll[0], withVerdict = rAll.find((j) => j.review && j.review.verdict);
         const rj = last && !last.audit && !(last.review && last.review.verdict) && withVerdict && withVerdict.fpEnd === last.fpEnd && sameDocs(withVerdict, t.reviewDocs) ? withVerdict : last;
@@ -802,7 +837,7 @@ export async function withStages(t, merges) {
     }
     // Быстрый путь: правка только спек (и документов) не задевает соседей и не требует сборки и ревью; спеки приёмки идут на
     // стенде, поэтому и станция «Тесты» не нужна.
-    t.specOnly = specOnlyOf(touched, hasCode);
+    t.specOnly = !t.risk.elevated && specOnlyOf(touched, hasCode);
     if (t.specOnly && t.verdict) {
         t.verdict.regress = "notneeded";
         t.verdict.rnote = "";
@@ -857,7 +892,7 @@ export async function withStages(t, merges) {
         auto.tests = notRequired("слоту разведки тесты не нужны: кода он не пишет");
     }
     // У вагона без своих тестов станция «Тесты» не нужна; гарды поезда — отдельная станция.
-    if (t.train && !t.presets.length && t.verdict) {
+    if (t.train && !t.presets.length && !t.proofChecks.length && !t.risk.elevated && t.verdict) {
         t.verdict.tests = "notneeded";
         t.verdict.note = "";
         auto.tests = notRequired("у вагона " + (t.wagon || "") + " нет своих тестов — станция не нужна (гарды — своя станция)");
@@ -1033,7 +1068,12 @@ export function deriveStationResults(t, auto, mk, landed = false) {
         const hint = t.reviewProofIssue + (mk.review === true ? ". Ручная отметка сохранена, для влива нужен отчёт ревьюера" : "");
         auto = { ...auto, review: { outcome: "failed", hint } };
     }
-    return STATIONS.map((s) => {
+    const order = [...STATIONS];
+    if (factory("proof")) {
+        const [review] = order.splice(order.findIndex(s => s.id === "review"),1);
+        order.splice(order.findIndex(s => s.id === "build"),0,review);
+    }
+    return order.map((s) => {
         if (!stationOn(s.id))
             return { id: s.id, label: s.label, done: true, optional: true, source: "none", ...notRequired("модуль отключён") };
         if (PROJECT.stations.beforeBuild.includes(s.id)) {

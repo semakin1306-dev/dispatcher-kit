@@ -69,6 +69,28 @@ test("add-slot: запись в реестре от области конфиг�
     assert.match(text, /^id: WV-0001$/m);
     assert.match(text, /^epic: demo$/m);
     assert.ok(planIsStub(text), "заготовка — пока подсказки шаблона на месте");
+    assert.match(text, /Файлы —/);
+    assert.match(text, /Сохранить —/);
+    const before = reg();
+    const check = () => cli("presets", "П1", "--plan", plan, "--dry-run");
+    const draft = check();
+    ok(draft);
+    assert.match(draft.stdout, /подсказка .*источник/);
+    const ready = text.replace(/\(кто и что запросил.*|\(как устроено сейчас.*/g, "Описание");
+    try {
+        fs.writeFileSync(plan, ready + "\n```checklist WV-0001\ni1 | экран | нажать | | авто\n```");
+        assert.match(check().stdout, /i1 — укажите место/);
+        fs.writeFileSync(plan, ready + "\n```checklist WV-0001\ni1 | экран | нажать | видно | авто\n```");
+        const valid = check();
+        ok(valid);
+        assert.doesNotMatch(valid.stdout, /подсказка/);
+        fs.appendFileSync(plan, "\n```dispatcher-scenario\n{}\n```\n```accept-playwright\n[]\n```");
+        const issues = check();
+        ok(issues);
+        assert.match(issues.stdout, /dispatcher-scenario/);
+        assert.match(issues.stdout, /accept-playwright/);
+        assert.deepEqual(reg(), before);
+    } finally { fs.writeFileSync(plan, text); }
     assert.match(r.stdout, /✔ подготовка: node -e 0/);
     assert.equal(git(path.join(WT, s.slot), "branch", "--show-current").stdout.trim(), s.branch);
 });
@@ -78,6 +100,9 @@ test("add-slot: номер волны — следующий по реестру
     const s = epic().slots[1];
     assert.equal(s.slot, "wv0002-razvedka");
     assert.equal(s.readOnly, true);
+    const plan = fs.readFileSync(path.join(WT, "epic-demo", ".claude", "plans", "waves", "WV-0002-razvedka.md"), "utf8");
+    assert.match(plan, /Вопрос исследования/);
+    assert.doesNotMatch(plan, /красный тест|dispatcher-wave|checklist/);
     assert.deepEqual(s.presets, []);
     assert.equal("build" in s, false);
     assert.ok(!fs.existsSync(path.join(WT, s.slot)));
@@ -108,6 +133,10 @@ test("add-train и add-wagon: поезд области конфига, ваго
     const w = epic().slots.find((z) => z.kind === "train").wagons[0];
     assert.deepEqual(w, { wave: "WV-0003", title: "Корзина", presets: [{ task: "web-test", input: "wv-0003" }] });
     assert.ok(fs.existsSync(path.join(WT, "epic-demo", ".claude", "plans", "waves", "WV-0003-korzina.md")));
+    const plan = path.join(WT, "epic-demo", ".claude", "plans", "waves", "WV-0003-korzina.md");
+    const dry = cli("presets", "WV-0003", "--plan", plan, "--dry-run");
+    ok(dry);
+    assert.match(dry.stdout, /WV-0003 · подсказка/);
     const tr = cli("trains");
     ok(tr);
     assert.match(tr.stdout, /WV-0003 Корзина: следующий/);

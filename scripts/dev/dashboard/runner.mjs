@@ -1,9 +1,10 @@
 import {priority} from "./efficiency.mjs";
+import { proofState } from "./evidence.mjs";
 import { childEnv, prepHelperEnv } from "../runtimes/child-env.mjs";
 import { createHash } from "node:crypto";
 import { fenced } from "./sandbox.mjs";
 import { protectedPaths } from "./audit-tree.mjs";
-import { liveId, protect } from "./audit-tree.mjs";
+import { protect } from "./audit-tree.mjs";
 import { factory, diskGate, safeLines, scrub } from "../factory.mjs";
 import { reviewDocs } from "./review-docs.mjs";
 // runner.mjs — очередь и запуск прогонов: дорожки и их пределы, выбор места (эта машина или удалённая через модуль
@@ -33,7 +34,7 @@ import { drainReason } from "./status-scope.mjs";
 import { MAIN, PROJECT, WT, fwd } from "../slots.mjs";
 import { canonInput, reviewRouteError, runGate } from "./loops.mjs";
 import { killTree as killTreeW, lowerPriority, spawn } from "./spawner.mjs";
-import { technicalRetry, restoreReason } from "./recovery-rules.mjs";
+import { technicalRetry, restoreReason, restoreViaChain } from "./recovery-rules.mjs";
 import { classifyInfra, distGate, infraAdvice, preflight } from "./preflight.mjs";
 import fs from "node:fs";
 import { rewriteJsonl } from "./store.mjs";
@@ -55,7 +56,7 @@ import { cleanStaging } from "./quarantine.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { TREES, epicOfKey, isOrch, trainWaveOf, treeByKey } from "./trees.mjs";
 import { repeatInfo } from "./check-scopes.mjs";
-import { checks, DIST_TASKS, TASK_AREA, buildStampOf, codeFp, setBuildStamp } from "./fingerprint.mjs";
+import { checks, DIST_TASKS, TASK_AREA, buildAvailable, buildStampOf, codeFp, setBuildStamp } from "./fingerprint.mjs";
 import { exists, git, waveOf, withGitPriority } from "./git.mjs";
 import { markTrain, saveTrain, trainFinished, trainNow } from "./pipeline.mjs";
 import {
@@ -792,7 +793,9 @@ export async function runJob(job) {
             try {
                 await protect(DATA,trPath,true);
                 job.factoryWave = (trainWaveOf(job.tree) || waveOf(trJob.plannedBranch || "")).toUpperCase();
-                job.factoryStart = await liveId(trPath);
+                const proof = await proofState(trPath,[job]);
+                job.factoryStart = proof.content;
+                if (Object.keys(proof.inputs).length) job.proofInputsStart = proof.inputs;
             } catch (e) {
                 job.status = "fail";
                 job.endedAt = Date.now();
@@ -804,14 +807,14 @@ export async function runJob(job) {
         }
         if (TASKS[job.task]) job.repeatInfo = repeatInfo(job, jobList(), job.fpStart);
         if (DIST_TASKS.has(job.task)) {
-            const bs = buildStampOf(job.tree) || {};
+            const bs = buildStampOf(job.tree,trPath) || {};
             job.buildFp = bs.fp || null;
             job.buildJob = bs.job || null;
         }
     }
     // Сборка (dist) не на этом коде — дешёвый отказ «собери» вместо восьми красных, которых нет в коде (BL-0224).
-    if (!job.force && (!job.runOn || (factory("economy") && job.runOn==="local" && trJob?.kind==="slot")) && DIST_TASKS.has(job.task) && job.task !== "build") {
-        const tSnap = (snapNow() || { trees: [] }).trees.find((x) => x.key === job.tree), bs = buildStampOf(job.tree) || {};
+    if (!job.force && (!job.runOn || (job.runOn==="local" && trJob?.kind==="slot")) && DIST_TASKS.has(job.task) && job.task !== "build") {
+        const tSnap = (snapNow() || { trees: [] }).trees.find((x) => x.key === job.tree), bs = buildStampOf(job.tree,trPath) || {};
         const dg = distGate({ task: job.task, distTask: true, buildNeeded: !!(tSnap && tSnap.buildNeeded), buildFp: bs.fp || "", fp: job.fpStart || "", carriedFp: bs.carried ? bs.fp || "" : "" });
         if (!dg.ok) {
             job.status = "fail";
@@ -1065,7 +1068,11 @@ export async function runJob(job) {
     if (job.factoryStart) {
         try {
             await protect(DATA,trPath);
-            job.factoryEnd = await liveId(trPath);
+            // Один проход по снимку даёт входы всех проверок плана ещё до первого ревью.
+            const checks = snapNow()?.trees.find(t => t.key === job.tree)?.proofChecks || [];
+            const proof = await proofState(trPath,[job,...checks]);
+            job.factoryEnd = proof.content;
+            if (Object.keys(proof.inputs).length) job.proofInputsEnd = proof.inputs;
         } catch (e) {
             job.factoryError = e.message;
             logEvent("factory.protected",{key:job.tree,why:e.message});
@@ -1108,13 +1115,19 @@ export async function runJob(job) {
         }
     }
     // отметка сборки — только если код за время сборки не менялся: иначе собран не тот код, что сейчас в папке
-    if (trPath && job.task === "build" && job.status === "ok" && job.fpStart && job.fpStart === job.fpEnd)
+    const localBuild = trPath && job.task === "build" && (!job.runOn || job.runOn === "local") && job.status === "ok";
+    const missingOutput = localBuild && !buildAvailable(trPath);
+    if (missingOutput) {
+        job.status = "fail";
+        job.envFail = "build";
+    } else if (localBuild && job.fpStart && job.fpStart === job.fpEnd)
         setBuildStamp(job.tree, { fp: job.fpEnd, at: Date.now(), job: job.id });
     setTimeout(() => withGitPriority(() => rebuildOne(job.tree)).catch(() => { }), 50);
     const lines = tail.replace(ANSI, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const totals = specAware(job.task) ? parseTaskLog(tail, job.task).totals : [];
     const key = totals.length ? totals : lines.filter((l) => /(Tests?:|Test Suites:|Test Files|passed|failed|FAIL|✗|OK —)/.test(l));
     job.summary = (key.length ? key.slice(-2) : lines.slice(-2)).join("  ·  ").slice(0, 260);
+    if (missingOutput) job.summary = "Сборка завершилась без ожидаемых файлов. Проверьте buildReady и шаги сборки.";
     // Провал по инфраструктуре (ENOENT, dk_prepare, потолок памяти) — не красный код: помечаем, чтобы станция и
     // статистика отличали его от дефекта в правке.
     if (job.status === "fail" && !job.envFail && !job.infra) {
@@ -1618,18 +1631,25 @@ export async function requeueInterrupted() {
 
         if (!task || j.pipeline || (isBaselineJob(j) && !STAGING_BASELINE_RUNS) || (!j.pausedAt && (Date.now() - (j.queuedAt || 0)) > 6 * 3600e3) || (!isStg && (!tree || !exists(tree.path))))
             continue;
+        if (restoreViaChain(j, tree, factory("proof"))) {
+            logEvent("job.restore.chain", { id: j.id, tree: j.tree, task: j.task });
+            if (autoTrainActive(j.tree)) await autoChain(j.tree, "восстановление после остановки").catch(() => {});
+            continue;
+        }
         try {
             const cwd = isStg ? MAIN : tree.path;
             // тот же прогон за время ожидания мог пройти — тогда возвращать нечего
             if (!isStg) {
                 const inp = task.input ? j.input || "" : "",
+                    restoreFp = await codeFp(cwd, true),
                     g = runGate({
                         jobs: jobList().filter((x) => x !== j),
                         tree: j.tree,
                         task: j.task,
                         input: inp,
-                        fp: await codeFp(cwd, true),
+                        fp: restoreFp,
                         dist: DIST_TASKS.has(j.task),
+                        missingBuild: j.task === "build" && buildStampOf(j.tree,cwd)?.fp !== restoreFp,
                         covers: (k) => jobCovers(k, { task: j.task, input: inp }),
                         realFail,
                         inherited: (k) => onlyStagingRed(k.id),

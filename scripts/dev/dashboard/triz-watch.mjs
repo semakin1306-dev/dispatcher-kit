@@ -22,11 +22,13 @@ export function trizWatch({ state, readEvents, checks, ensure, send, record, sav
                         return [...cycles(x.trees), ...repeated(x.trees, jobs, checks, now()), ...overBudget(x.trees, turns, now())]
                             .filter(s => !seen[hash(epic, s.id)]).slice(0, 4);
                     };
-                    if (!pending(current()).length) continue;
+                    // Расход выше среднего сам по себе не оправдывает новый расход на анализ.
+                    const actionable = batch => batch.some(s => s.kind !== "tokens");
+                    if (!actionable(pending(current()))) continue;
                     const agent = await ensure(epic);
                     // Пока поднималась сессия, мог начаться другой ход, влив или пауза.
                     const batch = pending(current());
-                    if (!batch.length || !agent || agent.dead || agent.busy || agent.stopping || agent.pending?.size) continue;
+                    if (!actionable(batch) || !agent || agent.dead || agent.busy || agent.stopping || agent.pending?.size) continue;
                     send(agent, advice(batch));
                     for (const s of batch) seen[hash(epic, s.id)] = now();
                     for (const [k, at] of Object.entries(seen)) if (at < now() - 8 * WEEK) delete seen[k];

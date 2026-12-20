@@ -560,3 +560,12 @@ test("частичный результат остаётся у автопоез
         { body: "Статус: ВОПРОС\nКоординация: Т2" }, { body: "Статус: СТОП" }])
         assert.equal(decide(extra).relay, true);
 });
+
+test("автопоезд отличает пустые разделы от реального препятствия", () => {
+    const body = "Статус: ГОТОВО. Блокеров нет.\nВопросы владельцу: нет\nКоординация: —";
+    assert.ok(relayDecision({body,auto:true}).hold);
+    for (const msg of ["Конфликт с Т1", "Координация: Т2 меняет тип", "Нужна помощь", "Кто меняет схему?"])
+        assert.ok(relayDecision({body:body+"\n"+msg,auto:true}).relay);
+    assert.ok(relayDecision({body:"Статус: ЖДУ\nКто меняет схему?",auto:true}).relay);
+    assert.ok(relayDecision({body:"Статус: ЧАСТИЧНО. Проверки идут.",auto:true}).hold);
+});

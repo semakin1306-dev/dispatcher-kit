@@ -170,7 +170,10 @@ test("manualChain: во время идущего прогона метка ст
         assert.equal(typeof releaseFail, "function")
 
         // 2. Пока прогон идёт, startManualChain откладывает шаг и сохраняет метку manualChain.
-        await startManualChain(key, "тест идущего прогона")
+        const button = startManualChain(key, "кнопка владельца")
+        const answer = autoChain(key, "решение «перепрогон»")
+        assert.equal(answer, button, "два одновременных запроса делят один шаг и один таймер")
+        await button
         assert.equal(manualChain.has(key), true, "во время идущего прогона метка manualChain должна стоять")
         assert.equal(autoTrainActive(key), true)
 
@@ -202,4 +205,24 @@ test("manualChain: во время идущего прогона метка ст
         const idx = TREES.findIndex((t) => t.key === key)
         if (idx >= 0) TREES.splice(idx, 1)
     }
+})
+
+test("строгое ревью ждёт сборку и гарды, пропускает ненужные станции и готовый вердикт", async () => {
+    const { strictReviewDue } = await import("./autochain.mjs")
+    const rv = { id: "review", done: false }
+    const ready = { build: "ok", guards: "green", tests: "green" }
+    const proofs = [{state:"ok"}]
+    for (const state of ["none", "fail", "stale", "running"]) {
+        assert.equal(strictReviewDue({ ...ready, tests:state }, rv, true, proofs), false)
+        assert.equal(strictReviewDue(ready, rv, true, [{state}]), false)
+        assert.equal(strictReviewDue({ ...ready, build: state }, rv, true, proofs), false)
+        assert.equal(strictReviewDue({ ...ready, guards: state }, rv, true, proofs), false)
+    }
+    assert.equal(strictReviewDue(ready, rv, true, proofs), true)
+    assert.equal(strictReviewDue({ ...ready, tests: "fail" }, rv, true, proofs), false)
+    assert.equal(strictReviewDue(ready, rv, true, [{ task: "jest", state: "fail" }]), false)
+    assert.equal(strictReviewDue({ build: "notneeded", guards: "notneeded", tests: "notneeded" }, rv, true, proofs), true)
+    assert.equal(strictReviewDue(ready, { ...rv, done: true }, true), false)
+    assert.equal(strictReviewDue(ready, undefined, true), false)
+    assert.equal(strictReviewDue(ready, rv, false), false)
 })

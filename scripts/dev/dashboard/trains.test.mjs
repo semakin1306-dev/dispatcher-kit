@@ -184,3 +184,28 @@ test("вагон влит под чужим номером: отметка lande
     assert.notEqual(t.head, head, "голова очереди — следующий вагон");
     assert.deepEqual(normTrainRec({ issued: "WV-1", landed: { "WV-2": { sha, at: 1 } } }).landed, { "WV-2": { sha, at: 1 } }, "отметка переживает загрузку trains.json");
 });
+
+test("вагон без сессии не выдан, повтор разрешён только до принятия задания", async () => {
+    const {dispatchWagon} = await import("./trains.mjs");
+    const {PRESETS, trainWaveOf, setTrainPresets} = await import("./trees.mjs");
+    const key = "test-issue", old = [{task:"lint"}], next = [{task:"guards"}];
+    PRESETS[key] = [];
+    setTrainPresets(key,old,"WV-0001");
+    const run = fn => dispatchWagon(key,"WV-0002",next,"тест",fn);
+    const failed = await run(async () => { throw Error("не открылось"); });
+    assert.equal(failed.ok,false);
+    assert.equal(trainOf(key).issued,undefined);
+    assert.equal(trainWaveOf(key),"WV-0001");
+    assert.deepEqual(PRESETS[key],old);
+    let sends = 0;
+    const ok = await run(async () => {
+        assert.equal(trainWaveOf(key),"WV-0002");
+        assert.deepEqual(PRESETS[key],next);
+        assert.equal(trainOf(key).issued,undefined);
+        sends++;
+    });
+    assert.equal(ok.ok,true);
+    assert.equal(trainOf(key).issued,"WV-0002");
+    assert.equal((await run(()=>sends++)).ok,false);
+    assert.equal(sends,1);
+});

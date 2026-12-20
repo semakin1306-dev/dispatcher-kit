@@ -9,11 +9,11 @@ import path from "node:path";
 import { readJson, saveJson } from "./store.mjs";
 import { S } from "./state.mjs";
 import { DATA, DRY, logEvent, settings } from "./config.mjs";
-import { agents, agentSession, freshAgent, genSlotPrompt, push, sendWhenFree } from "./agents.mjs";
-import { syncSlot } from "./epics.mjs";
+import { agents, agentSession, ensureAgent, deliver, freshAgent, genSlotPrompt, sendWhenFree } from "./agents.mjs";
+import { drainState, syncSlot } from "./epics.mjs";
 import { git, stagingTreeSha } from "./git.mjs";
 import { snapNow } from "./snapshot.mjs";
-import { setTrainPresets, treeByKey } from "./trees.mjs";
+import { PRESETS, trainWaveOf, setTrainPresets, treeByKey } from "./trees.mjs";
 import { pauseRefusalFor } from "./epic-pause.mjs";
 import { slotDoneOf, waveFinalOf } from "./slot-done.mjs";
 import { jobList } from "./jobs.mjs";
@@ -132,7 +132,7 @@ export async function applyTrain(t) {
     const regList = t.wagons || [], r = rec(t.key), reg = (w) => regList.find((z) => z.wave === w) || {};
     Object.assign(t, { wagons: qs.list.map((x) => ({ ...x, after: reg(x.wave).after || [], times: timesOf(r, x.wave, x, markOf(x.wave)) })),
         wagon: wave, wave: wave ? wave.toLowerCase() : "", head: qs.head, current: qs.current, issued: r.issued || "" });
-    setTrainPresets(t.key, reg(wave).presets || [], wave);
+    if (!issuing.has(t.key)) setTrainPresets(t.key, reg(wave).presets || [], wave);
     return t;
 }
 
@@ -149,7 +149,7 @@ export function nextWagonText({ tag, prev = "", wave, title = "", plan = "", pre
         plan
             ? "План вагона: " +
               plan +
-              " — прочитай его целиком и работай по станциям плана так же, как с прошлым вагоном (разведка, красный тест, код, спека приёмки, доклад)."
+              " — прочитай его целиком и работай по станциям плана так же, как с прошлым вагоном (разведка, красный тест при изменении поведения, код, проверка по плану, доклад)."
             : "Плана вагона в папке оркестратора не нашлось — спроси оркестратора, прежде чем писать код.",
         "Код прошлых вагонов уже в staging — его не переделывай. Коммиты этого вагона — тема «тип(область): " +
             wave +
@@ -164,7 +164,27 @@ export function nextWagonText({ tag, prev = "", wave, title = "", plan = "", pre
     ].join("\n\n");
 }
 
+const { slotStarting } = late("relay.mjs", ["slotStarting"]);
 const issuing = new Set();
+export const wagonStarting = key => issuing.has(key);
+
+// Номер нужен до старта для промпта, модели и хуков. Выданным вагон становится только после передачи.
+export async function dispatchWagon(key, wave, presets, by, send) {
+    const prior = trainWaveOf(key), previous = PRESETS[key] || [];
+    if (rec(key).issued === wave) return { ok:false, why:"вагон уже выдан" };
+    setTrainPresets(key, presets, wave);
+    try {
+        await send();
+    } catch (e) {
+        setTrainPresets(key, previous, prior);
+        const why = String(e.message || e).slice(0, 180);
+        logEvent("train.issue.held", { tree:key, wave, by, why });
+        return {ok:false,why};
+    }
+    markIssued(key, wave);
+    logEvent("train.issue", {tree:key, wave, by});
+    return {ok:true, why:"вагон " + wave + " передан агенту поезда"};
+}
 const noPlanTold = new Set();
 
 export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
@@ -176,7 +196,10 @@ export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
         logEvent("train.issue.held", { tree: t.key, wave, by, why: paused });
         return { ok: false, why: paused };
     }
-    if (issuing.has(t.key))
+    if (drainState()) return {ok:false, why:"диспетчерская готовится к перезапуску"};
+    if (t.head && t.head !== wave) return {ok:false, why:"очередь изменилась, первый вагон " + t.head};
+    if (rec(t.key).issued === wave) return {ok:false, why:"вагон уже выдан"};
+    if (issuing.has(t.key) || slotStarting(t.key))
         return { ok: false, why: "вагон уже выдаётся" };
     issuing.add(t.key);
     try {
@@ -223,29 +246,24 @@ export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
                 if (PROJECT.accept?.specGlob) scenario = scenarioSource(source, wave);
             } catch (e) { return { ok:false, why: "План " + wave + " — " + e.message.slice(0, 180) }; }
         }
-        markIssued(t.key, wave);
-        if (x)
-            setTrainPresets(t.key, reg.presets || [], wave);
-        logEvent("train.issue", { tree: t.key, wave, by });
-        if (DRY)
-            return { ok: true, why: "сухой режим: вагон отмечен выданным, агент не запускается" };
-        if (agentSession(t.key) && !trainFreshSessionOn()) {
-            sendWhenFree(t.key, nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets }) +
-                (scenario ? "\nСверь и включи в спеку приёмки до ревью.\n" + scenario : ""), {reason:"wagon"});
-            return { ok: true, why: "вагон " + wave + " отдан агенту поезда в его сессию" };
-        }
-        const prompt = genSlotPrompt(t.key);
-        if (!prompt)
-            return { ok: false, why: "стартовый промпт не собран (нет папки оркестратора эпика)" };
-        // Вагон — новая единица работы: свежая сессия с вводной (прошлый вагон, план, тесты вагона). Память — файлы
-        // и staging, а не транскрипт прошлых вагонов: именно он раздувал контекст поезда до миллионов токенов.
-        const intro = nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets });
-        const b = await freshAgent(t.key, intro + "\n\n" + prompt, { why: "поезд " + t.tag + ": новый вагон " + wave });
-        if (!b)
-            return { ok: false, why: "агент поезда не поднялся" };
-        push(b, { id: "wagon-" + b.rev, t: "status", text: "Поезд " + t.tag + ": вагон " + wave + " (" + by + ") — новой сессией, память в плане и staging." });
-        logEvent("train.issue.fresh", { tree: t.key, wave, by });
-        return { ok: true, why: "вагон " + wave + " выдан агенту поезда новой сессией" };
+        return await dispatchWagon(t.key, wave, presets, by, async () => {
+            if (DRY) return;
+            const resume = agentSession(t.key) && !trainFreshSessionOn();
+            const intro = nextWagonText({ tag: t.tag, prev, wave, title: w.title || reg.title || "", plan, presets });
+            const task = resume ? "" : genSlotPrompt(t.key, { standalone: false });
+            if (!resume && !task) throw Error("Нет стартового промпта вагона");
+            const b = resume ? await ensureAgent(t.key) : await freshAgent(t.key, "", { why: "поезд " + t.tag + ": новый вагон " + wave });
+            if (!b) throw Error("Агент поезда ещё не готов");
+            await b.rt?.sessionReady?.();
+            const current = snapNow()?.trees.find(row => row.key === t.key);
+            if (!current || current.head !== wave || current.ahead > 0 || current.dirtyTracked || current.dirtyUntracked ||
+                !treeByKey(t.key)?.wagons?.some(row => row.wave === wave) || trainWaveOf(t.key) !== wave)
+                throw Error("Очередь или код поезда изменились во время запуска");
+            if (drainState() || b.dead || b.stopping || b.busy || b.pending?.size || agents.get(t.key) !== b)
+                throw Error("Агент поезда занят или остановлен");
+            const extra = resume ? (scenario ? "\nСверь и включи в спеку приёмки до ревью.\n" + scenario : "") : "\n\n" + task;
+            deliver(b, intro + extra, resume ? "msg" : "fresh", { reason:"wagon" });
+        });
     }
     finally {
         issuing.delete(t.key);

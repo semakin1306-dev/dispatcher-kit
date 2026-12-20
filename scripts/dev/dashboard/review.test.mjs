@@ -127,6 +127,7 @@ test("быстрая смерть ревьюера — не вердикт: по
     const fast = { id: "j1", tree: "t", task: "review", status: "fail", startedAt: 1000, endedAt: 4000, summary: "ревьюер завершился с кодом 1" };
     const slow = { id: "j2", tree: "t", task: "review", status: "fail", startedAt: 1000, endedAt: 400000, review: { verdict: "ВОПРОСЫ", text: "x" } };
     assert.equal(R.reviewFastDeath(fast), true);
+    assert.equal(R.reviewFastDeath({ ...fast, reviewPreflight:true }), false);
     assert.equal(R.reviewFastDeath(slow), false, "долгий прогон с вердиктом — обычный отказ");
     assert.equal(R.reviewFastRetryDue("t", 10_000), true, "первый повтор — можно");
     assert.equal(R.reviewFastRetryDue("t", 20_000), false, "второй сразу — нельзя");
@@ -272,6 +273,9 @@ test("технические сбои тормозят повторы тольк
     const scope = { ...j, summary: "✗ За границами волны: lock.yaml" };
     assert.equal(R.reviewDelay([j,scope], "a", now), 0);
     assert.equal(R.reviewDelay([scope,j], "a", now), 0);
+    const preflight = { ...j, summary: "✗ В правках найдены заглушки или возможные секреты" };
+    assert.equal(R.reviewDelay([preflight,preflight], "a", now), 0);
+    assert.equal(R.reviewDelay([j,{ ...j, reviewPreflight:true }], "a", now), 0);
     assert.equal(R.reviewCapped("x", [j,j]), false);
     const q = { ...j, review: { verdict: "ВОПРОСЫ" } };
     assert.equal(R.reviewDelay([j,q], "a", now), 0);
@@ -285,7 +289,7 @@ test("повтор замечаний требует подтверждения 
     const j = { tree: "x", task: "review", fpEnd: "a", endedAt: Date.now(), status: "fail",
         review: { verdict: "ПРОТИВ", findings: [{ id: "rc-j1-0", severity: "blocking", status: "open" }] } };
     assert.equal(R.reviewCapped("x", [j,j], { fp: "a" }), true);
-    assert.equal(R.reviewCapped("x", [j,j], { fp: "b" }), false);
+    assert.equal(R.reviewCapped("x", [j,j], { fp: "b" }), true);
     assert.equal(R.reviewCapped("x", [j,j,j], { fp: "b" }), true);
 });
 
@@ -355,18 +359,13 @@ test("разовый CLI восстанавливает только нужну�
     }
 });
 
-test("после трёх возвратов повтор требует правок каждого замечания, зелёных тестов и ограничен", async () => {
-    const {snapCache} = await import("./fingerprint.mjs");
-    const j = {tree:"x",task:"review",fpStart:"a",fpEnd:"a",endedAt:Date.now(),status:"fail",snap:{a:"1",b:"2"},
-        review:{verdict:"ВОПРОСЫ",findings:["a","b"].map(file=>({id:file,file,severity:"blocking",status:"open"}))}};
-    const t = {path:"demo",fp:"new",verdict:{tests:"green"}};
-    snapCache.set(t.path,{fp:t.fp,snap:{a:"2",b:"2"}});
-    assert.equal(R.reviewCapped("x",[j,j,j],t),true);
-    snapCache.set(t.path,{fp:t.fp,snap:{a:"2",b:"3"}});
-    assert.equal(R.reviewCapped("x",[j,j,j],t),false);
-    assert.equal(R.reviewCapped("x",[j,j,j],{...t,verdict:{tests:"stale"}}),true);
-    assert.equal(R.reviewCapped("x",[j,j,j,j,j],t),true);
-    snapCache.delete(t.path);
+test("лимит отделяет волны и учитывает вызов без ответа, но не отказ до запуска", () => {
+    const j = {tree:"x", task:"review", reviewWave:"WV-0010", reviewInvoked:true, status:"fail"};
+    const other = {...j,reviewWave:"WV-0011"};
+    const current = {wave:j.reviewWave};
+    assert.equal(R.reviewCapped("x",[j,other,{...j,reviewInvoked:false}],current),false);
+    assert.equal(R.reviewCapped("x",[j,other,j],current),true);
+    assert.equal(R.reviewCapped("x",[j,other,j],{train:true,wagon:other.reviewWave}),false);
 });
 
 test("правка документа меняет ревью, но не проверки кода, добавление в git не старит вердикт", async t => {
@@ -466,13 +465,13 @@ test("подтверждение старого замечания учитыв�
     assert.deepEqual(R.unchecked(["rc-j1-0"], []), ["rc-j1-0"]);
 });
 
-test("строгое ревью после лимита требует нового кода и зелёных доказательств", () => {
+test("новый отпечаток и зелёные доказательства не обнуляют лимит ревью", () => {
     const j = { id:"j5", tree:"x", task:"review", status:"fail", fpStart:"a", fpEnd:"a",
         endedAt:Date.now(), review:{verdict:"ВОПРОСЫ"} };
     const t = { fp:"b", reviewProofIssue:"12/12", review:{fresh:false, jobId:j.id},
         verdict:{tests:"green"}, proofChecks:[{state:"ok"}] };
     const cap = overrides => R.reviewCapped("x", Array(5).fill(j), {...t,...overrides});
-    assert.equal(cap({}),false);
+    assert.equal(cap({}),true);
     assert.equal(cap({fp:"a"}),true);
     assert.equal(cap({proofChecks:[{state:"fail"}]}),true);
     assert.equal(cap({review:{fresh:true,jobId:j.id}}),true);

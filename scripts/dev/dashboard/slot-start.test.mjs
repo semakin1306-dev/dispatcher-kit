@@ -125,3 +125,13 @@ test("массовый старт ждёт все зависимости пер�
     assert.equal(firstSlotWait(t), "");
     assert.equal(firstSlotWait({}), "");
 });
+
+test("повтор Jest оставляет один покрывающий фильтр и сохраняет точные проверки", async () => {
+    const {distinctReruns} = await import("./slot-rules.mjs");
+    const a = {tree:"s",task:"be-jest",input:"auth/test|test\\.spec"};
+    const b = {...a,input:"auth/test|other|test\\.spec"};
+    const c = {...a,input:"(auth/test|test\\.spec)"};
+    assert.deepEqual(distinctReruns([a,b,c]),[b,c]);
+    assert.deepEqual(distinctReruns([a,b,c],[a]),[a,b,c]);
+    assert.deepEqual(distinctReruns([a,{...b,tree:"other"}]).length,2);
+});

@@ -9,7 +9,7 @@ process.env.DASH_DATA = TMP;
 process.env.DASH_ANNOT_SINK = "log";
 
 const { S } = await import("./state.mjs");
-const { agents } = await import("./agents.mjs");
+const { agents, onAgentMsg } = await import("./agents.mjs");
 const { ownerAnswer, liveIds, OUTBOX } = await import("./annot.mjs");
 const { settled } = await import("./store.mjs");
 
@@ -37,7 +37,10 @@ describe("ответ на «Вопросы владельцу» — в ту се
         assert.equal(r1.body.route, "same");
         assert.equal(S.inbox.length, 0);
         S.inbox = [{ id: "ib2", kind: "ownerq", tree: "slot-q", text: "Лист один?", at: Date.now(), sid: "s-ask" }];
-        agents.get("slot-q").sessionId = "s-rotated";
+        S.agentSessions["slot-q"] = { id: "s-ask", prev: ["s-old"] };
+        const a = agents.get("slot-q");
+        onAgentMsg(a, { type: "session", id: "s-rotated", replaced: true });
+        assert.deepEqual(liveIds("slot-q", a), ["s-rotated"]);
         const r2 = await ownerAnswer("slot-q", "один", "");
         assert.equal(r2.body.route, "other");
         const out = fs.readFileSync(OUTBOX, "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -52,4 +55,41 @@ describe("ответ на «Вопросы владельцу» — в ту се
         const last = fs.readFileSync(OUTBOX, "utf8").trim().split("\n").map((l) => JSON.parse(l)).pop();
         assert.match(last.text, /Ответ пришёл из Telegram/);
     });
+});
+
+test("ответ по идентификатору закрывает только выбранный вопрос", async () => {
+    S.inbox = ["first", "second"].map(id => ({ id, kind:"ownerq", tree:"slot-q", text:id+"?", at:Date.now() }));
+    assert.equal((await ownerAnswer("slot-q","да","")).code,409);
+    const replies = await Promise.all([ownerAnswer("slot-q","да","second"), ownerAnswer("slot-q","да","second")]);
+    assert.equal(replies.filter(x => x.code === 200).length,1);
+    assert.deepEqual(S.inbox.map(c=>c.id),["first"]);
+});
+
+test("перезапуск сохраняет всю очередь и снимает метку старого процесса", async () => {
+    const {saveInbox,loadInbox} = await import("./inbox.mjs");
+    S.inbox = Array.from({length:105},(_,i)=>({id:String(i),kind:"relay",queued:i,sending:123}));
+    await saveInbox();
+    S.inbox = [];
+    loadInbox();
+    assert.equal(S.inbox.length,105);
+    assert.equal(S.inbox[1].sending,undefined);
+    assert.equal(S.inbox[1].queued,1);
+    assert.match(S.inbox[0].note,/Проверьте получение/);
+});
+
+test("один ответ объединяет только одинаковые безопасные вопросы одного эпика", async () => {
+    const {addOwnerQuestion,waitsForOwner} = await import("./inbox.mjs");
+    S.inbox = [];
+    const ask = (tree,epic,text) => addOwnerQuestion({kind:"ownerq",tree,epic,text,wave:tree});
+    ask("a","e","Как назвать поле?");
+    ask("b","e","Как назвать поле?");
+    ask("c","f","Как назвать поле?");
+    assert.equal(S.inbox.length,2);
+    assert.ok(waitsForOwner(S.inbox[0],"b"));
+    assert.ok(!waitsForOwner(S.inbox[0],"c"));
+    ask("a","e","Влить?");
+    ask("b","e","Влить?");
+    ask("a","e","Влить WV-1234?");
+    ask("b","e","Удалить WV-1234?");
+    assert.equal(S.inbox.length,6);
 });

@@ -3,10 +3,11 @@ import fs from "node:fs"
 import path from "node:path"
 import { prompt } from "../prompts.mjs"
 import { writeAtomicSync } from "./store.mjs"
-import { digest } from "./review-session.mjs"
+import { digest, reviewRound } from "./review-session.mjs"
 
 const axes = ["план","корректность","тесты","соответствие плана файлам","безопасность","внешние интерфейсы","данные","соглашения",
   "конкурентность","откат","производительность","наблюдаемость"]
+export const CODEX_PACKET_LIMIT = 192000
 export function packets(parts,limit=8000) {
   const out = []
   for (const {block,file} of parts) {
@@ -36,9 +37,17 @@ function parse(text,id,n) {
   return {vote,marks,body:body.join("\n")}
 }
 
-export async function audit({data,identity,snapshot,parts,risky,fast,render,run,progress,force,cancelled,runtime}) {
+export async function audit({data,identity,snapshot,parts,risky,fast,render,run,progress,force,cancelled,runtime,previous,delta,remember,clean=false}) {
   // В Codex передаём связанные изменения вместе, чтобы ревьюер видел и реализацию, и её тесты.
-  const chunks = packets(parts,runtime === "codex" ? 160000 : 8000), checks = axes.slice(0,risky ? 12 : fast ? 4 : 8)
+  const checks = axes.slice(0,risky ? 12 : fast ? 4 : 8)
+  const codex = runtime === "codex"
+  const split = packets(parts,codex ? CODEX_PACKET_LIMIT : 8000)
+  // Большой исходный снимок не мешает целиком проверить небольшую разницу.
+  // Истории отдельных фрагментов не продолжаем. Для них нужен самодостаточный запрос.
+  const eligible = codex && !force && (previous?.id || clean && previous?.segmented) && delta
+  const compact = eligible && clean && split.length > 1 && !cancelled() ? await delta() : null
+  const joined = compact && compact.length <= CODEX_PACKET_LIMIT && compact.length < parts.reduce((n,p) => n+p.block.length,0)
+  const chunks = joined ? [parts.map(p => p.block).join("")] : split
   const dir = path.join(data,"audit","checks")
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
   const results = []
@@ -46,7 +55,8 @@ export async function audit({data,identity,snapshot,parts,risky,fast,render,run,
     if (cancelled()) return {ok:false,err:"Ревью отменено"}
     const base = render(chunk), position = (i+1)+"/"+chunks.length
     const id = digest(JSON.stringify([snapshot,identity,position,base])).slice(0,16)
-    const input = base+"\n\n"+prompt("audit-packet",{position,id,axes:checks.join(", "),marks:"+".repeat(checks.length)})
+    const tail = "\n\n"+prompt("audit-packet",{position,id,axes:checks.join(", "),marks:"+".repeat(checks.length)})
+    const input = base+tail
     const key = digest(JSON.stringify([identity,snapshot,input]))
     const file = path.join(dir,key+".json")
     let result
@@ -56,16 +66,25 @@ export async function audit({data,identity,snapshot,parts,risky,fast,render,run,
     } catch { /* Нет валидной точки, повторяем фрагмент. */ }
     const reused = !!result
     if (!result) {
-      const r = await run(input)
+      // Один полный пакет соответствует одной истории. Независимые фрагменты не смешиваем.
+      const single = runtime === "codex" && chunks.length === 1
+      const next = single && eligible ? (joined ? compact : await delta()) : null
+      const resume = next && next.length < base.length ? previous : null
+      const isolated = !!resume && clean
+      const r = isolated ? await run(next+tail,undefined,true) : await reviewRound({previous:resume,full:input,next:next+tail,run,cancelled})
       if (!r.ok || cancelled()) return {...r,ok:false,text:""}
       if (factory("redact")) r.text = mask(r.text)
       result = parse(r.text,id,checks.length)
       if (!result) return {ok:false,text:"",err:"Неполная оценка фрагмента "+position}
+      if (single && r.sessionId) remember?.(r.sessionId, {continued:!!r.continued,reset:!!r.reset,
+          clean:isolated,fullChars:input.length,sentChars:isolated || r.continued ? next.length+tail.length : input.length})
       writeAtomicSync(file,JSON.stringify({hash:digest(key+r.text),text:r.text}),{mode:0o600})
     }
     results.push(result)
     progress({done:i+1,total:chunks.length,reused,marks:result.marks})
   }
+  // Только после проверки всех частей можно сохранить базу без идентификатора сессии.
+  if (codex && chunks.length > 1) remember?.(null,{segmented:true,continued:false,clean:false})
   const worst = ["ПРОТИВ","ВОПРОСЫ","ЗА"].find(v => results.some(r => r.vote === v))
   return {ok:true,text:["ВЕРДИКТ: "+worst,...results.map(r => r.body).filter(Boolean)].join("\n")}
 }

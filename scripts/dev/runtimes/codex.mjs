@@ -392,9 +392,13 @@ export function startExec(opts, { spawn, kill = killTree, onEvent, platform = pr
  * Команда разового запуска (ревью, ретро): `codex exec --json -s read-only -`, задание — в stdin.
  * allowBash и maxTurns у Codex не выражаются: в `read-only` команды идут, но ничего не пишут; предела ходов нет.
  */
-export function onceCommand({ prompt = "", resume = null, images = [], model = "", readOnly = true, addDirs = [], network = null, bin = null } = {}) {
+export function onceCommand({ prompt = "", reviewIdentity = "", resume = null, images = [], model = "", readOnly = true, addDirs = [], network = null, bin = null } = {}) {
   const b = bin || findBin(); if (!b) throw new Error(NO_BIN)
   const args = argv({ model, resume, sandbox: readOnly ? "read-only" : "workspace-write", addDirs: readOnly ? [] : addDirs, network: networkOn(network) })
+  if (readOnly && factory("sandbox") && /^[a-f0-9]{64}$/.test(reviewIdentity)) {
+    const server = 'mcp_servers.review_snapshot={command='+JSON.stringify(process.execPath)+',args=["/review-tools/dashboard/review-reader.mjs"]}'
+    args.splice(1,0,"-c",server)
+  }
   for (const file of images) args.splice(args.length - 1, 0, "--image", file)
   return { cmd: b.cmd, args: [...b.pre, ...args], env: {}, input: prompt }
 }

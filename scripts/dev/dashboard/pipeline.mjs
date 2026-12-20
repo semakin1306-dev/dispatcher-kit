@@ -1,3 +1,4 @@
+import { fullRunGate, releaseRisk, riskLabel } from "./change-risk.mjs";
 import { factory } from "../factory.mjs";
 import { attest } from "./evidence.mjs";
 import { liveId, changedFiles as auditChanges, privateFile } from "./audit-tree.mjs";
@@ -67,10 +68,29 @@ export function depWave(branch) {
 /** Вся ветка уже в staging по содержимому: в выводе git cherry нет строк «+»; ошибка git — «нет». */
 export const cherryMerged = (r) => !!r && r.ok && !String(r.out || "").split("\n").some((l) => l.trim().startsWith("+"));
 
+// Общий предок пустых веток ничего не говорит о наличии реализации.
+// Незакоммиченные правки другого агента никогда не переносим в рабочее дерево.
+export async function dependencyState(own,br,wave,run) {
+    const waiting = {merged:false,present:false};
+    if (!br || !own || br === own) return waiting;
+    const tip = await run(["rev-parse","--verify",br+"^{commit}"]);
+    if (!tip.ok || !tip.out.trim()) return waiting;
+    const sha = tip.out.trim();
+    const staged = (await run(["merge-base","--is-ancestor",sha,"staging"])).ok;
+    if (staged && wave) {
+        const commit = await run(["log","-1","--format=%H","-i","-E","--grep="+wave.re,sha]);
+        if (!commit.ok || !commit.out.trim()) return waiting;
+        return {merged:true,present:(await run(["merge-base","--is-ancestor",commit.out.trim(),own])).ok};
+    }
+    const merged = staged || cherryMerged(await run(["cherry","staging",sha]));
+    const present = (await run(["merge-base","--is-ancestor",sha,own])).ok ||
+        (merged && cherryMerged(await run(["cherry",own,sha])));
+    return {merged,present};
+}
+
 /**
  * Зависимости слота (slot.after) и влиты ли они: [{ key, tag, branch, merged }].
- * Влитость меряется по общему предку двух веток, а не по голове зависимости: зависимость могла уйти вперёд после того,
- * как эта волна от неё ответвилась, и новые коммиты зависимости этой волне не нужны.
+ * Статус в staging и наличие изменений в рабочей ветке вычисляются отдельно.
  */
 export async function depsOf(key) {
     const x = slotOf(key), EPIC = epicOfSlot(key);
@@ -79,18 +99,9 @@ export async function depsOf(key) {
     return Promise.all(x.after.map(async (k) => {
         const d = EPIC.slots.find((z) => z.slot === k), tr = treeByKey(k), br = (d && d.branch) || (tr && tr.branch) || "";
         const own = (x && x.branch) || ((treeByKey(key) || {}).branch) || "";
-        const mb = br && own ? await git(MAIN, ["merge-base", own, br]) : { ok: false };
-        const ref = mb.ok && mb.out ? mb.out.trim() : br;
-        let merged = !!br && (await git(MAIN, ["merge-base", "--is-ancestor", ref, "staging"])).ok;
         const wave = depWave(br);
-        // Предок в staging, но в своей ветке нет коммитов волны-зависимости (её взяли не слиянием, а переносом правок):
-        // тогда «влита» решает git cherry — есть ли в staging всё содержимое ветки зависимости.
-        if (merged && wave && own) {
-            const stands = await git(MAIN, ["log", "-1", "--format=%h", "-i", "-E", "--grep=" + wave.re, own]);
-            if (stands.ok && !stands.out.trim())
-                merged = cherryMerged(await git(MAIN, ["cherry", "staging", br]));
-        }
-        return { key: k, tag: (d && d.tag) || (tr && tr.tag) || k, branch: br, merged };
+        const dep = {key:k,tag:d?.tag || tr?.tag || k,branch:br};
+        return {...dep,...await dependencyState(own,br,wave,args => git(MAIN,args))};
     }));
 }
 
@@ -249,6 +260,19 @@ export function releaseAcceptance(rows) {
     return { rejected, accepted, total: decisions.length };
 }
 
+// Перед пушем локальный main уже указывает на слияние. Риск считаем по исходной паре подтверждённых коммитов.
+export async function assertReleaseEvidence(pin) {
+    assertNoRejectedStand();
+    const stand = latestStand();
+    if (!pin || stand?.status !== "ok" || stand.id !== pin.stand || stand.deployedCommit !== pin.source)
+        throw Error("После подтверждения изменился выкат стенда");
+    if (enabled("machines") && PROJECT.fullRun?.task) {
+        const risk = await releaseRisk(git, MAIN, pin.base + ".." + pin.source);
+        const gate = fullRunGate(risk, shardApi().summary(), pin.source, true);
+        if (gate.ok === false) throw Error(gate.detail);
+    }
+}
+
 export function assertNoRejectedStand() {
     const { rejected } = releaseAcceptance();
     if (rejected.length) throw Error("Выкат запрещён: отклонена приёмка " + rejected.join(", "));
@@ -327,6 +351,14 @@ async function preflightRun(action, slotKey, opt = {}) {
     const pl = await pipelineState();
     const sf = pl.stagingFolder, mf = pl.mainFolder;
     const c = [];
+    if (releaseAction(action)) {
+        const risk = await releaseRisk(git, MAIN);
+        c.push(chk("risk", true, riskLabel(risk)));
+        if (action === "release" && enabled("machines") && PROJECT.fullRun?.task) {
+            const gate = fullRunGate(risk, shardApi().summary(), (await git(MAIN, ["rev-parse","staging"])).out, true);
+            c.push(chk("fullRun", gate.ok, gate.detail, gate.ok === false ? "Нужен успешный полный прогон на этом коммите" : ""));
+        }
+    }
     if (action === "merge") {
         const t = trees.find((x) => x.key === slotKey);
         c.push(chk("slot", !!t && t.exists, "слот существует"));
@@ -338,7 +370,8 @@ async function preflightRun(action, slotKey, opt = {}) {
             c.push(chk("ahead", t.ahead > 0, `в ветке есть что вливать (впереди staging: ${t.ahead})`));
             // Отпечаток кода берётся заново, а не из снимка: снимок мог отстать от последней правки агента.
             const fp = await codeFp(t.path, true), sn = snapNow() && snapNow().trees.find((x) => x.key === t.key);
-            const noProd = !!sn && sn.fp === fp && sn.prodTouched === 0,
+            if (sn?.risk && sn.fp === fp) c.push(chk("risk", true, riskLabel(sn.risk)));
+            const noProd = !!sn && sn.fp === fp && sn.prodTouched === 0 && !sn.accTouched && !sn.risk?.elevated,
                 trainOk = !!(
                     S.train &&
                     S.train.status === "green" &&
@@ -645,7 +678,7 @@ export function recipe(action, { slotKey, branch, sha = "", pin = null }) {
                 { cmd: "git", args: ["fetch", REMOTE], show: "git fetch " + REMOTE, cwd: MAIN_WT },
                 { show: "сверка подтверждённого выката", cwd: MAIN_WT, js: async () => {
                     await assertActionPin(action, slotKey, pin);
-                    assertNoRejectedStand();
+                    await assertReleaseEvidence(pin);
                     await cleanHead(MAIN_WT, "main", pin.base);
                 } },
                 {
@@ -682,7 +715,7 @@ export function recipe(action, { slotKey, branch, sha = "", pin = null }) {
                     cwd: MAIN_WT,
                     verifyPin: async () => {
                         await assertActionPin(action, slotKey, pin);
-                        assertNoRejectedStand();
+                        await assertReleaseEvidence(pin);
                         await cleanHead(MAIN_WT, "main", pin.base);
                     },
                 },
@@ -720,7 +753,7 @@ export function recipe(action, { slotKey, branch, sha = "", pin = null }) {
                     js: (w, job) =>
                         pushMainRetry(w, {
                             push: async () => {
-                                assertNoRejectedStand();
+                                await assertReleaseEvidence(pin);
                                 await cleanHead(MAIN_WT, "main", job.mainSha);
                                 let out = "";
                                 const code = await spawnStep(

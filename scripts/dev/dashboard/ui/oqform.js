@@ -8,7 +8,7 @@ const selKey = (scope, n) => "oqs|" + scope + "|" + n;
 const txtKey = (scope, n) => "oqa|" + scope + "|" + n;
 export const oqScope = (who, qs) => who + "#" + questionsKey(qs);
 
-export function oqFormHTML(qs, { mode, target, scope, extraKey = "", max = 90 }) {
+export function oqFormHTML(qs, { mode, target, scope, cardId = "", extraKey = "", max = 90 }) {
     const busy = PENDING.has("oqsubmit|" + scope);
     const rows = qs.map((q) => {
         const sel = IN[selKey(scope, q.n)] || "", custom = IN[txtKey(scope, q.n)] || "";
@@ -21,7 +21,7 @@ export function oqFormHTML(qs, { mode, target, scope, extraKey = "", max = 90 })
             + `<input type="text" data-ik="${esc(txtKey(scope, q.n))}" value="${esc(custom)}" placeholder="${pills ? "или свой ответ на вопрос " + esc(q.n) : "ответ на вопрос " + esc(q.n) + " (агент не дал вариантов)"}" style="width:100%;box-sizing:border-box;font:inherit;font-size:12.5px;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)"></div>`;
     }).join("");
     const extra = extraKey ? `<textarea data-ik="${esc(extraKey)}" rows="2" placeholder="Комментарий ко всем ответам (необязательно)" style="width:100%;box-sizing:border-box;margin:4px 0;font:inherit;font-size:12.5px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);resize:vertical">${esc(IN[extraKey] || "")}</textarea>` : "";
-    return `<div class="oqform" data-scope="${esc(scope)}" data-mode="${esc(mode)}" data-target="${esc(target)}" data-extra="${esc(extraKey)}">${rows}${extra}`
+    return `<div class="oqform" data-scope="${esc(scope)}" data-mode="${esc(mode)}" data-target="${esc(target)}" data-card-id="${esc(cardId)}" data-extra="${esc(extraKey)}">${rows}${extra}`
         + `<div class="chips" style="margin-top:6px"><button class="sm primary ${busy ? "busy" : ""}" data-act="oqsubmit">${busy ? SPIN : "➤"} Ответить${qs.length > 1 ? " на все" : ""}</button><span class="sub mute" style="align-self:center">выберите вариант или впишите свой — уйдёт одним сообщением</span></div></div>`;
 }
 
@@ -51,5 +51,5 @@ export function oqCollect(form) {
     }
     if (extraKey)
         keys.push(extraKey);
-    return { ...composeAnswers(rows, extraKey ? IN[extraKey] : ""), scope, mode: form.dataset.mode, target: form.dataset.target, keys };
+    return { ...composeAnswers(rows, extraKey ? IN[extraKey] : ""), scope, mode: form.dataset.mode, target: form.dataset.target, id: form.dataset.cardId, keys };
 }

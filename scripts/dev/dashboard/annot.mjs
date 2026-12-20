@@ -7,12 +7,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { readJson, saveJson } from "./store.mjs";
 import { DATA, DRY, logEvent } from "./config.mjs";
-import { agentSession, agents, ensureAgent, push, rotateOrchIfDue, sendUserText, sendWhenFree } from "./agents.mjs";
+import { waveOfAgent, agentSession, agents, ensureAgent, push, rotateOrchIfDue, rotateSlotIfDue, sendUserText, sendWhenFree } from "./agents.mjs";
 import { accEntryOfTree } from "./accept.mjs";
 import { branchChanges } from "./changes.mjs";
 import { epicOfKey, isOrch, orchOfKey, treeByKey } from "./trees.mjs";
 import { exists, git } from "./git.mjs";
-import { inboxCards, keepCards, rememberOwnerAnswer, saveInbox } from "./inbox.mjs";
+import { addCard, ibId, inboxCards, keepCards, rememberOwnerAnswer, saveInbox } from "./inbox.mjs";
 import { sendToAgent } from "./relay.mjs";
 import { markStage, planFileOf } from "./stations.mjs";
 import { snapNow } from "./snapshot.mjs";
@@ -354,13 +354,26 @@ export const onOwnerAnswer = (fn) => {
     answerHooks.push(fn);
 };
 
+const answering = new Set();
 export async function ownerAnswer(tree, answer, id, { via = "" } = {}) {
     const ans = String(answer || "").trim();
     if (!ans)
         return { code: 400, body: { error: "пустой ответ" } };
-    const it = inboxCards().find((x) => x.kind === "ownerq" && x.tree === tree && (!id || x.id === id));
+    const matches = inboxCards().filter(x => x.kind === "ownerq" && x.tree === tree && (!id || x.id === id));
+    if (matches.length > 1) return { code: 409, body: { error: "У слота несколько вопросов. Ответьте на конкретной карточке." } };
+    const it = matches[0];
     if (!it)
         return { code: 404, body: { error: "вопроса уже нет — ответьте в чате агента" } };
+    if (answering.has(it.id)) return { code: 409, body: { error: "Ответ уже отправляется" } };
+    answering.add(it.id);
+    try { return await sendOwnerAnswer(it, tree, ans, via); }
+    finally { answering.delete(it.id); }
+}
+
+async function sendOwnerAnswer(it, tree, ans, via) {
+    const stale = () => (it.epic && epOf(tree) !== it.epic) || (it.wave && waveOfAgent(tree) !== it.wave);
+    const changed = {code:409, body:{error:"Эпик или волна сменились. Ответ не отправлен."}};
+    if (stale()) return changed;
     const t = treeOf(tree) || {}, plan = !isOrch(tree) && t.wave ? planFileOf(t) : null;
     const ctx = { orch: isOrch(tree), tag: t.tag, wave: waveOf(t), branch: t.branch, plan: plan ? fwd(plan) : "" };
     let route, a = null;
@@ -374,9 +387,12 @@ export async function ownerAnswer(tree, answer, id, { via = "" } = {}) {
         if (!a || a.dead)
             a = await ensureAgent(tree);
         a = await rotateOrchIfDue(a);
+        if (via) a = await rotateSlotIfDue(a);
+        await a.rt?.sessionReady?.();
         route = it.sid && liveIds(tree, a).includes(it.sid) ? "same" : answerRoute(it.sid, a.sessionId);
         ctx.why = !it.sid ? "вопрос записан без id сессии" : a.sessionId ? "сейчас сессия " + String(a.sessionId).slice(0, 8) : "начата новая сессия";
     }
+    if (stale() || !inboxCards().includes(it)) return changed;
     const text = answerText(it, ans, route, ctx) + viaNote(via);
     if (SINK === "log")
         fs.appendFileSync(OUTBOX, JSON.stringify({ at: Date.now(), to: tree, kind: "ownerq.answer", route, sid: it.sid || null, text }) + "\n");
@@ -384,22 +400,28 @@ export async function ownerAnswer(tree, answer, id, { via = "" } = {}) {
         // ответ владельца — с пометкой источника: по ней owner-word.mjs решает, на что слово годится
         await sendUserText(tree, text, { by: via || "", owner: true });
     }
+    const missed = [];
     // Один вопрос — одна карточка, но ответ нужен всем подписчикам: «спрошено также Т2, П4» (BL-0041).
     if (SINK !== "log") {
         for (const other of (it.asked || []).filter((x) => x && x !== tree)) {
             try {
-                await sendUserText(other, "[Ответ владельца на общий вопрос, заданный несколькими слотами]\n" + ans, { by: via || "", owner: true });
+                if (it.epic && epOf(other) !== it.epic) continue;
+                if (it.waves?.[other] && waveOfAgent(other) !== it.waves[other]) continue;
+                await sendUserText(other, "[Ответ владельца на общий вопрос]\n" + it.text + "\nОтвет — " + ans, { by: via || "", owner: true });
                 logEvent("owner.answer.subscriber", { key: other, of: tree, chars: ans.length });
             }
             catch (e) {
-                console.error("ответ подписчику " + other + ":", e.message);
+                missed.push(other);
+                addCard({id:ibId(), kind:"ownerq", tree:other, epic:it.epic, wave:it.waves?.[other], text:it.text, at:it.at,
+                    note:"Ответ не доставлен. " + String(e.message).slice(0,160)});
+                logEvent("owner.answer.failed", { key: other, of: tree });
             }
         }
     }
     // Память ответа: новый вопрос того же смысла получит этот ответ сам, без карточки и без повторного вопроса.
-    try { rememberOwnerAnswer(it.text, ans, { by: via || "dashboard" }); } catch { /* память не должна ронять ответ */ }
+    try { rememberOwnerAnswer(it.text, ans, { by: via || "dashboard", epic: it.epic || epOf(tree) || "", wave: it.wave || "", tree }); } catch { /* память не должна ронять ответ */ }
     logEvent("owner.answer", { key: tree, route, sid: it.sid || null, live: a && a.sessionId ? a.sessionId : null, chars: ans.length, logged: SINK === "log", ...(via ? { via } : {}) });
-    keepCards((x) => !((x.tree === tree || (it.asked || []).includes(x.tree)) && x.kind === "ownerq") && !(x.tree === tree && x.kind === "slotstart"));
+    keepCards(x => x !== it && !(x.tree === tree && x.kind === "slotstart"));
     saveInbox();
     for (const fn of answerHooks) {
         try {
@@ -415,7 +437,7 @@ export async function ownerAnswer(tree, answer, id, { via = "" } = {}) {
             ok: true,
             route,
             logged: SINK === "log",
-            message:
+            message: missed.length ? "Ответ получен. Не доставлен в " + missed.join(", ") + ", вопросы сохранены" :
                 SINK === "log"
                     ? "Ответ собран (отладка: в журнал, агенту не ушёл)"
                     : route === "same"

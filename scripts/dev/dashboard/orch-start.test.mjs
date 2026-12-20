@@ -1,6 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {createOrchStart,scenarioNotice} from "./orch-start.mjs"
+import {createOrchStart} from "./orch-start.mjs"
 
 const epic = () => ({id:"demo",slots:[{tag:"Т1",slot:"slot1",wagons:[{wave:"WV-0001"}]}]})
 function fixture(list,overrides={}) {
@@ -45,10 +45,20 @@ test("Во время перезапуска запуск отложен, при
   assert.equal(f.calls.length,0);assert.equal(f.events.length,1)
   t=60000;await f.scan();assert.equal(f.calls.length,1)
 })
-test("Подтверждения разделены по текущим волнам, пустая очередь без отметки",()=>{
-  assert.equal(scenarioNotice([null,{wave:""}]),"")
-  const text=scenarioNotice([{wave:"WV-0001",approved:true},{wave:"WV-0002",body:{}},{wave:"WV-0003"}])
-  assert.match(text,/WV-0001 — подтверждён/)
-  assert.match(text,/WV-0002 — ждёт подтверждения/)
-  assert.match(text,/WV-0003 — сценарий не заполнен/)
+test("массовый запуск делит подготовку по эпику, не делает ход и допускает восстановление",async()=>{
+  const {prepareSessions}=await import("./orch-start.mjs")
+  const opened=[], events=[]
+  let paused=true, fail=true
+  const prepare=prepareSessions({blocked:()=>paused,log:name=>events.push(name),ensure:async key=>{
+    opened.push(key)
+    return {rt:{sessionReady:async()=>{if(fail)throw Error("нет связи")},send:()=>assert.fail("лишний ход")}}
+  }})
+  await prepare("a")
+  assert.equal(opened.length,0)
+  paused=false
+  await Promise.all([prepare("a"),prepare("a")])
+  fail=false
+  await Promise.all([prepare("a"),prepare("b"),prepare("a")])
+  assert.deepEqual(opened,["a","a","b"])
+  assert.deepEqual(events,["orch.prepare.failed","orch.prepared","orch.prepared"])
 })

@@ -30,3 +30,9 @@ test("число токенов коротко, без ложной точнос
     assert.equal(shortTokens(4_560_000), "4,6 млн");
     assert.equal(shortTokens(2_100_000_000), "2,1 млрд");
 });
+
+test("состояние последнего хода не затирают более ранний отчёт и служебный вызов", () => {
+    const s = tokenStatsOf([ev("s1",now-10,{wave:"WV-1001",ok:false}),ev("s1",now-20,{wave:"WV-1001",ok:true}),
+        {type:"agent.service",key:"s1",at:now,ok:true,wave:"WV-1001"}],now);
+    assert.deepEqual(s.byKey.s1.lastTurn,{wave:"WV-1001",at:now-10,ok:false});
+});

@@ -207,11 +207,11 @@ function pytestFails(L) {
 function tscFails(L) {
     const by = new Map();
     for (const l of L) {
-        const m = /^(\S.*?)\((\d+),\d+\): error (TS\d+): (.*)$/.exec(l);
+        const m = /^(\S.*?)\((\d+),(\d+)\): error (TS\d+): (.*)$/.exec(l.trimStart());
         if (!m)
             continue;
-        const k = m[3] + " " + m[4];
-        const g = by.get(k) || { what: m[3], why: m[4], where: m[1] + ":" + m[2], n: 0, files: [] };
+        const k = m[4] + " " + m[5];
+        const g = by.get(k) || { what: m[4], why: m[5], where: m[1] + ":" + m[2] + ":" + m[3], n: 0, files: [] };
         g.n++;
         g.files.push(m[1]);
         by.set(k, g);

@@ -6,7 +6,10 @@ import path from "node:path";
 
 process.env.DASH_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "dash-idle-"));
 process.env.DASH_DRY = "1";
-after(() => fs.rmSync(process.env.DASH_DATA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+after(async () => {
+    await (await import("./store.mjs")).settled();
+    fs.rmSync(process.env.DASH_DATA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 const A = await import("./agents.mjs");
 const { promptSource } = await import("../prompts.mjs");
 const { nudgeSlots, orchNudgeDue } = await import("./loops.mjs");

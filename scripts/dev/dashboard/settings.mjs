@@ -14,7 +14,7 @@ const bool = (v) => typeof v === "boolean";
 const string = (v) => typeof v === "string";
 const types = new Map([
     ...Object.entries(DEFAULT_SETTINGS).map(([k, v]) => [k, typeof v === "boolean" ? bool : string]),
-    ...["autoResume", "idleWatch", "digest", "mergeWait", "orchRotate", "relayAgents", "slotRotate", "trainFreshSession"].map((k) => [k, bool]),
+    ...["autoResume", "orchKickoff", "idleWatch", "digest", "mergeWait", "orchRotate", "relayAgents", "slotRotate", "trainFreshSession"].map((k) => [k, bool]),
     ...["modelOrch", "modelSlot", "modelBacklog", "modelRetro", "tgSummaryAt", "tgSummaryTz"].map((k) => [k, string]),
     ...["digestBudget", "digestDiffBudget", "digestReviewBudget", "digestHoldout"].map((k) => [k, digestNumber]),
     ["autoOwnerUntil", number],

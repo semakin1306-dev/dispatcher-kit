@@ -130,7 +130,16 @@ export async function codeFp(cwd, force = false) {
 }
 
 export const STAMPS_FILE = path.join(DATA, "build-stamps.json");
-export const buildStampOf = (key) => S.buildStamps[key];
+export function buildAvailable(dir, check = PROJECT_HOOKS.buildReady) {
+    if (!check) return true;
+    if (!dir) return false;
+    try { return check({dir}) === true; }
+    catch { return false; }
+}
+export const buildStampOf = (key, dir) => {
+    const stamp = S.buildStamps[key];
+    return stamp && buildAvailable(dir) ? stamp : undefined;
+};
 
 export const setBuildStamp = (key, v) => {
     S.buildStamps[key] = v;
@@ -201,7 +210,7 @@ export function jobFresh(j, t) {
         // Отметка сборки перенесена на нынешний код (с тех пор менялись только входы вне сборки — тесты, документы):
         // сборка, которой пользовался прогон, для нынешнего кода годится, и станция «Сборка» считает так же.
         // Иначе «nobuild»: зелёные, но без сборки на этом коде.
-        const bs = buildStampOf(j.tree) || {};
+        const bs = buildStampOf(j.tree, t.path) || {};
         if (!(bs.carried === true && bs.fp === t.fp))
             return "nobuild";
     }

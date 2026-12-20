@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { childEnv } from "../runtimes/child-env.mjs";
 // full-run.mjs — полный прогон по частям: каталог частей проекта → по прогону на часть → машины прогонов разбирают очередь.
 // Конфиг проекта `fullRun`: { task, listCmd, listRe, exclude?, pin? } (project.mjs). Решения — в full-run-rules.mjs.
@@ -19,7 +20,7 @@ import { PROJECT_HOOKS, TASKS, stepOfTask } from "./tasks.mjs";
 import { bucketize } from "./split-rules.mjs";
 import { timesOf } from "./split.mjs";
 import { matchAny } from "./tasks.mjs";
-import { bucketTimes, failedFilesOf, lastDurations, mergeTimes, orderParts, parseCatalog, redParts, retryPlan, runView, summarize, timesForOrder } from "./full-run-rules.mjs";
+import { sameCatalog, carryParts, bucketTimes, failedFilesOf, lastDurations, mergeTimes, orderParts, parseCatalog, redParts, retryPlan, runView, summarize, timesForOrder } from "./full-run-rules.mjs";
 
 export const FULL_RUN_FILE = path.join(DATA, "full-run.json");
 const KEEP = 10, TREE = "orchestrator-staging", JOB_ID_RE = /^j\d{1,7}$/;
@@ -385,13 +386,15 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
             runDir = RUN_DIR;
         }
         const run = { id: "fr" + Date.now().toString(36), sha: head.out, subject: subj.out || "", status: "running", startedAt: Date.now(), by, parts: {}, order,
+            configId: createHash("sha256").update(JSON.stringify([cfg, task])).digest("hex"),
             rerunOf: rerunRed ? prev.id : null, runDir };
         st.runs.push(run);
         persist();
         logEvent("fullrun.start", { id: run.id, sha: run.sha, parts: order.length, rerun: !!rerunRed, by });
         // Перепрогон: часть, чей раннер дошёл до итога, гоняется только по упавшим файлам; оборванная — целиком.
         const narrow = {};
-        if (rerunRed && cfg.rerunFiles)
+        // Если можно собрать полный итог, повторяем каждую упавшую часть целиком.
+        if (rerunRed && cfg.rerunFiles && !sameCatalog(prev,run))
             for (const id of order) {
                 const last = prev.parts[id] && prev.parts[id].jobs.slice(-1)[0];
                 let text = "";
@@ -408,6 +411,10 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
                 narrow[id] ? String(cfg.rerunFiles.input || "{part}::{files}").replace("{part}", id).replace("{files}", narrow[id].join(","))
                     : (balanced && balanced.inputs[id]) || (prev && rerunRed && prev.parts[id] && prev.parts[id].input) || null)
                 .catch((e) => logEvent("fullrun.enqueue.fail", { id: run.id, part: id, error: String(e.message || e).slice(0, 200) }));
+        if (rerunRed) {
+            for (const id of Object.keys(narrow)) if (run.parts[id]) run.parts[id].narrow = true;
+            run.coverage = carryParts(prev, run, jobs);
+        }
         persist();
         kick(50);
         return { ok: true, id: run.id, parts: order.length, sha: run.sha.slice(0, 10) };

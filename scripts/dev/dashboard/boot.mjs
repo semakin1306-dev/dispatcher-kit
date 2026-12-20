@@ -36,9 +36,6 @@ import { loadTg, startTg, tgAnswered } from "./tg.mjs"
 import { mergeKey } from "./tg-rules.mjs"
 import {
     AGENT_IDLE_MIN,
-    IDLE_NUDGE_EVERY_MIN,
-    IDLE_NUDGE_MIN,
-    IDLE_NUDGE_TEXT,
     adoptJournalLive,
     agentPublic,
     agentSession,
@@ -60,7 +57,7 @@ import { pausedEpicIds } from "./epic-pause.mjs"
 import { reviewRouteError, stallDigestDue } from "./loops.mjs"
 import { loadBuildStamps } from "./fingerprint.mjs"
 import { gitLoad } from "./git.mjs"
-import { addCard, ibId, inboxCards, loadInbox, saveInbox } from "./inbox.mjs"
+import { waitsForOwner, addCard, ibId, inboxCards, loadInbox, saveInbox } from "./inbox.mjs"
 import { api, okHost, pipelineStart, send } from "./http.mjs"
 import { onOwnerAnswer, ownerAnswer } from "./annot.mjs"
 import { readyStg, stagesView } from "./view.mjs"
@@ -86,7 +83,6 @@ import {
     testReqsPublic,
 } from "./relay.mjs"
 import { TASKS as TASK_DEFS } from "./tasks.mjs"
-import { nudgeSlots, orchNudgeDue } from "./loops.mjs"
 import { autoSyncConflicts } from "./auto-merge.mjs"
 import { loadMergeWait } from "./merge-wait.mjs"
 import { loadOrchLog } from "./orchlog.mjs"
@@ -97,7 +93,7 @@ import { RETRO_AUTO_MS, loadRetro, retroAuto } from "./retro.mjs"
 import { hygieneNow, hygieneRefresh } from "./worktree-hygiene.mjs"
 import { quarantineTick } from "./quarantine.mjs"
 import { enqueue, flushRuns, killTree, loadRuns, procs, pumpAll, queues, requeueInterrupted, runsSeen, save, sweepPhantomStations } from "./runner.mjs"
-import { kick, rebuildFresh, snapNow, startSnapshotLoop } from "./snapshot.mjs"
+import { kick, rebuildFresh, snapNow, startSnapshotLoop, touchSnap } from "./snapshot.mjs"
 import { loadStationMarks, loadSummaries, planExists } from "./stations.mjs"
 import { TREES, applyEpics, epicOfKey, epicSlots, openEpics, orchKey, viewEpic } from "./trees.mjs"
 import { UI_SHARED } from "./ui-shared.mjs"
@@ -350,7 +346,6 @@ setInterval(() => {
     if (cand) stopIdle(cand, "Остановлен: мало памяти (свободно " + m.freeCommitGB.toFixed(1) + " ГБ). Сессия сохранена.")
   }
 }, 60000).unref()
-const epicAgentKeys = () => { const e = viewEpic(); return e ? TREES.filter((t) => t.epic === e.id && (t.kind === "orch" || t.kind === "slot") && !t.archived).map((t) => t.key) : [] }
 // после перезапуска агенты, которых он застал посреди хода, продолжают сами — оркестратор первым; через 45 с, когда
 // снимок и реестр уже прочитаны; при подготовке к следующему перезапуску (drain) — не будить
 if (!DRY)
@@ -364,46 +359,21 @@ if (!DRY)
             .catch((e) => console.error("возобновление:", e.message))
     }, 45000).unref()
 const BOOT_AT = Date.now()
-let idleNudgeAt = 0
-// сторож простоя: никто в эпике не работает, очередей нет, не все слоты ждут человека — одно сообщение оркестратору
+// Таймер только восстанавливает потерянные передачи. Тупики конкретных станций разбирает waitWatch.
 setInterval(() => {
   try {
-    if (DRY || settings.idleWatch === false || drainState()) return
-    const keys = epicAgentKeys(), orch = keys.find((k) => TREES.find((t) => t.key === k && t.kind === "orch")); if (!orch || !agentSession(orch)) return
-    const ep = viewEpic()
-    if (!ep || pausedEpicIds().has(ep.id)) return
-    const as = keys.map((k) => agents.get(k)).filter(Boolean)
-    const cards = inboxCards(), now = Date.now()
-    // передача оркестратору, которая висит больше 10 мин и сама не ушла, — сначала в очередь; толчок — не в этот проход
-    let requeued = 0
-    for (const x of cards)
-        if (x.kind === "relay" && x.to === orch && !x.queued && !x.sending && now - (x.at || now) > 10 * 60e3) {
-            x.queued = now
-            x.note = "не ушла сама — сторож простоя поставил в очередь к оркестратору"
-            requeued++
-        }
-    if (requeued) { saveInbox(); logEvent("idle.requeue", { key: orch, n: requeued }); return }
-    const slots = nudgeSlots(snapNow()?.trees, ep.id)
-    if (!slots.length || now - BOOT_AT < IDLE_NUDGE_MIN * 60e3 || cards.some(x => x.kind === "ownerq" && x.tree === orch)) return
-    const oa = agents.get(orch), slotAg = slots.map((k) => agents.get(k)).filter(Boolean)
-    const ejobs = jobList().filter((j) => keys.includes(j.tree) || (ep && j.epic === ep.id))
-    const due = orchNudgeDue({ now, busy: as.some((a) => !a.dead && a.busy), queued: cards.some((x) => x.kind === "relay" && x.queued && keys.includes(x.tree)),
-      liveJobs: ejobs.filter((j) => ["queued", "waiting", "running"].includes(j.status)).length,
-      lastWork: Math.max(0, ...slotAg.map(a => a.realEndAt || 0), ...ejobs.filter(j => slots.includes(j.tree) && j.endedAt > BOOT_AT).map(j => j.endedAt)),
-      orchSawAt: (oa && oa.realEndAt) || 0, lastNudge: idleNudgeAt,
-      slotsWithSession: slots.filter((k) => agentSession(k)).length, slotsWaitingOwner: new Set(cards.filter((x) => x.kind === "ownerq" && slots.includes(x.tree)).map((x) => x.tree)).size,
-      idleMs: IDLE_NUDGE_MIN * 60e3, everyMs: IDLE_NUDGE_EVERY_MIN * 60e3 })
-    if (!due.due) return
-    // время толчка ставится до доставки: следующий тик через минуту не толкнёт второй раз, пока агент поднимается
-    idleNudgeAt = now
-    ensureAgent(orch)
-        .then((a) => {
-            if (!a.busy && !drainState() && !pausedEpicIds().has(ep.id) && nudgeSlots(snapNow()?.trees, ep.id).length) {
-                deliver(a, IDLE_NUDGE_TEXT, "nudge")
-                logEvent("idle.nudge", { key: orch, why: due.why })
-            }
-        })
-        .catch((e) => console.error("сторож простоя:", e.message))
+    if (DRY || settings.idleWatch === false || drainState() || !settings.autoTrain) return
+    const paused = pausedEpicIds(), now = Date.now()
+    const targets = new Set(openEpics().filter(e => !paused.has(e.id)).map(e => orchKey(e.id)))
+    const requeued = new Map()
+    for (const x of inboxCards()) {
+      if (x.kind !== "relay" || !targets.has(x.to) || x.note || x.queued || x.sending || now - (x.at || now) <= 10 * 60e3) continue
+      x.queued = now
+      x.note = "не ушла сама — сторож простоя поставил в очередь к оркестратору"
+      requeued.set(x.to, (requeued.get(x.to) || 0) + 1)
+    }
+    if (requeued.size) saveInbox()
+    for (const [key, n] of requeued) logEvent("idle.requeue", { key: key, n })
   } catch (e) { console.error("сторож простоя:", e.message) }
 }, 60000).unref()
 
@@ -536,7 +506,7 @@ if (!DRY) {
       const paused = pausedEpicIds()
       return openEpics().filter(e => !paused.has(e.id)).map(e => {
         const key = orchKey(e.id), a = agents.get(key)
-        const waiting = inboxCards().some(c => c.kind === "ownerq" && c.tree === key)
+        const waiting = inboxCards().some(c => waitsForOwner(c, key))
         const trees = snap.trees.filter(t => t.epic === e.id && t.kind === "slot" && !t.archived && !settings.autoTrainOff?.[t.key])
         return { epic: e.id, trees, jobs: jobList(), busy: waiting || !!(a && !a.dead && (a.busy || a.pending?.size || a.stopping)) }
       }).filter(x => !x.busy && x.trees.some(t => t.train ? t.head : !t.verdict?.merged))
@@ -554,6 +524,8 @@ setInterval(() => {
     for (const x of epicSlots()) {
       if (pausedEpicIds().has(x.__epic)) continue // 04.12: эпик на паузе — карточку «запустить слот» не предлагаем
       const t = snapNow().trees.find((z) => z.key === x.slot), ap = agentPublic(x.slot)
+      // После паузы папка могла появиться без завершения задания slot-up. Не ждём истечения кеша git.
+      if (t && !t.exists && t.path && fs.existsSync(path.join(t.path, ".git"))) { touchSnap(x.slot); kick(); continue }
       if (!t || !t.exists || t.unbuilt || slotAlreadyStarted(ap,t) || startOffered.has(x.slot)) continue
       if (jobList().some((j) => j.tree === x.slot && j.task === "slot-up" && !FINAL.includes(j.status))) continue
       // без плана волны и стартового сообщения агенту нечего делать — карточку не предлагать
@@ -677,7 +649,7 @@ if (!DRY) {
 loadTestReqs()
 mergeExtraPresets()
 
-if (!DRY && factory("economy")) {
+if (!DRY && factory("economy") && settings.orchKickoff === true) {
   observeStarts(createOrchStart({
     list:openEpics,
     blocked:id=>!!drainState() || pausedEpicIds().has(id) || !!agents.get(orchKey(id))?.busy,

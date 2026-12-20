@@ -17,6 +17,10 @@
 // имена слотов уникальны во всём реестре — папка слота <WT>/<слот> общая для всех эпиков.
 import "./select-project.mjs"; // первым: выбор проекта дома (--project) до загрузки slots.mjs
 import { moduleStates } from "./modules-catalog.mjs";
+import { scenario } from "./dashboard/efficiency.mjs";
+import { scenarioSource } from "./dashboard/accept-scenario.mjs";
+import { inspectChecklist } from "./dashboard/accept-rules.mjs";
+import { planIsStub } from "./dashboard/slot-rules.mjs";
 import { waveBlock, waveChecks } from "./dashboard/wave-manifest.mjs";
 import fs from "node:fs";
 import { allowWagonRepair } from "./hooks/commit-msg.mjs";
@@ -218,32 +222,47 @@ const planTemplate = (num, title, epicId, area, who, info) => {
         "",
         "(как устроено сейчас, с замером или чтением кода, а не по памяти)",
         "",
-        "## Решения (предложены, подтвердить)",
-        "",
-        "| # | Решение |",
-        "|---|---|",
-        "| Р1 | (решение владельца или оркестратора) |",
-        "",
-        "## Станции",
-        "",
-        "| ST | Что делаем | Тесты |",
-        "|---|---|---|",
-        "| ST1 | красный тест | |",
-        "| ST2 | код | |",
-        "",
-        "## Манифест слота",
-        "",
-        "Область: " + area + ". Границы записаны в запретах слота; общие файлы правит оркестратор.",
-        "",
-        waveBlock("WV-" + num, info.area, info.after, info.presets),
-        "",
-        "## Критерии приёмки",
-        "",
-        "<!-- Заполни блок checklist WV-" + num + " по навыку wave-plan. -->",
-        "",
-        "## Не делаем",
-        "",
-        "-",
+        ...(info.readOnly ? [
+            "## Вопрос исследования",
+            "",
+            "## Результат",
+            "",
+            "Вывод со ссылками на код и открытые вопросы. Только чтение, без правок, сборки и влива.",
+        ] : [
+            "## Результат для пользователя",
+            "",
+            "<!-- Кто, что делает и что видит. Для внутренней задачи укажи проверяемый эффект. -->",
+            "",
+            "## Решения",
+            "",
+            "| # | Решение |",
+            "|---|---|",
+            "| Р1 | (решение владельца или оркестратора) |",
+            "",
+            "## Станции",
+            "",
+            "| ST | Что делаем | Тесты |",
+            "|---|---|---|",
+            "| ST1 | при изменении поведения — красный тест, иначе проверка результата по плану | |",
+            "| ST2 | код | |",
+            "",
+            "## Манифест слота",
+            "",
+            "Область: " + area + ". Границы записаны в запретах слота; общие файлы правит оркестратор.",
+            "",
+            "- Файлы — <!-- пути правок и ответственный за общий файл -->",
+            "- Сохранить — <!-- что должно продолжить работать и как это проверить -->",
+            "",
+            waveBlock("WV-" + num, info.area, info.after, info.presets),
+            "",
+            "## Критерии приёмки",
+            "",
+            "<!-- Заполни блок checklist WV-" + num + " по навыку wave-plan. -->",
+            "",
+            "## Не делаем",
+            "",
+            "-",
+        ]),
         "",
     ].join("\n");
 };
@@ -867,6 +886,23 @@ else if (cmd === "presets") {
             if (!/^```dispatcher-(wave|checks)/m.test(source)) die("нет блока проверок волны");
             const list = waveChecks(source, wave, PROJECT.tasks, s0.presets || [],
                 wagonOf ? wagonOf.z.trainArea : s0.area, wagonOf ? wagonOf.w.after : s0.after, true);
+            if (flag("--dry-run") && !s0.readOnly) {
+                const hints = [];
+                if (planIsStub(source)) hints.push("Заполните источник и описание текущего поведения");
+                if (/^```dispatcher-scenario/m.test(source) && !scenario(source))
+                    hints.push("Для dispatcher-scenario укажите один пример с полями actor, input, action, result");
+                if (!list.length) hints.push("Нет проверок волны. Сверьте checks и пресеты области");
+                if (moduleStates(PROJECT).some(m => m.id === "accept" && m.on) || /^```(checklist|accept-playwright)/m.test(source)) {
+                    const { error } = inspectChecklist(source, wave);
+                    if (error) hints.push(error);
+                    else if (/^```accept-playwright/m.test(source)) {
+                        try {
+                            if (!scenarioSource(source, wave)) hints.push("Проверьте границы блока accept-playwright");
+                        } catch (e) { hints.push("accept-playwright — " + e.message); }
+                    }
+                }
+                for (const hint of hints) console.log(wave + " · подсказка · " + hint);
+            }
             if (!flag("--dry-run")) {
                 s0.presets = list;
                 saveEpics(reg);

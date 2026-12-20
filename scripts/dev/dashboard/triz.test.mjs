@@ -94,3 +94,12 @@ test("пропуск показаний не превращается в эко�
     assert.match(overBudget(trees,list,now)[0].text,/Вне кеша с ответами 100/);
     assert.deepEqual(overBudget(trees,[...list,turn(2,0)],now),[]);
 });
+
+test("расход выше среднего без тупика не запускает модель",async()=>{
+    let starts=0;
+    const scan=trizWatch({now:()=>now,checks,state:()=>[{epic:"x",trees,jobs:[]}],
+        readEvents:async()=>[turn(1,200),turn(2,100),turn(3,100)],
+        ensure:async()=>{starts++;return {}},save:()=>{},record:()=>{},send:()=>{}});
+    await scan();
+    assert.equal(starts,0);
+});

@@ -373,7 +373,7 @@ function oqForm(ib) {
     let qs = ownerQuestions("Вопросы владельцу:\n" + raw);
     if (!qs.length)
         qs = [{ n: "1", text: raw, head: raw.split(/\r?\n/)[0], options: [] }];
-    return oqFormHTML(qs, { mode: "card", target: ib.tree, scope: oqScope("card:" + ib.tree, qs), extraKey: "oq|" + ib.tree, max: 60 });
+    return oqFormHTML(qs, { mode: "card", target: ib.tree, cardId: ib.id, scope: oqScope("card:" + ib.id, qs), extraKey: "oq|" + ib.id, max: 60 });
 }
 
 function inboxCards(part = "all") {
@@ -417,7 +417,7 @@ function inboxCards(part = "all") {
             return `<div class="tk wait"><div class="tkh">${cr}<b>${who}</b><span class="chip queued">❓ вопрос владельцу</span>${ib.safe ? '<span class="chip ok">ждём, работаем</span>' : ""}<span class="sp"></span>${x}</div><div class="tkt">${ib.safe ? "Есть безопасный дефолт — волна не стоит, ответьте когда удобно" : ib.tree === "orchestrator" ? "Оркестратор ждёт вашего решения" : "Слот ждёт вашего решения: ответьте здесь, агент продолжит"} <span class="mute">· ждёт ${waited(ib.at)}</span>${(ib.asked || []).filter((t) => t !== ib.tree).length ? ` <span class="mute">· спрошено также ${esc((ib.asked || []).filter((t) => t !== ib.tree).join(", "))}</span>` : ""}</div>${(() => {
                 const q = String(ib.full || ib.preview || "").trim(), first = (q.split(/\r?\n/).find((l) => l.trim()) || "").trim();
                 return q ? `<details class="oq-q" style="margin:4px 0"><summary style="cursor:pointer;font-size:12.5px;color:var(--text)">▾ ${esc(first.length > 110 ? first.slice(0, 109) + "…" : first)}</summary><div class="sub" style="white-space:pre-wrap;font-size:12.5px;color:var(--text);margin-top:4px">${esc(q)}</div></details>` : `<div class="sub mute">текст вопроса не пришёл — откройте чат</div>`;
-            })()}${oqForm(ib)}<div class="chips" style="margin-top:4px"><button class="sm" data-act="focuschat" data-tree="${esc(ib.tree)}">Открыть чат</button></div></div>`;
+            })()}${ib.note ? `<div class="sub">${esc(ib.note)}</div>` : ""}${oqForm(ib)}<div class="chips" style="margin-top:4px"><button class="sm" data-act="focuschat" data-tree="${esc(ib.tree)}">Открыть чат</button></div></div>`;
         }
         if (ib.kind === "deadlock") {
             return `<div class="tk bad"><div class="tkh">${cr}<b>${who}</b><span class="chip fail">⛔ тупик правил</span><span class="sp"></span>${x}</div><div class="tkt">«${esc(ib.what)}» отклонено ${ib.n} раза подряд на том же коде с одной причиной <span class="mute">· с ${hhmm(ib.since || ib.at)}</span></div><div class="sub" style="font-size:12px">${esc(ib.why)}</div><div class="sub" style="font-size:11.5px">Оркестратору отправлено «правила противоречат». Если он не разрулит — решение за вами: правка кода, порядок влива или «принудительно».</div><div class="chips">${ib.to ? `<button class="sm" data-act="focuschat" data-tree="${esc(ib.to)}">чат оркестратора</button>` : ""}${ib.tree && ib.tree !== ib.to ? `<button class="sm" data-act="focuschat" data-tree="${esc(ib.tree)}">чат ${esc(t.tag || "")}</button>` : ""}</div></div>`;

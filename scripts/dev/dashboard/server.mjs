@@ -26,7 +26,7 @@ if (!process.env.NODE_TEST_CONTEXT) {
     const file=join(dirname(projectFile()),"project","factory.env");
     if (fs.existsSync(file)) {
         const profile=parseEnv(fs.readFileSync(file,"utf8"));
-        for(const key of ["DASH_FACTORY","DASH_RELIABILITY","DASH_MODEL_ROUTES","DASH_MIN_FREE_MB","DASH_SCENARIO_EXISTING"])
+        for(const key of ["DASH_FACTORY","DASH_RELIABILITY","DASH_MODEL_ROUTES","DASH_MIN_FREE_MB"])
             if(profile[key]!==undefined)process.env[key]??=profile[key];
     }
 }

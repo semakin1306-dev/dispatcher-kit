@@ -1,7 +1,19 @@
 // review-findings.test.mjs — находки ревьюера из текста в структуру для UI-ревью.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findingsSummary, parseFindingLine, parseReviewFindings, verdictOf } from "./review-findings.mjs";
+import { findingCards, cardText, compactBlockers, findingsSummary, parseFindingLine, parseReviewFindings, verdictOf } from "./review-findings.mjs";
+
+test("длинное первое замечание оставляет место последнему блокирующему пункту", () => {
+    const cards = Array.from({ length: 14 }, (_, i) => ({
+        id: "rc-j123-" + i, file: "server/access.ts", line: i + 1,
+        defect: i === 13 ? "Отказ не отзывает доступ" : "Ошибка ".repeat(100),
+        severity: "blocking", status: "open",
+    }));
+    const text = compactBlockers([...cards, { ...cards[0], status: "closed" }], 1760);
+    assert.ok(text.length <= 1760);
+    assert.equal(text.split("\n").length, 14);
+    assert.match(text, /rc-j123-13 server\/access.ts:14 Отказ не отзывает доступ$/);
+});
 
 const j6029 = `── ревьюер A · opencode-go/deepseek-v4.1-flash ── — ВЕРДИКТ: ВОПРОСЫ ──
 ВЕРДИКТ: ВОПРОСЫ
@@ -38,4 +50,13 @@ test("вердикт берётся последний; сводка счита�
     const c = parseReviewFindings("ВЕРДИКТ: ВОПРОСЫ\n- `a.ts:1` — x\n- `a.ts:2` — y\n- `b.ts:3` — z");
     assert.equal(new Set(c.map(x => x.id)).size, 3);
     assert.deepEqual(findingsSummary(c), { total: 3, blocking: 3, byAuthor: { "—": 3 }, files: { "a.ts": 2, "b.ts": 1 } });
+});
+
+test("один дефект со ссылками на соседние файлы требует одного подтверждения", () => {
+    const text = "- a.ts:1 и b.ts:2 — дефект ¦ вход ¦ test=x\n- b.ts:2 — другой дефект";
+    const cards = findingCards([{name:"A",verdict:"ВОПРОСЫ",text}],{id:"j1"});
+    assert.equal(cards.length,2);
+    assert.deepEqual(cards[0].related,[{file:"b.ts",line:2,lineEnd:2}]);
+    assert.match(cardText(cards[0]),/a.ts:1, b.ts:2/);
+    assert.match(compactBlockers(cards,500),/b.ts:2 —|b.ts:2 дефект/);
 });

@@ -1,3 +1,4 @@
+import { factory } from "../factory.mjs";
 import { createHash } from "node:crypto";
 import { readFile, lstat } from "node:fs/promises";
 import path from "node:path";
@@ -14,7 +15,8 @@ export async function reviewDocs(dir) {
         ]);
         if (!diff.ok || !loose.ok) return null;
         const files = [...new Set([...diff.out.split("\0"), ...loose.files])].filter(f =>
-            !/^(?:\.claude|\.codex)\//.test(f) && (/^docs\//.test(f) || /\.md$/i.test(f))).sort();
+            (factory("proof") && f.startsWith(".claude/execution-logs/")) ||
+            (!/^(?:\.claude|\.codex)\//.test(f) && (/^docs\//.test(f) || /\.md$/i.test(f)))).sort();
         if (!files.length) return "";
         const hash = createHash("sha256");
         for (const file of files) {

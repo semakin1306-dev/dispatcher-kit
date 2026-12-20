@@ -44,6 +44,7 @@ import {
     STAND_ASK as STAND_ASK_TEXT,
     accAdvance,
     accAutoCloseDue,
+    reopenAcceptanceWithSpec,
     accBaseKey,
     accFresh,
     accRestray,
@@ -296,7 +297,14 @@ export async function acceptAutoClose() {
     }
     for (const t of accWaves()) {
         const shas = mergeShas(t), e = S.acc[accKey(t)];
-        if (!accAutoCloseDue(e, shas, (s) => prodFilesCache.get(s)))
+        // Даже волна, которая меняет только тесты, может требовать отдельной проверки на стенде.
+        const wave = t.wave || t.branch || t.key;
+        const hasSpec = specsOf(t).length > 0 || shas.some(s => specsForWave(changedSpecs.get(s) || [], wave).length > 0);
+        if (reopenAcceptanceWithSpec(e, hasSpec)) {
+            logEvent("accept.reopened", { tree:t.key, wave:t.wave, why:"У волны есть сценарии стендовой приёмки" });
+            n++;
+        }
+        if (!accAutoCloseDue(e, shas, (s) => prodFilesCache.get(s), hasSpec))
             continue;
         const x = e || accEnsure(t);
         // UI-аудит сказал «ПРОТИВ» — волну не закрываем автоматически, пусть смотрит владелец.

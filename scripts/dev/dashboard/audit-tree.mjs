@@ -48,7 +48,7 @@ async function listCopy(root,dir="") {
   return result
 }
 
-async function manifest(root,files,dest) {
+async function manifest(root,files,dest,scopes = []) {
   const sum = createHash("sha256")
   const real = await fs.realpath(root)
   for (const f of [...new Set(files)].sort()) {
@@ -70,13 +70,21 @@ async function manifest(root,files,dest) {
         }
       } finally { await out?.close() }
     } finally { await stream.close() }
-    sum.update(JSON.stringify([f,!!(st.mode & 0o111),hash.digest("hex")]))
+    const line = JSON.stringify([f,!!(st.mode & 0o111),hash.digest("hex")])
+    sum.update(line)
+    for (const scope of scopes) if (!matchAny(f,scope.exclude)) scope.sum.update(line)
   }
   return sum.digest("hex")
 }
 
 export async function liveId(root) {
   return manifest(root,(await filesOf(root)).filter(f => !privateFile(f)))
+}
+// Хешируем файлы один раз. Для доказательств правила исключения задаёт доверенный конфиг проекта.
+export async function proofSnapshot(root,entries) {
+  const scopes = [...new Map(entries.map(({rule,exclude}) => [rule,{rule,exclude,sum:createHash("sha256")}])).values()]
+  const content = await manifest(root,(await filesOf(root)).filter(f => !privateFile(f)),undefined,scopes)
+  return {content,inputs:Object.fromEntries(scopes.map(({rule,sum}) => [rule,sum.digest("hex")]))}
 }
 export async function verifyCopy(snapshot) {
   const current = await manifest(snapshot.dir,await listCopy(snapshot.dir))

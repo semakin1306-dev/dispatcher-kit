@@ -272,7 +272,9 @@ export function accWaveOnStand(t = {}) {
 }
 
 /** Закрыть волну «принято» самой можно, только если НИ ОДИН её влив не трогал код продукта и вердикта не было. */
-export function accAutoCloseDue(e, shas, pf) {
+export function accAutoCloseDue(e, shas, pf, hasSpec = false) {
+    if (hasSpec || e?.items?.length)
+        return false;
     if (e && (e.verdict || e.prod || e.reopened || e.autoClosed))
         return false;
     if (!shas || !shas.length)
@@ -283,6 +285,14 @@ export function accAutoCloseDue(e, shas, pf) {
     });
 }
 export const AUTO_CLOSE_TEXT = "волна не меняет код продукта ни одним вливом (только тесты, документы, служебное): её приёмка — зелёные проверки";
+
+// Снимаем только автоматический зачёт без прогона, выданный старой версией.
+export function reopenAcceptanceWithSpec(e, hasSpec) {
+    if (!hasSpec || e?.verdict !== "accepted" || e.autoClosed !== AUTO_CLOSE_TEXT || e.lastRun || e.prod)
+        return false;
+    for (const key of ["verdict","autoClosed","sentAt","sendNote"]) delete e[key];
+    return true;
+}
 
 /**
  * Волны, которые автоприёмка берёт сама после выката на стенд: волна на стенде, чек-лист и спека есть, вердикта нет,
@@ -909,12 +919,23 @@ export function criteriaBody(text, wave) {
     return [body, ...extra].join("\n");
 }
 
-export function planChecklist(text, wave, specText = "") {
+// До написания спеки можно проверить структуру плана. Зачёт требует ещё и меток в самой спеке.
+export function inspectChecklist(text, wave) {
     let body;
-    try { body = criteriaBody(text, wave); } catch { return ""; }
-    if (!body || body.split("\n").some(l => l.trim() && (l.split("|").length !== 5 || /^\s*#/.test(l)))) return "";
+    try { body = criteriaBody(text, wave); } catch (e) { return { error: "accept-playwright — " + e.message }; }
+    if (!body) return { error: "Нужен один непустой блок checklist " + wave };
+    if (body.split("\n").some(l => l.trim() && (l.split("|").length !== 5 || /^\s*#/.test(l))))
+        return { error: "В каждой строке checklist должно быть пять полей через |" };
     const raw = wave + "\n```checklist\n" + body + "\n```";
     const {items, errors} = parseChecklist(raw);
-    if (errors.length || !items.length || items.some(i => !i.where || !i.todo || !i.expect || (i.how === "auto" && !specText.includes("[" + i.id + "]")))) return "";
+    if (errors.length) return { error: errors.join(", ") };
+    const missing = items.find(i => !i.where || !i.todo || !i.expect);
+    if (missing) return { error: missing.id + " — укажите место, действие и ожидаемый результат" };
+    return { raw, items };
+}
+
+export function planChecklist(text, wave, specText = "") {
+    const {raw, items} = inspectChecklist(text, wave);
+    if (!items?.length || items.some(i => i.how === "auto" && !specText.includes("[" + i.id + "]"))) return "";
     return raw;
 }

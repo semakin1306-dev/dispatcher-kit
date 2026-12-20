@@ -7,7 +7,10 @@ import { ownerQuestions, acceptanceCounts } from "./dashboard/status-scope.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { MAIN } from "./slots.mjs";
+import { fullRunGate, releaseRisk, riskLabel } from "./dashboard/change-risk.mjs";
+import { git as readGit } from "./dashboard/git.mjs";
+import { moduleStates } from "./modules-catalog.mjs";
+import { MAIN, PROJECT } from "./slots.mjs";
 import { DATA, PORT } from "./dashboard/config.mjs";
 
 const argv = process.argv.slice(2), val = (k, d) => {
@@ -31,6 +34,7 @@ const cut = (s, n = 140) => {
 
 const staging = git(["rev-parse", "--short", "staging"]), main = git(["rev-parse", "--short", "main"]);
 const ahead = git(["rev-list", "--count", "main..staging"]), behind = git(["rev-list", "--count", "staging..main"]);
+const risk = await releaseRisk(readGit, MAIN);
 const diff = git(["diff", "--stat", "main..staging"]);
 let state = null, acc = null;
 try { state = await get("/api/state"); } catch { /* ниже скажем */ }
@@ -57,7 +61,7 @@ const { accepted, rejected, waiting: waitAcc, noChecklist } = acceptanceCounts(w
 const reasons = [];
 if (rejected) reasons.push("отклонено при приёмке волн " + rejected);
 if (!acc && state?.modules?.some(m => m.id === "accept" && m.on)) reasons.push("нет данных приёмки");
-if (!full && state?.modules?.some(m => m.id === "machines" && m.on)) reasons.push("нет результата полного прогона");
+
 if (!staging || !main) reasons.push("не вижу ветки staging/main в git");
 if (behind !== "0") reasons.push("main впереди staging на " + behind + " — staging надо догнать main");
 if (ahead === "0") reasons.push("в staging нет коммитов сверх main — выкатывать нечего");
@@ -67,11 +71,12 @@ if (rem && rem.length) reasons.push("после выката висят карт
 if (ownerq && ownerq.length) reasons.push("вопросы владельцу без ответа: " + ownerq.length);
 const fullOk = full?.passed === true && full.sha === git(["rev-parse", "staging"]);
 if (!state) reasons.push("нет данных диспетчерской");
-if (full && full.passed && !fullOk) reasons.push("после прогона staging изменился");
-if (full && !full.passed) reasons.push("полный прогон: " + (full.passed && !fullOk ? "устарел" : full.outcome || "нет подтверждённого итога") + (full.fail ? ", красных " + full.fail : ""));
+const gate = fullRunGate(risk, full, git(["rev-parse","staging"]), !!PROJECT.fullRun?.task && (state?.modules || moduleStates(PROJECT)).some(m => m.id === "machines" && m.on));
+if (gate?.ok === false) reasons.push(gate.detail);
+
 
 const report = {
-    at: Date.now(), epic: EPIC || null, staging, main, ahead, behind, diff: cut(diff, 400),
+    at: Date.now(), epic: EPIC || null, risk, fullRunGate:gate, staging, main, ahead, behind, diff: cut(diff, 400),
     full: full ? { id: full.id, status: full.status, outcome: full.outcome || "unknown", currentPassed: fullOk, fail: full.fail ?? null, sha: String(full.sha || "").slice(0, 10) } : null,
     accept: { waves: waves.length, accepted, rejected, waiting: waitAcc, noChecklist }, reminders: rem ? rem.length : 0,
     ownerQuestions: ownerq ? ownerq.length : 0, stagingRed: red ?? null, failedParts: full?.fail ?? null,
@@ -82,8 +87,11 @@ if (JSON_OUT) { console.log(JSON.stringify(report, null, 1)); process.exit(0); }
 const P = (s) => console.log(s);
 P("ГОТОВНОСТЬ ПРОДА · " + (EPIC || "все эпики") + " · " + new Date().toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }));
 P("staging " + (staging || "?") + " · main " + (main || "?") + " · staging впереди на " + (ahead || "?") + " · main впереди на " + (behind || "?"));
+P(riskLabel(risk));
+if (gate && gate.ok === null) P("Рекомендация · " + gate.detail);
 P("Полный прогон: " + (full ? (full.outcome || "нет подтверждённого итога") + (full.fail ? " · красных " + full.fail : "") : "нет"));
-P("Приёмка: " + accepted + " принято · " + waitAcc + " ждут (без чек-листа " + noChecklist + ") · post-deploy " + (rem ? rem.length : 0) +
+if (!acc) P("Приёмка · нет данных");
+else P("Приёмка: " + accepted + " принято · " + waitAcc + " ждут (без чек-листа " + noChecklist + ") · post-deploy " + (rem ? rem.length : 0) +
     " · вопросы " + (ownerq ? ownerq.length : 0) + " · отдельных красных спек staging " + (red ?? "нет данных"));
 if (report.diff) P("diff main..staging: " + report.diff);
 P("\n" + (report.verdict === "МОЖНО" ? "✅ МОЖНО катить" : "⛔ ПОКА НЕЛЬЗЯ"));

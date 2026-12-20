@@ -441,3 +441,21 @@ describe("зелёный влив — карточка «влита» сразу
         assert.equal(keepMerged([again], at - 5000)[0], again, "после сверки отметка снята");
     });
 });
+
+test("разведка показывает ход чтения и отчёт без обещания сборки", () => {
+    const next = ag => nextStep(tree({ readOnly:true, exists:true }), [], ag, -1);
+    assert.match(next({busy:true,coding:true}).text,/изучает/);
+    assert.equal(next({last:{ok:true}}).kind,"done");
+    assert.equal(next({last:{ok:false}}).kind,"warn");
+    assert.equal(next({pending:1}).kind,"warn");
+});
+
+test("после перезапуска учитывается только исход своей разведки и текущей сессии", async () => {
+    const { reconStatus } = await import("./view.mjs");
+    const agent = {hasLast:true,lastAt:20}, t = {readOnly:true,wave:"wv-1001"};
+    const last = {wave:"WV-1001",ok:true,at:30};
+    assert.equal(reconStatus(t,agent,last).last,last);
+    assert.equal(reconStatus(t,agent,{...last,at:10}),agent);
+    assert.equal(reconStatus(t,agent,{...last,wave:"WV-1002"}),agent);
+    assert.equal(reconStatus({...t,readOnly:false},agent,last),agent);
+});

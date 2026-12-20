@@ -23,13 +23,20 @@ export const templateOf = (slot = {}) => (slot.readOnly === true ? "recon" : "wo
  * → [{slot,tag,template,checks:[{role,ok,text}],holes}]. holes — сколько ролей не закрыто.
  */
 export function workflowRows({ epic = {}, slots = [], presets = {}, hasOrch = true } = {}) {
-    return (slots || []).map((s) => {
-        const tpl = templateOf(s), tests = s.readOnly ? [] : presets[s.slot] || [];
+    // У поезда нет общих пресетов. Один вагон с тестами не закрывает соседний.
+    const waves = (slots || []).flatMap(s => Array.isArray(s.wagons)
+        ? s.wagons.map(w => ({...s, tag: s.tag + " · " + w.wave, title:w.title, wagon:w}))
+        : [s]);
+    return waves.map((s) => {
+        const tpl = templateOf(s), tests = s.readOnly ? [] : (s.wagon ? s.wagon.presets : presets[s.slot]) || [];
+        const source = s.wagon || s;
+        const counts = "задач " + tests.length + (source.fromPlan ? " · из плана " + source.fromPlan : "");
         const checks = [
             { role: "manager", ok: !!hasOrch, text: hasOrch ? "оркестратор эпика" : "оркестратора нет" },
             { role: "worker", ok: !!(s.slot && (s.branch || s.readOnly)), text: s.slot ? "слот " + s.slot + (s.readOnly ? " (только чтение)" : "") : "волна не названа" },
             { role: "checker", ok: true, text: s.readOnly ? "ревью" : "ревью + приёмка" },
-            { role: "tests", ok: !!s.readOnly || tests.length > 0, text: s.readOnly ? "не нужны (разведка)" : tests.length ? "задач " + tests.length : "тесты волны не заданы" },
+            { role: "tests", ok: !!s.readOnly || (!source.planIssue && tests.length > 0),
+              text: s.readOnly ? "не нужны (разведка)" : source.planIssue || (tests.length ? counts : "нет пресетов в реестре или доступном плане") },
         ];
         return { slot: s.slot || "", tag: s.tag || "", title: s.title || "", template: tpl, checks, holes: checks.filter((c) => !c.ok).length };
     });

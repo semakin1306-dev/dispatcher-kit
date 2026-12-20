@@ -39,7 +39,10 @@ const { loadJobs } = await import("./jobs.mjs");
 const { short } = await import("./config.mjs");
 const { prompt } = await import("../prompts.mjs");
 const P = await import("./prompt.mjs");
-after(() => fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+after(async () => {
+    await (await import("./store.mjs")).settled();
+    fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 const FENCE = "`".repeat(3);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -279,4 +282,109 @@ test("сборка сообщений агентам не режет строк�
     cases["копилка «Попутно»"] = AG.withPrimer({ key: ORCH, primer: "" }, "Ответ слота П1 (x), передан диспетчерской автоматически:\n\nтекст");
     for (const [name, msg] of Object.entries(cases))
         assert.deepEqual(bareCuts(msg), [], name);
+});
+
+test("автопоезд не создаёт заново карточку штатного итога по строке адресации", async () => {
+    const { settings } = await import("./config.mjs");
+    const slot = fake(A), orch = fake(ORCH), prev = settings.autoTrain;
+    settings.autoTrain = true;
+    try {
+        for (const body of [BLOCK, "Статус: ГОТОВО. Станции завершены, блокеров нет.", "Статус: ВОПРОС\nВопросы владельцу: оставляем старый тариф?"])
+            await R.applyDecision(slot, answer(body));
+        assert.equal(got(orch).length, 0);
+        assert.equal(sends.length, 0);
+        assert.equal(inboxCards().length, 0);
+        await R.applyDecision(slot, answer("Статус: ВОПРОС\nКоординация: кто правит тип?"));
+        assert.equal(got(orch).length, 1);
+    } finally { settings.autoTrain = prev; }
+});
+
+test("вопросы владельцу и оркестратору в одном докладе сохраняют оба маршрута", () => {
+    const owner = "Статус: ВОПРОС\nВопросы владельцу: оставить тариф?";
+    assert.ok(R.onlyOwnerRequest(owner));
+    assert.ok(!R.onlyOwnerRequest(owner + "\nКоординация: тип затрагивает Т2"));
+    assert.ok(!R.onlyOwnerRequest("Разведка: СТОП\n" + owner));
+    assert.equal(R.inboxStale({kind:"relay", tree:A, to:ORCH, text:"Статус: ЖДУ\nКто меняет тип?"}), "");
+});
+
+test("короткий вопрос в блоке text доходит без дополнительного запроса на оформление", async () => {
+    const slot = fake(A), orch = fake(ORCH);
+    await R.applyDecision(slot, answer("Статус: ВОПРОС. Кто правит тип?"));
+    assert.equal(got(orch).length, 1);
+    assert.equal(sends.length, 0);
+});
+
+test("ошибка открытия сессии сохраняет первый вопрос до готовности адресата", async () => {
+    fake(A);
+    const orch = fake(ORCH), body = "Статус: ВОПРОС. Кто меняет общий файл?";
+    orch.rt.sessionReady = async () => { throw Error("не открылось"); };
+    const r = await R.doRelay(A, ORCH, body, false, false, "agent");
+    assert.equal(r.code, 202);
+    const cards = inboxCards().slice();
+    assert.equal(cards.length, 1);
+    await R.deliverOrchBatch(ORCH, cards);
+    assert.ok(cards[0].retryOpen);
+    const slot = AG.agents.get(A);
+    slot.items.push({id:"next",t:"assistant",text:answer(BLOCK,"")});
+    R.inboxAfterTurn(slot);
+    assert.ok(inboxCards().includes(cards[0]), "новый ход не стирает вопрос, ожидающий беседы");
+    assert.equal(got(orch).length, 0);
+    assert.equal(S.relaySent.length, 0);
+    orch.rt.sessionReady = async () => "ok";
+    await R.deliverOrchBatch(ORCH, cards);
+    await R.deliverOrchBatch(ORCH, cards);
+    assert.equal(got(orch).length, 1);
+    assert.equal(inboxCards().length, 0);
+});
+
+test("массовая кнопка и таймер одновременно подбирают карточку, слот получает одно задание", async () => {
+    const slot = fake(A);
+    S.inbox.push({ id:"slot1", kind:"slotstart", tree:A, waitingStart:true });
+    const [manual, timer] = await Promise.all([R.inboxSend("slot1",true,"owner"), R.inboxSend("slot1")]);
+    assert.equal(manual.code,200);
+    assert.deepEqual(timer,manual);
+    assert.equal(got(slot).length,1);
+    assert.equal(inboxCards().length,0);
+    assert.equal((await R.inboxSend("slot1")).code,404);
+});
+
+test("старая очередь подтверждения сценария выдаёт ровно одно задание без отметки владельца", async t => {
+    const old = process.env.DASH_FACTORY;
+    process.env.DASH_FACTORY = "economy";
+    t.after(() => { if (old === undefined) delete process.env.DASH_FACTORY; else process.env.DASH_FACTORY = old; });
+    const slot = fake(A);
+    S.inbox.push({ id:"pending", kind:"slotstart", tree:A, waitingStart:true, waitWhy:"Подтвердите сценарий WV-9201" });
+    const sent = await R.inboxSend("pending");
+    assert.equal(sent.code,200);
+    assert.equal(got(slot).length,1);
+    assert.doesNotMatch(got(slot)[0],/ждёт подтверждения|подтвердите сценарий/i);
+    assert.equal((await R.inboxSend("pending")).code,404);
+});
+
+test("первый старт слота не исчезает при отказе открыть сессию", async () => {
+    const slot = fake(A);
+    const card = {id:"open", kind:"slotstart", tree:A};
+    S.inbox.push(card);
+    slot.rt.sessionReady = async () => { throw Error("временно недоступно"); };
+    assert.equal((await R.inboxSend(card.id)).code,202);
+    assert.ok(card.waitingStart && card.retryOpen);
+    assert.equal(R.inboxStale(card),"");
+    assert.equal(got(slot).length,0);
+    slot.rt.sessionReady = async () => "ready";
+    assert.equal((await R.inboxSend(card.id,true,"owner")).code,200);
+    assert.equal(got(slot).length,1);
+    assert.equal(inboxCards().length,0);
+});
+
+test("разведке не нужны права записи и системная инструкция разработчика", async () => {
+    const { treeByKey } = await import("./trees.mjs");
+    const slot = treeByKey(A);
+    const prev = slot.readOnly;
+    try {
+        slot.readOnly = true;
+        assert.deepEqual(AG.roleOpts(A), { readOnly:true, sandbox:"read-only", network:false, acceptEdits:false, userSettings:false, mcpServers:{} });
+        assert.match(AG.agentSystemPrompt(A), /только для чтения/);
+        assert.ok(AG.agentSystemPrompt(A).length < 600);
+        assert.equal(AG.roleOpts(B).acceptEdits, true);
+    } finally { slot.readOnly = prev; }
 });

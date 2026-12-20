@@ -1,6 +1,7 @@
-import {scenarioNotice} from "./orch-start.mjs"
-import {scenarioState,requireScenario} from "./efficiency-store.mjs"
+import {prepareSessions} from "./orch-start.mjs"
+import {scenarioState} from "./efficiency-store.mjs"
 import { probe, choose } from "./factory-health.mjs"
+import { literalRead } from "./recon-read.mjs"
 import { fenced } from "./sandbox.mjs"
 import { factory, diskGate, mask } from "../factory.mjs"
 import { hints } from "./symbol-index.mjs"
@@ -35,7 +36,7 @@ import { scenarioSource } from "./accept-scenario.mjs"
 import { EPIC_CLI, EPIC_FILE, HOME, MAIN, PERSONA_PATH, PROJECT, REMOTE, WT, fwd, loadEpics } from "../slots.mjs"
 import { ORCH_ROTATE_TOKENS, heldLive, heldPut, orchWake, rotateDue } from "./loops.mjs"
 import { execFile, killTree, spawn } from "./spawner.mjs"
-import { fallbackModel, freeLimitRecent, isFreeModel, isLimitError, markFreeLimit } from "./balancer.mjs"
+import { limitUntil, fallbackModel, freeLimitRecent, isFreeModel, isLimitError, markFreeLimit } from "./balancer.mjs"
 import { readJson, saveJson } from "./store.mjs"
 import { S } from "./state.mjs"
 import { jobList } from "./jobs.mjs"
@@ -45,7 +46,7 @@ import { TREES, epicById, epicOfKey, isOrch, openEpics, orchOfKey, treeByKey, tr
 import { exists } from "./git.mjs"
 import { late } from "./late.mjs"
 import { dashMcpServers } from "./dash-mcp.mjs"
-import { addCard, ibId, inboxCards, keepCards, saveInbox } from "./inbox.mjs"
+import { waitsForOwner, addCard, ibId, inboxCards, keepCards, saveInbox } from "./inbox.mjs"
 import { failKind, retryJitter, turnFailPlan } from "./turn-rules.mjs"
 import { kick, touchSnap } from "./snapshot.mjs"
 import { agentChanged, bumpVer } from "./events.mjs"
@@ -153,13 +154,21 @@ const moduleOn = (id) => { try { return enabled(id) } catch { return false } }
  * Стартовое сообщение слота без готового промпта: персона инженера слота и план волны — план и есть бриф.
  * Общие правила — первыми и одинаковыми у всех слотов; метки слота, ветка и план — в конце.
  */
-export function genSlotPrompt(key) {
+// Внутри диспетчерской роль и правила коммита уже переданы через systemPrompt.
+// Автономный экспорт для отдельного клиента остаётся самодостаточным.
+export function genSlotPrompt(key, { standalone = true } = {}) {
   const x = slotOf(key); if (!x) return null
   const ot = TREES.find((t) => t.kind === "orch" && t.epic === epicOfKey(key)) || TREES.find((t) => t.kind === "orch"), orch = ot && ot.path; if (!orch) return null
   const waves = path.join(orch, WAVES_REL), num = (/wv-(\d{4})/i.exec(x.branch || "") || [])[1] || trainWaveOf(key).slice(3) // поезд — план вагона в работе
   const plan = num && fs.existsSync(waves) ? fs.readdirSync(waves).find((f) => f.startsWith("WV-" + num) && f.endsWith(".md")) : null
-  const persona = readPersona().split(/\r?\n---\r?\n/).slice(1).join("\n---\n").trim()
+  const persona = standalone && readPersona().split(/\r?\n---\r?\n/).slice(1).join("\n---\n").trim()
   const planPath = plan ? fwd(path.join(waves, plan)) : null
+  if (x.readOnly) {
+    const brief = planPath && !standalone && factory("sandbox") ? "План исследования приложен ниже." :
+      planPath ? "Прочитай план исследования `" + planPath + "`." : "Запроси у оркестратора недостающий план исследования."
+    return "Разведка " + x.slot + " · только чтение. " + brief +
+      " Верни вывод со ссылками на код и открытые вопросы. Не меняй файлы, не запускай сборку, тесты, коммит или влив.\n"
+  }
   let scenario = ""
   if (planPath && PROJECT.accept?.specGlob) {
     try {
@@ -169,7 +178,7 @@ export function genSlotPrompt(key) {
   }
   const task = [
     prompt("slot-task"), scenario,
-    factory("sandbox") ? prompt("factory-commit") : selfCommitRule(selfCommitMode(settings)),
+    ...(standalone ? [factory("sandbox") ? prompt("factory-commit") : selfCommitRule(selfCommitMode(settings))] : []),
     "Общие правила сессий: `" + fwd(path.join(waves, "agent-briefs", "SESSIONS-common-rules.md")) + "` — прочитай.",
     "Ты — исполнитель слота `" +
       x.slot +
@@ -187,6 +196,13 @@ export function genSlotPrompt(key) {
       : "Плана волны в папке эпика не нашлось: ответь блоком со статусом ВОПРОС и попроси оркестратора назвать файл плана.",
   ].join("\n\n")
   return (persona ? persona + "\n\n=====\nЗАДАЧА СЛОТА\n=====\n\n" : "") + task + "\n"
+}
+
+// Файлы сторонних авторов сохраняем целиком. Снимаем только точный дубль штатной персоны.
+export function slotFileTask(text) {
+  const persona = readPersona().split(/\r?\n---\r?\n/).slice(1).join("\n---\n").trim()
+  const prefix = persona + "\n\n=====\nЗАДАЧА СЛОТА\n=====\n\n"
+  return persona && text.startsWith(prefix) && text.slice(prefix.length).trim() ? text.slice(prefix.length) : text
 }
 
 function proofInstructions() {
@@ -224,6 +240,12 @@ export function agentSystemPrompt(key) {
   if (isBacklogKey(key)) return backlogPrompt()
   if (isDesk(key)) return deskSystemPrompt()
   if (isOrch(key)) return orchSystemPrompt(key)
+  if (treeByKey(key)?.readOnly) return [
+    "Ты исследуешь код только для чтения. Следуй правилам проекта. Не меняй файлы, не запускай сборку, тесты, публикацию и команды записи.",
+    "Ответь по плану со ссылками. При конфликте контрактов добавь отдельный блок text со строками ВОПРОС, Координация: конфликт и предложение, ДАЛЬШЕ: ОРКЕСТРАТОРУ.",
+    "Читай из корня слота. Используй cat -n файл или rg -n слово файл, до 8 путей через пробел. Без конвейеров и скриптов. Скобки в путях заключай в одинарные кавычки.",
+    "При сбое bwrap запроси разовое чтение той же командой. Без правок и секретов. Ответ на русском.",
+  ].join("\n")
   const persona = readPersona()
   return [persona,
     factory("sandbox") ? prompt("factory-commit") : selfCommitRule(selfCommitMode(settings)),
@@ -247,7 +269,7 @@ const sessions = () => S.agentSessions || (S.agentSessions = {})
  *  перезапуск диспетчерской процесс убивает, а отметка остаётся — после старта такие агенты продолжают сами (resumeInterrupted). */
 export function markMid(key, at) {
   const s = S.agentSessions && S.agentSessions[key]; if (!s || DRY) return
-  if (at) { if (s.mid === at) return; s.mid = at } else { if (!s.mid) return; delete s.mid }
+  if (at) { if (s.mid === at) return; if (s.pausedTurn?.resetAt) delete s.pausedTurn; s.mid = at } else { if (!s.mid) return; delete s.mid }
   saveSessions()
 }
 export const RESUME_TEXT = prompt("resume")
@@ -288,7 +310,7 @@ export async function restorePausedTurns() {
   try {
     for (const [k, s] of Object.entries(sessions())) {
       const p = s.pausedTurn
-      if (!p || pauseRefusalFor(k, "возобновление агента") || (feature("attempts") && pending(DATA,k))) continue
+      if (!p || p.resetAt > Date.now() || pauseRefusalFor(k, "возобновление агента") || (feature("attempts") && pending(DATA,k))) continue
       const t = treeByKey(k), a = agents.get(k)
       if (a && !a.dead && a.stopping) continue
       if (!t || t.archived || t.epic !== p.epic || s.id !== p.id || (p.wave && p.wave !== waveOfAgent(k)) || (a && !a.dead && a.busy)) {
@@ -300,10 +322,14 @@ export async function restorePausedTurns() {
       try {
         const ag = await ensureAgent(k)
         if (ag.busy || pauseRefusalFor(k, "возобновление агента")) continue
-        deliver(ag, "Эпик продолжен после паузы. Сверь git status и продолжай незавершённую задачу. Не повторяй команды коммита, вливания и выката.", "resume")
-        delete s.pausedTurn
+        const current = sessions()[k]
+        if (current?.pausedTurn !== p || current.id !== p.id || (p.wave && p.wave !== waveOfAgent(k))) continue
+        if (p.resetAt && limitUntil(ag.limitWindows)) continue
+        const reason = p.resetAt ? "Лимит сброшен." : "Эпик продолжен после паузы."
+        deliver(ag, reason + " Сверь git status и продолжай незавершённую задачу. Не повторяй команды коммита, вливания и выката.", "resume")
+        delete current.pausedTurn
         saveSessions()
-        logEvent("agent.resume", { key: k, why: "пауза снята" })
+        logEvent("agent.resume", { key: k, why: reason })
       } catch (e) { console.error("возобновление после паузы:", k, e.message) }
     }
   } finally { restoring = false }
@@ -313,7 +339,7 @@ export function interruptedKeys(keys, list = sessions()) {
 }
 /** Агенты, чей процесс жил до перезапуска между ходами (без отметки mid): их сессии поднимаются снова, оркестратор первым. */
 export function liveIdleKeys(keys, list = sessions()) {
-  return keys.filter((k) => list[k] && list[k].live && !list[k].mid).sort(orchFirst)
+  return keys.filter((k) => list[k] && list[k].live && !list[k].mid && !list[k].pausedTurn).sort(orchFirst)
 }
 /**
  * Разбудить агентов после перезапуска: прерванных посреди хода — текстом RESUME_TEXT, живших между ходами — текстом
@@ -327,6 +353,7 @@ export async function resumeInterrupted(keys, { gapMs = 4000, idle = true } = {}
   const liveSlots = () => [...agents.values()].filter((x) => !x.dead && !x.stopping && slotAgentKey(x.key) && (x.rt || x.ready)).length
   for (const k of [...mid, ...rest]) {
     const isMid = mid.includes(k)
+    if (agents.get(k)?.busy) continue
     if (feature("attempts") && pending(DATA,k)) { logEvent("agent.resume.blocked",{key:k}); continue }
     if (pauseRefusalFor(k, "возобновление агента")) { markLive(k, false); continue } // 04.12: эпик на паузе не возобновляется после перезапуска
     try {
@@ -344,8 +371,7 @@ export async function resumeInterrupted(keys, { gapMs = 4000, idle = true } = {}
   return done
 }
 
-// Сторож простоя: в эпике никто не работает IDLE_NUDGE_MIN минут, очередей передач нет, не все слоты ждут владельца —
-// оркестратору одно короткое сообщение, не чаще раза в IDLE_NUDGE_EVERY_MIN (решение — loops.mjs orchNudgeDue).
+// Для воспроизведения старых событий. Текущий сторож проверяет конкретные станции в waitWatch.
 export const IDLE_NUDGE_MIN = Number(process.env.DASH_IDLE_NUDGE_MIN) || 20, IDLE_NUDGE_EVERY_MIN = 60
 export const IDLE_NUDGE_TEXT = prompt("idle-nudge", { min: IDLE_NUDGE_MIN })
 
@@ -366,7 +392,7 @@ export function holdForOrch(key, text, about = {}) {
   const t = String(text || "").trim(); if (!t) return
   // Вид и «устаревает с вливом» — по тексту из одной таблицы (loops.mjs ORCH_MSG), а не со слов зовущего.
   const w = orchWake(t), { tree = "", what = "" } = about || {}, kind = (about && about.kind) || w.kind
-  const item = { at: Date.now(), text: short(t, 1500), kind, ...(tree ? { tree, what, untilMerge: w.untilMerge } : {}) }
+  const item = { at: Date.now(), text: short(t, 1500), kind, ...(tree ? { tree, what, untilMerge: kind === "slot-ready" || w.untilMerge } : {}) }
   S.orchHeld[key] = heldPut(S.orchHeld[key], item, HELD_MAX)
   logEvent("orch.held", { key, kind, tree: tree || undefined, chars: t.length, brief: brief(t) }); saveHeld()
 }
@@ -412,6 +438,10 @@ export function heldDigest(items = [], hhmm = (at) => new Date(at).toLocaleTimeS
 }
 
 export const agentSession = (key) => sessions()[key]
+// После перезапуска размер контекста относится только к той же беседе.
+export function resumedContext(saved, id) {
+  return id && saved?.id === id && Number.isSafeInteger(saved.ctxTok) && saved.ctxTok > 0 ? saved.ctxTok : 0
+}
 export function loadSessions() { S.agentSessions = readJson(AGENTS_FILE, {}) || {} }
 export const agents = new Map() // ключ → агент
 
@@ -523,7 +553,7 @@ export function scenarioFor(key,previewWave) {
   const wave=previewWave || waveOfAgent(key)
   const {planFileOf,wagonPlanFile}=late("stations.mjs",["planFileOf","wagonPlanFile"])
   const file=wave && (t.train?wagonPlanFile(t,wave):planFileOf({...t,wave}))
-  return scenarioState(DATA,t,wave,file)
+  return scenarioState(t,wave,file)
 }
 export function waveOfAgent(key) {
   try { const tw = trainWaveOf(key); if (tw) return tw } catch { /* не поезд */ }
@@ -565,7 +595,7 @@ function syncSlotWave(a) {
 /** Нормализованное событие рантайма (runtimes/index.mjs) → лента агента, сессии, разрешения, итог хода. */
 export function onAgentMsg(a, ev) {
   if (!ev) return
-  if (a.operation) {
+  if (a.operation || a.runtimeName === "codex") {
     if ((ev.type === "text" || ev.type === "text.delta") && ev.text) a.turnOutput = true
     if (ev.type === "permission" || ev.type === "hook") a.permissionSeen = true
     if (ev.type === "exit" || ev.type === "error") {
@@ -575,9 +605,10 @@ export function onAgentMsg(a, ev) {
   switch (ev.type) {
     case "session": {
       // Ответ — в ту сессию, что спросила: prev — прежние id той же беседы, если процесс её продолжил под новым id.
-      const o = sessions()[a.key], prev = o && o.id !== ev.id && a.sessionId === o.id ? [o.id, ...(o.prev || [])].slice(0, 6) : o && o.id === ev.id ? o.prev || [] : []
+      const o = sessions()[a.key], prev = !ev.replaced && o && o.id !== ev.id && a.sessionId === o.id ? [o.id, ...(o.prev || [])].slice(0, 6) : o && o.id === ev.id ? o.prev || [] : []
       a.sessionId = ev.id; if (ev.model) a.model = ev.model
       sessions()[a.key] = { id: ev.id, at: Date.now(),
+        ...(resumedContext(o, ev.id) ? { ctxTok: o.ctxTok } : {}),
         ...(o?.pausedTurn && o.id === ev.id ? { pausedTurn: o.pausedTurn } : {}), ...(prev.length ? { prev } : {}),
         ...(a.busy && a.turnAt ? { mid: a.turnAt } : {}), ...(DRY ? {} : { live: Date.now() }) }
       saveSessions()
@@ -648,7 +679,10 @@ export function onAgentMsg(a, ev) {
     case "permission": {
       // Политика решает сама (разрешить или отказать с причиной агенту); чего не решила — карточка человеку, и агент ждёт.
       const limit = feature("reads") && a.turnWave && ev.kind === "bash" && readBudget(a.cwd,ev)
-      const dec = a.turnKind === "discussion" ? { deny: "Режим обсуждения без дополнительных прав" } : limit || (ev.manual ? null : autoDecide(a, ev))
+      const read = a.fencedRead && settings.fullPermissions && ev.manual && ev.input?.localReadCandidate && literalRead(a.cwd,ev.input.command)
+      const dec = a.turnKind === "discussion" ? { deny: "Режим обсуждения без дополнительных прав" } :
+        limit || (read ? autoDecide(a,{...ev,kind:"bash"}) : ev.manual ? null : autoDecide(a, ev))
+      if (read && dec === "allow") logEvent("recon.read",{key:a.key})
       if (dec && dec.deny) {
         try {
           a.rt.answerPermission(ev.id, { allow: false, message: dec.deny })
@@ -659,14 +693,20 @@ export function onAgentMsg(a, ev) {
         return
       }
       if (dec === "allow") { try { a.rt.answerPermission(ev.id, { allow: true }) } catch { /* агент уже закрыт */ } return }
+      if (a.fencedRead) logEvent("recon.permission", {key:a.key, local:!!ev.input?.localReadCandidate, full:!!settings.fullPermissions, literal:literalRead(a.cwd,ev.input?.command)})
       a.pending.set(ev.id, ev); a.permAt = Date.now() // с какого момента агент ждёт разрешения
       push(a, { id: "perm-" + ev.id, t: "perm", reqId: ev.id, name: ev.name, ...toolSummary(ev.kind, ev.input), status: "wait" })
       return
     }
-    case "limits": a.limits = { limit: ev.limit, util: ev.util, status: ev.status, resetsAt: ev.resetsAt, at: Date.now() }; return
+    case "limits": {
+      a.limits = { limit: ev.limit, util: ev.util, status: ev.status, resetsAt: ev.resetsAt, at: Date.now() }
+      a.limitWindows ??= new Map()
+      a.limitWindows.set(ev.limit,a.limits)
+      return
+    }
     case "stderr": {
       a.lastErr = short(ev.text, 300)
-      if (!feature("attempts") && !a.turnTools && isLimitError(ev.text)) swapToFallback(a)
+      if (slotAgentKey(a.key) && a.runtimeName !== "codex" && !feature("attempts") && !a.turnTools && isLimitError(ev.text)) swapToFallback(a)
       return
     }
     case "error":
@@ -802,7 +842,7 @@ function finishOperation(a, ev) {
   if (!op) return false
   a.operation = null
   const state = ev.outcomeUncertain ? "unknown" : outcome(ev, a.turnTools || a.turnOutput || a.permissionSeen)
-  const fb = a.turnKind !== "discussion" && state === "rejected" && !a.stopping && !op.row.previous && fallbackModel("slot",epicAgentOf(a.key))
+  const fb = !limitUntil(a.limitWindows) && a.turnKind !== "discussion" && state === "rejected" && !a.stopping && !op.row.previous && fallbackModel("slot",epicAgentOf(a.key))
   if (fb && a.rt.confirmModel && fb !== op.row.model && op.row.wave === waveOfAgent(a.key)) {
     progress(op,"refused")
     reserve(op,fb)
@@ -840,6 +880,15 @@ function finishOperation(a, ev) {
   return false
 }
 
+// В файл попадает только привязка к сессии. Повторы действий и перенос разрешений запрещены.
+export function quotaResume(a,ev,session,epic,now=Date.now()) {
+  const resetAt = limitUntil(a.limitWindows,now)
+  if (!resetAt || !epic || !session?.id || session.id !== a.sessionId || ev.outcomeUncertain || ev.foreignSession ||
+      a.stopping || a.commitUntil || a.pinging || !["msg","results","resume"].includes(a.turnKind) ||
+      outcome(ev,a.turnTools || a.turnOutput || a.permissionSeen) !== "rejected") return null
+  return {epic,at:now,id:session.id,wave:a.turnWave || "",resetAt}
+}
+
 function turnEnded(a, ev) {
   const guarded = !!a.operation
   if (guarded && (ev.foreignSession || a.operation.row.wave !== waveOfAgent(a.key))) ev = {ok:false,why:"Сменилась сессия или волна"}
@@ -859,8 +908,12 @@ function turnEnded(a, ev) {
     }).finally(() => { a.protecting = null })
   }
   touchSnap(a.key); kick() // ход закончен — следующий снимок берёт слот заново
+  if (Number.isSafeInteger(ev.ctxTokens) && ev.ctxTokens > 0) {
+    a.ctxTok = ev.ctxTokens
+    const saved = sessions()[a.key]
+    if (a.sessionId && saved?.id === a.sessionId) saved.ctxTok = a.ctxTok
+  }
   a.busy = false; a.live = null; a.realEndAt = Date.now(); markMid(a.key, 0)
-  if (ev.ctxTokens) a.ctxTok = ev.ctxTokens
   const sec = a.turnAt ? Math.round((Date.now() - a.turnAt) / 1000) : Math.round((ev.ms || 0) / 1000)
   a.lastTurn = { at: Date.now(), sec, ok: !!ev.ok, why: ev.why || "" }
   // Ход оборвался ошибкой рантайма (сеть, таймаут, внутренняя ошибка ACP): ответа нет, и без повтора об этом никто
@@ -870,7 +923,15 @@ function turnEnded(a, ev) {
     // Отменённый ход (прервали сами: ротация контекста, остановка агента, слово владельца) — не сбой рантайма:
     // повторять нечего, и тревога тут была бы ложной (03.12.2026: ротация оркестратора дала «cancelled»).
     const why = String(ev.why || "");
-    if (ev.outcomeUncertain) {
+    const wait = quotaResume(a,ev,sessions()[a.key],epicOfKey(a.key))
+    if (wait && !DRY && settings.autoResume !== false) {
+      sessions()[a.key].pausedTurn = wait
+      saveSessions()
+      a.turnFails = 0
+      logEvent("agent.quota.wait",{key:a.key, wave:wait.wave, resetAt:wait.resetAt})
+      push(a,{id:"quota-"+a.rev,t:"status",text:"Жду сброса лимита до " + new Date(wait.resetAt).toLocaleString("ru-RU")})
+    }
+    else if (ev.outcomeUncertain) {
       a.turnFails = 0
       if (!guarded) push(a, { id: "unknown-" + a.rev, t: "status", bad: true, text: "Исход хода неизвестен; проверьте изменения перед повтором." })
       logEvent("agent.turn.unknown", { key: a.key, why: why.slice(0, 120) })
@@ -978,7 +1039,11 @@ export const slotPreparing = (key) => jobList().some((j) => j.tree === key && j.
 // ───────────────────────────── запуск и остановка ─────────────────────────────
 
 /** Параметры процесса по роли: агент бэклога — без автоприёма правок и без пользовательских настроек рантайма. */
-const roleOpts = (key) => isBacklogKey(key) ? backlogAgentOpts() : { acceptEdits: true, userSettings: true, mcpServers: dashMcpServers({epic:epicOfKey(key)}) }
+export const roleOpts = (key) => {
+  if (isBacklogKey(key)) return backlogAgentOpts()
+  if (treeByKey(key)?.readOnly) return { readOnly:true, sandbox:"read-only", network:false, acceptEdits:false, userSettings:false, mcpServers:{} }
+  return { acceptEdits:true, userSettings:true, mcpServers:dashMcpServers({epic:epicOfKey(key)}) }
+}
 
 // ── предел агентов слотов (agent-places.mjs): свой `limits.slots` и общий для проектов дома `limits.shared` ──
 const SHARED = PROJECT.limits.shared
@@ -1025,6 +1090,11 @@ function makeRoom(key) {
  * Лента прежнего объекта агента переходит в новый — человек видит беседу целиком, а не с момента перезапуска процесса.
  */
 // Бронируем ключ до первого await: два одновременных обращения должны разделить процесс и очередь сообщений.
+const prepareOrch = prepareSessions({
+  ensure: ensureAgent, log: logEvent,
+  blocked: k => DRY || pauseRefusalFor(k, "подготовка беседы") || !!agentSession(k)?.pausedTurn ||
+    !!(agents.get(k) && !agents.get(k).dead) || !!startingAgents.get(k)
+})
 const startingAgents = new Map()
 export function startAgent(key, options) {
   if (startingAgents.has(key)) return startingAgents.get(key)
@@ -1037,7 +1107,6 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
   const old = agents.get(key); if (old && !old.dead && (old.rt || old.ready)) return old // живой или ещё запускается
   guardEpic(key, "агент") // 04.12: эпик на паузе — ни один его агент не запускается, даже если его позвали из таймера
   if (DRY) throw new Error("сухой режим: агенты не запускаются")
-  if (slotAgentKey(key) && !(discussion && runtimeNameFor(key) === "codex")) requireScenario(scenarioFor(key))
   if (isBacklogKey(key)) await prepareBacklogTree() // дерево кода агента бэклога — до запуска
   const cwd = agentCwd(key); if (!cwd) throw new Error("у слота нет папки")
   diskGate(DATA)
@@ -1102,6 +1171,8 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
     dead: false,
     lastActive: Date.now(),
     sessionId: sid || null,
+    ctxTok: resumedContext(prevS, sid),
+    rotateDue: isOrch(key) && settings.orchRotate === true && rotateDue(resumedContext(prevS, sid)),
     model,
     startedAt: Date.now(),
   }
@@ -1127,12 +1198,30 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
   try {
     if (slotAgentKey(key)) ensureSlotHooks(a)
     const limits = rt.name === "codex" && wave ? { guardAttempts:feature("attempts"), readTokens:feature("reads") ? 2048 : 0 } : {}
-    a.rt = rt.start({ cwd, model, resume:sid, systemPrompt:agentSystemPrompt(key), ...roleOpts(key), ...limits, env:proxyEnv() },
-      { spawn:slotAgentKey(key) ? fenced(spawn,{cwd,key,hidden,agent:true,data:DATA},logEvent) : spawn,
+    const role = isOrch(key) ? "orch" : "slot"
+    const managed = isOrch(key) || (wave && !feature("attempts"))
+    const backup = rt.name === "codex" && managed && !pinned && !discussion && fallbackModel(role,epicAgentOf(key))
+    if (backup && backup !== model) Object.assign(limits, {
+      guardAttempts:true, verifiedFallback:backup,
+      canReserve: () => !a.stopping && !a.dead && agents.get(key) === a && !pauseRefusalFor(key,"резерв") && !a.turnTools &&
+        !["discussion","commit-plan","triz"].includes(a.turnKind) && !a.commitUntil && (!wave || waveOfAgent(key) === wave) &&
+        fallbackModel(role,epicAgentOf(key)) === backup,
+      onReserve: next => {
+        const from = a.model
+        a.model = next
+        push(a,{id:"reserve-orch-"+a.rev,t:"status",text:"Отказ до начала хода. Продолжаю в той же сессии на " + next})
+        logEvent("agent.reserve",{key,role,from,model:next})
+      },
+    })
+    const options = roleOpts(key)
+    a.fencedRead = !!(options.readOnly && slotAgentKey(key) && factory("sandbox"))
+    a.rt = rt.start({ cwd, model, resume:sid, systemPrompt:agentSystemPrompt(key), ...options, ...limits, env:proxyEnv() },
+      { spawn:slotAgentKey(key) ? fenced(spawn,{cwd,key,hidden,agent:true,data:DATA,readOnly:options.readOnly},logEvent) : spawn,
         kill:killTree, onEvent:ev => onAgentMsg(a,ev) })
     a.proc = a.rt.proc || null
   } catch (e) {
     a.dead = true; a.busy = false; a.lastErr = e.message; releaseShared(key)
+    logEvent("agent.start.failed", { key, wave, runtime:rt.name, why:mask(String(e.message)).slice(0,160) })
     push(a, { id: "err-" + a.rev, t: "status", text: "Не удалось запустить агента: " + e.message, bad: true }); ready(); throw e
   }
   push(a, {
@@ -1147,7 +1236,9 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
       (PROJECT.agent.proxy ? ", выход к модели — через прокси из конфига." : "."),
   })
   logEvent("agent.start", { key, runtime: rt.name, resume: !!sid, model })
-  ready(); return a
+  ready()
+  if (!discussion && treeByKey(key)?.kind === "slot" && epicOfKey(key)) prepareOrch(orchOfKey(key))
+  return a
 }
 
 /**
@@ -1181,6 +1272,8 @@ export async function ensureAgent(key, model = "", discussion = false) {
   const hadSession = !!sessions()[key] || (!isDesk(key) && !!latestSession(agentCwd(key)))
   a = await startAgent(key, { resume: hadSession, model, discussion })
   if (hadSession && !process.env.DASH_TEST_NO_RESUME) {
+    // Codex сам отличает занятую беседу от отсутствующей. При занятой не теряем контекст.
+    if (a.rt?.sessionReady) { await a.rt.sessionReady(); return a }
     // Продолжение сессии падает не сразу, а через мгновение после запуска (сессия занята другим окном, запись повреждена):
     // ждём и, если процесс умер, начинаем новую сессию — иначе сообщение ушло бы в мёртвого агента.
     await sleep(2500)
@@ -1243,14 +1336,13 @@ export function stopAgent(a, why = "") {
 /** Сообщение агенту от человека (или от окна диспетчерской: owner:false, by:"dispatcher"). Агент поднимается при надобности. */
 export async function sendUserText(key, text, { by = "", owner = true, model = "", operationId } = {}) {
   let a = agents.get(key)
-  const scenario = owner && !by && slotAgentKey(key) && scenarioFor(key)
-  const discussion = !!scenario && !scenario.approved && runtimeNameFor(key) === "codex"
-  if (!a || a.dead) a = await ensureAgent(key, model, discussion)
+  if (!a || a.dead) a = await ensureAgent(key, model)
   if (!owner || by) {
     a = await rotateOrchIfDue(a)
     a = await rotateSlotIfDue(a)
   }
-  deliver(a, text, owner ? "owner" : "user", { owner, by, operationId, discussion })
+  await a.rt?.sessionReady?.()
+  deliver(a, text, owner ? "owner" : "user", { owner, by, operationId })
   return a
 }
 
@@ -1377,6 +1469,7 @@ export const agentPublic = (key) => {
   }
   return {
     running: live,
+    quotaResetAt: last?.pausedTurn?.resetAt || limitUntil(a?.limitWindows) || null,
     busy: live && a.busy,
     pending: live ? a.pending.size : 0,
     model: a ? a.model : "",
@@ -1392,7 +1485,7 @@ export const agentPublic = (key) => {
     committing,
     coding: live && a.busy && !committing && turnEdits(a) > 0,
     caps,
-    state: agentState({ running: live, busy: live && a.busy, asks: inboxCards().filter((x) => x.kind === "ownerq" && x.tree === key).length, dead: !!a && a.dead }),
+    state: agentState({ running: live, busy: live && a.busy, asks: inboxCards().filter((x) => waitsForOwner(x, key)).length, dead: !!a && a.dead }),
   } // committing — агент выполняет «коммит силами агента»
 }
 
@@ -1442,7 +1535,7 @@ export async function rotateSlotIfDue(a) {
       " тыс. токенов): состояние — в файлах (план волны, ветка, итоги прогонов), пересказа из прошлой сессии нет.",
   });
   let brief = "";
-  try { brief = genSlotPrompt(key) || ""; } catch { brief = ""; }
+  try { brief = genSlotPrompt(key, { standalone: false }) || ""; } catch { brief = ""; }
   if (brief && feature("attempts")) b.primer = brief;
   else if (brief) deliver(b, brief, "slot-rotate");
   return b;
@@ -1460,11 +1553,9 @@ export async function freshAgent(key, brief = "", { why = "новая сесси
     for (let i = 0; i < 50 && !prev.dead; i++)
       await sleep(100);
     if (!prev.dead) {
-      // не остановился — второй процесс не плодим: вводная уйдёт в старую сессию после её хода
+      // Старая сессия ещё жива. Новый вагон остаётся в очереди до следующего тика.
       logEvent("agent.fresh.skip", { key, why });
-      if (brief)
-        sendWhenFree(key, brief);
-      return prev;
+      return null;
     }
   }
   const b = await startAgent(key, { resume: false, model });
@@ -1537,14 +1628,12 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   // 04.12: пауза эпика — сообщение не уходит и не появляется в ленте: «ход» и есть работа эпика
   const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
   const wave = waveOfAgent(a.key)
-  const scenario = slotAgentKey(a.key) ? scenarioFor(a.key) : null
   // Прямой чат сохраняет сессию и оставляет накопленные материалы следующему автоматическому ходу.
   const direct = kind === "owner" && opt.owner && !opt.by
   if (opt.discussion && direct && a.runtimeName === "codex" && runtime("codex").caps.permissionHook) {
     if (a.busy || a.switching) throw Error("Дождитесь завершения хода слота")
     kind = "discussion"
   }
-  else if (scenario) requireScenario(scenario)
   if (wave) { diskGate(DATA); diskGate(a.cwd) }
   let attachedPlan = ""
   if (!direct && kind !== "discussion" && wave && factory("sandbox") && !DRY && !opt.reserveOp) {
@@ -1566,13 +1655,14 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
     a.operation = opt.reserveOp || claim(DATA,{key:a.key, wave, model:a.model, id:opt.operationId, kind, input:msg})
     a.turnOutput = a.permissionSeen = false
   }
+  if (a.runtimeName === "codex") a.turnOutput = a.permissionSeen = false
   if (attachedPlan) a.planStamp = attachedPlan
   a.turnFindingIds = opt.findingIds
   a.turnReason = wakeReason(a.key, msg, kind, opt)
   if (!direct && kind !== "triz") msg = withPrimer(a, msg)
   a.turnWave = slotAgentKey(a.key) ? waveOfAgent(a.key) : ""
   // В уже открытой сессии старый системный текст. Передаём правило при ближайшем рабочем ходе без отдельного вызова.
-  if (!opt.relay && a.turnWave && a.autonomyWave !== a.turnWave && !opt.owner && kind !== "commit-plan" && kind !== "triz") {
+  if (!opt.relay && a.turnWave && !treeByKey(a.key)?.readOnly && a.autonomyWave !== a.turnWave && !opt.owner && kind !== "commit-plan" && kind !== "triz") {
     a.autonomyWave = a.turnWave
     msg += "\n\n" + prompt("slot-autonomy")
   }
@@ -1596,23 +1686,17 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
     const current = notes.filter(n => n.wave === a.turnWave)
     if (current.length) msg += "\n\n" + current.map(n => n.text).join("\n")
   }
-  if (!direct && scenario) msg += scenarioNotice([scenario])
-  else if (!direct && isOrch(a.key) && factory("economy")) {
-    const rows = TREES.filter(t=>t.kind==="slot" && !t.archived && t.epic===epicOfKey(a.key)).map(t=>{
-      try { return scenarioFor(t.key) } catch { return null }
-    })
-    msg += scenarioNotice(rows)
-  }
   if (a.operation) a.operationText = msg
   const by = opt.by !== undefined ? opt.by : opt.owner ? "auto-owner" : ""
   logEvent("agent.message", { key: a.key, kind, turnId: a.turnId, reason: a.turnReason, wave: a.targetWave || undefined,
     chars: msg.length, brief: brief(msg), ...(by ? { by } : {}) })
   push(a, { id: "u-" + a.rev, t: "user", text: msg, ...(opt.owner ? { owner: true } : {}), ...(by ? { by } : {}) })
+  a.preparedOnly = false
   a.turnKind = kind; a.busy = true
   // Агент слота должен знать, КТО с ним говорит: слово владельца из чата слота помечаем явно (оркестратор и диспетчерская
   // приходят со своими шапками), иначе он отвечает на любой вопрос докладом оркестратору. В чате показываем без метки.
   const toAgent = !direct && kind === "owner" && opt.owner && !isOrch(a.key) && !/^\[(Владелец|Диспетчерская)/.test(msg) ? OWNER_TAG + msg : msg
-  const question = "Только обсуждение до подтверждения сценария. Ответь на вопрос без изменений, запусков и команд диспетчерской.\n"
+  const question = "Только обсуждение. Ответь на вопрос без изменений, запусков и команд диспетчерской.\n"
   try { agentSend(a, kind === "discussion" ? question + toAgent : toAgent) } catch (e) {
     a.busy = false
     if (a.operation) finishOperation(a,{ok:false})

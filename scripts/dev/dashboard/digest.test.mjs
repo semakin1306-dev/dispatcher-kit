@@ -130,6 +130,10 @@ describe("упавшее: первая строка причины и место
         assert.match(d.text, /TS2307 ×6 — Cannot find module '@demo\/core'/);
         assert.ok(d.env.some((e) => e.key === "pkg-missing"));
     });
+    test("tsc: обёртка проверки типов печатает диагностику с отступом", () => {
+        const d = digestLog("✗ НОВЫЕ ошибки типов:\n  menu.ts: было 1, стало 2\n      menu.ts(944,60): error TS2345: Missing value");
+        assert.match(d.text, /menu\.ts[\s\S]*TS2345.*Missing value.*944:60/);
+    });
     test("playwright: пункт, локатор, место, снимок страницы", () => {
         const d = digestLog(PW_RED);
         assert.equal(d.fails.length, 1);

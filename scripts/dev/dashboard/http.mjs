@@ -1,6 +1,7 @@
 import {epicStateChanged} from "./orch-start.mjs";
-import {reports,approve,scenarioCards} from "./efficiency-store.mjs";
+import {reports,scenarioCards} from "./efficiency-store.mjs";
 import {slowJobs} from "./efficiency.mjs";
+import { workflowPlanRows } from "./workflow-plans.mjs";
 import { childEnv } from "../runtimes/child-env.mjs";
 import { guardedPath, protect } from "./audit-tree.mjs";
 import { factory, scrub } from "../factory.mjs";
@@ -29,7 +30,7 @@ import { loginRecording, frameNames, recordingBusy, videoCaption } from "./recor
 //      токена из index.html, не может ничего изменить, даже если достучится до 127.0.0.1;
 //   6. сухой режим (DASH_DRY) пропускает лишь безвредные мутации из короткого списка.
 // Своих файлов данных модуль не ведёт: настройки пишет в SETTINGS_FILE, остальное — функциями модулей-владельцев.
-import { MAIN, PROJECT, REMOTE, UP_STAGING, WT, loadEpics, orchOf, saveEpics } from "../slots.mjs";
+import { MAIN, PROJECT, REMOTE, UP_STAGING, WT, loadEpics, saveEpics } from "../slots.mjs";
 import { NO_GATE, runGate } from "./loops.mjs";
 import { execFile, spawn, sshGateStats } from "./spawner.mjs";
 import fs from "node:fs";
@@ -50,7 +51,7 @@ import {
     deliver,
     ensureAgent,
     epicOrderWagons,
-    genSlotPrompt, waveOfAgent, scenarioFor, runtimeNameFor,
+    genSlotPrompt, waveOfAgent, scenarioFor,
     interruptAgent,
     latestSession,
     push,
@@ -68,7 +69,7 @@ import { autoChain, autoRan, autoTrainActive, frozenAfterCommit, jobsForState, m
 import { issueWagon, markLanded } from "./trains.mjs";
 import { isTrain, normWave } from "./train-rules.mjs";
 import { SENSITIVE, branchChanges, fileDiff, graphCaches, graphData, safeRel, withTrailer, workChanges } from "./changes.mjs";
-import { ANSI, DATA, DRY, EVENTS_JSONL, FINAL, HERE, PORT, ROOT, SETTINGS_FILE, TOKEN, logEvent, logPath, settings } from "./config.mjs";
+import { ANSI, DATA, DRY, EVENTS_JSONL, usageRevision, FINAL, HERE, PORT, ROOT, SETTINGS_FILE, TOKEN, logEvent, logPath, settings } from "./config.mjs";
 import { S } from "./state.mjs";
 import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { restartSpawnArgs } from "./restart-rules.mjs";
@@ -149,7 +150,7 @@ import { caps, runtime, proxyEnv } from "../runtimes/index.mjs";
 import { enabled, moduleHandler, moduleOfPath, modulesPublic, routeGate } from "./modules.mjs";
 import { buildLineage } from "./lineage.mjs";
 import { skillCatalog, skillCatalogCached } from "../skills-catalog.mjs";
-import { workflowRows, workflowSummary } from "./workflow-rules.mjs";
+import { workflowSummary } from "./workflow-rules.mjs";
 import { slotStartCapacity } from "./verify-capacity-rules.mjs";
 import { closeWindow } from "./monitor-win.mjs";
 import { standStagesDef } from "./deploy-stages.mjs";
@@ -243,15 +244,15 @@ function traceFrames(zip) {
     return items;
 }
 
-/** Токены по слотам за окно: журнал читается не чаще раза в минуту — страница опрашивает состояние часто. */
-let tokenCache = { at: 0, data: null };
+// После завершения хода обновляем расход при первом запросе. Одновременные вкладки делят одно чтение.
+let tokenCache;
 async function tokenStatsCached(now = Date.now()) {
-    if (tokenCache.data && now - tokenCache.at < 60e3)
+    if (tokenCache?.revision === usageRevision && now - tokenCache.at < 60e3)
         return tokenCache.data;
     const since = now - TOKEN_WINDOW_DAYS * 86400e3;
-    const events = await readEventsSince(EVENTS_JSONL, since).catch(() => []);
-    tokenCache = { at: now, data: tokenStatsOf(events, now) };
-    return tokenCache.data;
+    const data = readEventsSince(EVENTS_JSONL, since).then(events => tokenStatsOf(events, now));
+    tokenCache = { at: now, revision: usageRevision, data };
+    return data;
 }
 
 // Идущий безопасный перезапуск (кнопка «Перезапуск»): второй поверх первого не запускается.
@@ -278,7 +279,7 @@ export function projectPublic() {
     };
 }
 /**
- * Сводка проекта (/api/summary). idle — нет живых агентов, идущих и ждущих прогонов: такой процесс можно остановить без
+ * Сводка проекта (/api/summary). Подготовленную беседу без единого хода можно закрыть вместе с проектом без
  * потерь (очередь и сессии на диске). rssMB — память самого процесса диспетчерской, без агентов и прогонов.
  */
 export function projectSummary() {
@@ -299,7 +300,8 @@ export function projectSummary() {
         jobs: { running, queued },
         waitingOwner: asks,
         limits: { slots: PROJECT.limits.slots, shared: PROJECT.limits.shared ? PROJECT.limits.shared.slots : null },
-        idle: !live.length && !running && !queued,
+        idle: !running && !queued && live.every(a => isOrch(a.key) && a.preparedOnly && !a.busy && !a.pending?.size) &&
+            !inboxCards().some(c => c.kind === "relay" && (c.queued || c.sending)),
     };
 }
 /** Задачи проекта для страницы: подпись, группа, ввод, разбор вывода, гейт. */
@@ -906,8 +908,7 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
     if (req.method === "GET" && url.pathname === "/api/workflow") {
         const want = url.searchParams.get("epic") || VIEW || "";
         const epics = loadEpics().epics.filter((e) => !want || e.id === want).map((e) => {
-            const presets = Object.fromEntries((e.slots || []).map((s) => [s.slot, s.presets || []]));
-            const rows = workflowRows({ epic: e, slots: e.slots || [], presets, hasOrch: !!orchOf(e) });
+            const rows = workflowPlanRows(e);
             return { id: e.id, title: e.title || e.id, status: e.status || "", summary: workflowSummary(rows), rows };
         });
         return send(res, 200, { epics });
@@ -941,6 +942,7 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const running = new Set(jobList().filter((j) => j.status === "running").map((j) => j.tree));
         const jobsNow = jobsForState(), ctx = { inbox: inboxPublic(), reqs: testReqsPublic() };
         const tokens = await tokenStatsCached();
+        ctx.usage = tokens.byKey;
         const views = trees.map((t) => ({ ...t, ...treeView(t, ctx), running: running.has(t.key),
             presets: t.presets || PRESETS[t.key] || [], defaultWave: t.wave, tokens: tokens.byKey[t.key] || null }));
         return send(res, 200, {
@@ -1118,10 +1120,6 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         if (!agentCwd(key))
             return send(res, 404, { error: "нет такого слота" });
         const a = agents.get(key), pub = agentPublic(key);
-        if (slotAgentKey(key)) {
-            const sc = scenarioFor(key);
-            if (sc && !sc.approved) pub.scenarioWave = sc.wave;
-        }
         // Первый запрос без живой ленты — прошлые реплики сессии с диска и свежие ответы ревьюера: чат не пустой после
         // перезапуска диспетчерской.
         // Пульт не берёт чужую сессию из папки репозитория: история — только его собственная.
@@ -1244,14 +1242,6 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
     if (url.pathname === "/api/retro") {
         const r = await retroStart(String(b.epic || ""), { by: "кнопка", force: !!b.force });
         return send(res, r.code, r.body);
-    }
-    if(url.pathname==="/api/efficiency/approve" && req.method==="POST"){
-        if(DRY)return send(res,409,{error:"Сухая копия"});
-        const state=scenarioFor(b.key);
-        if(!state || epicPaused(state.epic)) return send(res,409,{error:"Слот недоступен"});
-        try { approve(DATA,state,b.stamp); } catch(e){ return send(res,409,{error:e.message}); }
-        logEvent("scenario.approved",{tree:b.key,wave:state.wave,stamp:state.stamp});
-        return send(res,200,{ok:true});
     }
     if (url.pathname === "/api/shard/limits") {
         const api = shardApi();
@@ -1573,20 +1563,12 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
             if (feature("attempts") && waveOfAgent(key) && (a?.busy || a?.operation || a?.switching || operationPending(DATA,key)))
                 return send(res,409,{ error:"Дождитесь завершения хода слота" });
             // При отказе сохранить и карточку запуска, и вопросы. Выдачу регистрируем только после приёма текста.
-            const scenario = scenarioFor(key);
-            if (scenario && !scenario.approved && (byDispatcher || runtimeNameFor(key) !== "codex")) {
-                const waiting = inboxCards().some(x => x.tree === key && x.kind === "slotstart" && x.waitingStart);
-                const error = !scenario.body ? "В плане нет заполненного сценария." :
-                    "Подтвердите " + scenario.wave + " в разделе «Эффективность». " +
-                    (waiting ? "Слот уже в очереди и запустится автоматически. Текст чата не отправлен." : "Затем отправьте сообщение снова.");
-                return send(res,409,{ error });
-            }
             a = await sendUserText(key, text, { operationId, owner: !byDispatcher, by: byDispatcher ? "dispatcher" : "", model: String(b.model || "").replace(/[^a-z0-9.\-]/gi, "") });
             logEvent(byDispatcher ? "dispatcher.message" : "owner.message", { key, chars: text.length, brief: brief(text) });
-            // Владелец ответил сам — его вопросы и карточка «запустить слот» по этому агенту больше не нужны.
+            // Сообщение в чате запускает слот. Открытые вопросы закрывает ответ с идентификатором карточки.
             if (!byDispatcher && a.turnKind !== "discussion") {
                 const n0 = inboxCards().length;
-                keepCards((x) => !(x.tree === key && (x.kind === "ownerq" || x.kind === "slotstart")));
+                keepCards((x) => !(x.tree === key && x.kind === "slotstart"));
                 if (inboxCards().length !== n0)
                     saveInbox();
             }

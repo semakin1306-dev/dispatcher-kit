@@ -57,6 +57,7 @@ export const jobNum = (j) => Number(String(j && j.id || "").slice(1)) || 0
 // Источник для разбора «почему стояло» без чтения чатов. Поле epic ставится по ключу слота или агента события;
 // сбой определения журнал не роняет — событие пишется без поля.
 export const EVENTS_JSONL = path.join(DATA, "events.jsonl")
+export let usageRevision = 0
 let eventEpicOf = null
 export const setEventEpicOf = (fn) => { eventEpicOf = fn }
 
@@ -67,6 +68,7 @@ export function logEvent(type, data = {}) {
   if (eventEpicOf) try { epic = eventEpic(data, eventEpicOf) } catch { epic = null }
   try {
     appendEvent(EVENTS_JSONL, epic ? { at: Date.now(), type, epic, ...data } : { at: Date.now(), type, ...data })
+    if (type === "agent.turn" || type === "agent.service") usageRevision++
   } catch (e) {
     console.error("событие не записано (" + type + "):", e.message)
   }

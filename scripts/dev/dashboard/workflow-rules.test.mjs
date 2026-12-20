@@ -34,3 +34,12 @@ test("итог: шаблоны и дыры", () => {
     const bad = workflowSummary(workflowRows({ slots: [{ slot: "c", tag: "П3", branch: "dev/y" }], hasOrch: false }));
     assert.deepEqual(bad.bad, ["П3"]);
 });
+
+test("вагоны учитывают собственные проверки, пустой поезд не считается волной", () => {
+    const rows = workflowRows({slots:[
+        {slot:"a",tag:"Т1",branch:"dev/a",wagons:[{wave:"WV-0001",presets:[{task:"lint"}]},{wave:"WV-0002"}]},
+        {slot:"b",tag:"Т2",wagons:[]},
+    ],presets:{a:[{task:"test"}]}});
+    assert.equal(rows.length,2);
+    assert.deepEqual(workflowSummary(rows).bad,["Т1 · WV-0002"]);
+});

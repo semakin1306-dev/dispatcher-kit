@@ -16,3 +16,7 @@ export function restoreReason(j, tree, wave) {
     if ((j.pausedWave || "") !== (wave || "")) return "вагон сменился";
     return "";
 }
+
+// Строгий автопоезд сам восстановит нужную станцию в текущем порядке.
+export const restoreViaChain = (j, tree, strict) =>
+    !!(strict && tree?.kind === "slot" && !tree.readOnly && j?.auto && !j.pipeline && !j.splitOf && !j.baseline);

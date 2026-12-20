@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process"
 import { writeAtomicSync } from "./store.mjs"
 import fs from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { createHash } from "node:crypto"
 import { factory } from "../factory.mjs"
 import { guardedPath, privateFile } from "./audit-tree.mjs"
@@ -20,7 +21,7 @@ const inside = (a,b) => b === a || b.startsWith(a+"/")
 const active = new Map()
 export const workers = () => [...active.values()].map(({key,pid,at,readOnly}) => ({key,pid,at,readOnly}))
 
-export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task=""},cmd,args,opts) {
+export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",reviewIdentity=""},cmd,args,opts) {
   if (!sandboxStatus().installed) throw Error("Строгой песочнице нужны Linux и /usr/bin/bwrap")
   const root = fs.realpathSync(cwd)
   if (opts.cwd && !inside(root,fs.realpathSync(opts.cwd))) throw Error("Рабочий каталог вне слота")
@@ -60,10 +61,20 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task=""}
   }
   Object.assign(env,profile.env || {})
   if (profile.bin) env.PATH = profile.bin+":"+env.PATH
+  // При смене снимка путь в контексте Codex остаётся постоянным. Исходная папка снаружи не монтируется.
+  const snapshot = agent && readOnly && !hidden.length && key.startsWith("once:") && /^[a-f0-9]{64}$/.test(reviewIdentity)
+  const mount = snapshot ? "/review" : root
+  if (snapshot) {
+    for (const f of ["factory.mjs","dashboard/review-reader.mjs"])
+      flags.push("--ro-bind",fileURLToPath(new URL("../"+f,import.meta.url)),"/review-tools/"+f)
+  }
   if (agent) {
     const shared = codexEnv(opts.env || {})
     for (const [k,v] of Object.entries(shared)) if (/^(OPENAI_API_KEY|OPENAI_BASE_URL|HTTPS?_PROXY|NO_PROXY|ALL_PROXY)$/i.test(k)) env[k] = v
-    const id = createHash("sha256").update(JSON.stringify([key,root])).digest("hex")
+    // Профиль ревьюера живёт дольше снимка. Монтируется только нынешняя копия.
+    const scope = snapshot
+      ? ["review",key,reviewIdentity] : [key,root]
+    const id = createHash("sha256").update(JSON.stringify(scope)).digest("hex")
     const state = path.join(data,"sandbox",id)
     if (inside(root,path.resolve(state))) throw Error("Данные песочницы должны находиться вне слота")
     fs.mkdirSync(state,{recursive:true,mode:0o700})
@@ -75,7 +86,7 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task=""}
       if (fs.existsSync(file)) flags.push("--ro-bind",file,env.CODEX_HOME+"/"+f)
     }
   }
-  flags.push(readOnly ? "--ro-bind" : "--bind",root,root)
+  flags.push(readOnly ? "--ro-bind" : "--bind",root,mount)
   const meta = path.join(root,".git")
   if (fs.existsSync(meta)) {
     ro(meta)
@@ -109,7 +120,7 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task=""}
       flags.push("--ro-bind",copy,file)
     } else flags.push("--ro-bind",guardedPath(rel) && !privateFile(rel) ? file : "/dev/null",file)
   }
-  const argv = [bwrapPath,...flags,"--chdir",opts.cwd || root,"--",...(profile.entry || []),cmd,...args]
+  const argv = [bwrapPath,...flags,"--chdir",snapshot ? mount : opts.cwd || root,"--",...(profile.entry || []),cmd,...args]
   if (profile.scope?.length) {
     argv.unshift(...profile.scope)
     env.XDG_RUNTIME_DIR = "/run/user/"+process.getuid()

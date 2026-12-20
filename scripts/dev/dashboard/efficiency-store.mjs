@@ -2,27 +2,13 @@ import fs from "node:fs"
 import path from "node:path"
 import {createInterface} from "node:readline"
 import {writeAtomicSync} from "./store.mjs"
-import {scenario,hash,summarize,slowJobs,recommendations} from "./efficiency.mjs"
+import {scenario,summarize,slowJobs,recommendations} from "./efficiency.mjs"
 
-export function scenarioState(data,t,wave,file) {
-  if(!t?.epic || t.kind!=="slot" || t.readOnly || (process.env.DASH_SCENARIO_EXISTING||"").split(",").includes(t.epic))return null
-  const key=t.key,epic=t.epic
-  let body=null
-  if(file && wave)body=scenario(fs.readFileSync(file,"utf8"))
-  const stamp=hash(JSON.stringify([epic,key,wave,body]))
-  const target=path.join(data,"scenarios",stamp+".json")
-  const approved=!!body && fs.existsSync(target) && JSON.parse(fs.readFileSync(target,"utf8")).stamp===stamp
-  return {key,epic,wave,body,stamp,approved}
-}
-export function approve(data,state,stamp) {
-  if(!state?.body||stamp!==state.stamp)throw Error("Сценарий изменился или не заполнен. Обновите страницу.")
-  const dir=path.join(data,"scenarios")
-  fs.mkdirSync(dir,{recursive:true,mode:0o700})
-  writeAtomicSync(path.join(dir,stamp+".json"),JSON.stringify({stamp,at:Date.now()}),{mode:0o600})
-}
-export function requireScenario(state){
-  if(state&&!state.approved)throw Error(state.body?"Подтвердите сценарий в разделе «Эффективность» и повторите запуск слота."
-    :"Сначала добавьте в план блок dispatcher-scenario с полями actor, input, action, result.")
+// Сценарий описывает ожидаемый результат. Для выдачи задания отметка владельца не нужна.
+export function scenarioState(t,wave,file) {
+  if (!t?.epic || t.kind !== "slot" || t.readOnly) return null
+  const body = file && wave ? scenario(fs.readFileSync(file,"utf8")) : null
+  return {key:t.key,epic:t.epic,wave,body}
 }
 const reportFile=data=>path.join(data,"efficiency.json")
 export function reports(data){

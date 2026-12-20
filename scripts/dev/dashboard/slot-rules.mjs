@@ -168,3 +168,29 @@ export function slotAlreadyStarted(ap, t) {
         t.issued === "" && t.ahead === 0) return false;
     return !!ap.hasLast;
 }
+
+// Объединяем только простые списки альтернатив Jest. Сложные выражения и точные прогоны из плана не трогаем.
+export function distinctReruns(jobs, required = []) {
+    const alternatives = j => j.task === "be-jest" && /^[\w./|\\-]+$/.test(j.input || "") &&
+        !/\\(?!\.)/.test(j.input) && !j.input.split("|").includes("") ? new Set(j.input.split("|")) : null;
+    const groups = jobs.map(alternatives);
+    return jobs.filter((j,i) => {
+        const a = groups[i];
+        if (!a || required.some(r => r.task === j.task && r.input === j.input)) return true;
+        return !groups.some((b,k) => b && (b.size > a.size || b.size === a.size && k < i) &&
+            jobs[k].tree === j.tree && [...a].every(x => b.has(x)));
+    });
+}
+
+// Берём только зафиксированный снимок, включающий базу и все зависимости.
+// Если ветки разошлись, объединять их в процессе создания слота нельзя.
+export function dependencyBase(base, branches, git) {
+    if (!branches.length || branches.some(b => !b || !/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(b) || b.includes(".."))) return null;
+    const tips = [base,...branches.map(b => "refs/heads/"+b)].map(ref => {
+        const r = git(["rev-parse","--verify",ref+"^{commit}"]);
+        return r.status === 0 && /^[0-9a-f]{40,64}$/.test(r.out) ? r.out : "";
+    });
+    if (tips.includes("")) return null;
+    return tips.find(tip => tips.every(other => other === tip ||
+        git(["merge-base","--is-ancestor",other,tip]).status === 0)) || null;
+}

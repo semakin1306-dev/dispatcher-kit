@@ -470,3 +470,13 @@ test("из ответа сохраняется только HTTP-статус, �
     const text = ["✘ 1 [i1] запись", "✘ 2 [i2] ответ", "1) [i1] запись", "Received: 1234567", "2) [i2] ответ", "Expected: 200", "Received: 400"];
     assert.deepEqual(R.parseAcceptOutput(text.join("\n"), ["WV-0001"]).map(r => r.err), [undefined, "Received: 400"]);
 });
+
+test("волна с приёмочной спекой требует результат, даже если изменены только тесты", () => {
+    const e = {verdict:"accepted",autoClosed:R.AUTO_CLOSE_TEXT,sentAt:1,items:[]};
+    assert.equal(R.reopenAcceptanceWithSpec(e,true),true);
+    assert.deepEqual(e,{items:[]});
+    assert.equal(R.accAutoCloseDue(e,["sha"],()=>[],true),false);
+    assert.equal(R.accAutoCloseDue(e,["sha"],()=>[],false),true);
+    assert.equal(R.accAutoCloseDue({items:[{id:"i1"}]},["sha"],()=>[]),false);
+    assert.equal(R.reopenAcceptanceWithSpec({verdict:"accepted"},true),false);
+});

@@ -129,3 +129,13 @@ export const isSyncAsk = (text) => String(text || "").includes(SYNC_ASK_MARK) &&
 
 /** Ветка входит в состав поезда эпика: снимок держит ветки всех эпиков. Эпик не задан — любая. */
 export const inEpic = (t, epic) => !epic || (!!t && t.epic === epic);
+
+// after задаёт порядок вливания. Для проверки контракта нужен сам код в ветке потребителя.
+export function dependencyWait(t) {
+    if (!t || t.train || !t.after?.length) return "";
+    const pending = t.after.map(key => t.deps?.find(d => d.key === key) || {key})
+        .filter(d => !d.present);
+    if (!pending.length) return "";
+    return "Зависимости слота — " + pending.map(d => (d.tag || d.key) +
+        (d.merged ? " уже в staging, нужна синхронизация слота" : " пока нет в этой ветке")).join(", ");
+}

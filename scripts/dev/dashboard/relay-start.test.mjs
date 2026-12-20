@@ -33,7 +33,10 @@ const { inboxCards, loadInbox } = await import("./inbox.mjs");
 const R = await import("./relay.mjs");
 const { loadSessions } = await import("./agents.mjs");
 const { loadJobs } = await import("./jobs.mjs");
-after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+after(async () => {
+    await (await import("./store.mjs")).settled();
+    fs.rmSync(TMP, { recursive: true, force: true });
+});
 
 test("папки слота ещё нет — передача ждёт подготовку (202, карточка с пометкой), а не 404", async () => {
     applyEpics();

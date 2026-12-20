@@ -108,6 +108,10 @@ export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = fals
         return { act: "followup", why: "20 минут без продвижения после обращения. Проверь передачу и окружение. При нехватке прав задай вопрос владельцу, не повторяй запрос прав" };
     if (tried === t.fp + "|orch")
         return { act: "", why: "оркестратор уже разбужен по этому коду" };
+    if (tried === t.fp + "|chain" && notifiedAt && now - notifiedAt < quietMs)
+        return { act: "", why: "даём автопоезду время поставить станцию" };
+    if (orchBusy && (tried === t.fp + "|chain" || waitsForReview))
+        return { act: "", why: "оркестратор занят или ждёт владельца" };
     const said = dec && (dec.detail || dec.word) ? "ждёт «" + (dec.detail || dec.word) + "»" : "молчит";
     const why = "агент " + said + ", а задач по ветке нет " + Math.round(quiet / 60000) + " мин";
     if (declared && waitsForReview && reviewAnswered(t) && t.review.verdict !== "ЗА") {
@@ -119,7 +123,7 @@ export function waitStuckAct({ t, dec, busy = false, live = false, ownerQ = fals
 /** Письмо оркестратору: агент ждёт, а диспетчерской поставить нечего — что не пройдено и почему. */
 export function waitStuckText({ tag, key, why, open = [], conflict = [] }) {
     return "[Диспетчерская] Тупик ожидания: " + tag + " (" + key + ") — " + why + ". Сама поставить проверки не смогла: " +
-        (open.length ? "не пройдены " + open.map((s) => "«" + s.label + "»" + (s.hint ? " (" + String(s.hint).slice(0, 160) + ")" : "")).join(", ") : "станции проверок пройдены") +
+        (open.length ? "не пройдены " + open.map((s) => "«" + (s.label || s.id) + "»" + (s.hint ? " (" + String(s.hint).slice(0, 160) + ")" : "")).join(", ") : "станции проверок пройдены") +
         (conflict.length ? "; ветка конфликтует со staging: " + conflict.slice(0, 5).join(", ") : "") +
         ". Реши: строка «ПРОГНАТЬ " + tag + ": …», «ВЛИТЬ " + tag + "», ответ агенту, чего ждать, — или вопрос владельцу.";
 }

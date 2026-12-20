@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {buildDecision,priority,history,slowJobs,recentFailure,scenario,summarize} from "./efficiency.mjs"
-import {scenarioCards,scenarioState,approve,requireScenario,collect,reports,saveReports} from "./efficiency-store.mjs"
+import {scenarioCards,scenarioState,collect,reports,saveReports} from "./efficiency-store.mjs"
 function dir(t){
  const d=fs.mkdtempSync(path.join(os.tmpdir(),"economy-"))
  t.after(()=>fs.rmSync(d,{recursive:true,force:true}))
@@ -37,20 +37,18 @@ test("Старая длинная задача перестаёт уступат
  assert.equal(slowJobs([a,b],310000).length,2)
  assert.equal(b.status,"running")
 })
-test("Подтверждение относится к сценарию одной волны и меняется вместе с результатом",t=>{
+test("Сценарий волны читается из плана без записи и подтверждения",t=>{
  const d=dir(t),file=path.join(d,"plan"),tree={kind:"slot",key:"p",epic:"demo-proof"}
  const value={actor:"Гость",input:"Файл",action:"Импорт",result:"Две строки"}
  const set=()=>fs.writeFileSync(file,"```dispatcher-scenario\n"+JSON.stringify(value)+"\n```")
- const state=()=>scenarioState(d,tree,"WV-0001",file)
+ const state=()=>scenarioState(tree,"WV-0001",file)
  set()
  assert.equal(scenario("ошибка"),null)
- const a=state()
- assert.throws(()=>requireScenario(a))
- approve(d,a,a.stamp)
- requireScenario(state())
+ assert.deepEqual(state(),{key:tree.key,epic:tree.epic,wave:"WV-0001",body:value})
  value.result="Три строки";set()
- assert.throws(()=>approve(d,state(),a.stamp))
- assert.throws(()=>requireScenario(state()))
+ assert.equal(state().body.result,value.result)
+ assert.equal(scenarioState(tree,"WV-0001",null).body,null)
+ assert.equal(fs.existsSync(path.join(d,"scenarios")),false)
 })
 test("Память ревью не выдаёт открытый дефект за исправленный",()=>{
  const f={file:"a",defect:"повтор",confirmed:true}
@@ -84,4 +82,9 @@ test("Поезд до выдачи показывает планы только 
  const cards=scenarioCards(tree,read("WV-1381"),read,false)
  assert.deepEqual(cards.filter(s=>!s.preview),[{wave:"WV-1381",paused:false}])
  assert.deepEqual(scenarioCards(tree,null,read,false),[])
+})
+test("проверка с обязательной сборкой ждёт её даже без флага buildNeeded",()=>{
+ const tree={key:"a",buildNeeded:false,proofChecks:[{task:"build",state:"none"}]}
+ assert.equal(buildDecision(tree,"a",null,[]),"build")
+ assert.equal(buildDecision(tree,"a",null,[{tree:"a",task:"build",status:"running"}]),"pending")
 })

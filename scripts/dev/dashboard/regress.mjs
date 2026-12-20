@@ -62,8 +62,8 @@ const touchedAreaTasks = (files, wide = false) => {
     return out;
 };
 
-export async function touchedFiles(dir) {
-    const base = await git(dir, ["merge-base", "staging", "HEAD"]);
+export async function touchedFiles(dir, resolvedBase = "") {
+    const base = resolvedBase ? {ok:true,out:resolvedBase} : await git(dir, ["merge-base", "staging", "HEAD"]);
     if (!base.ok || !base.out) throw new Error("Не определена база регресса");
     const [d, u] = await Promise.all([git(dir, ["diff", "--no-renames", "--name-only", "-z", base.out], 60000, true), untrackedList(dir)]);
     if (!d.ok || !u.ok) throw new Error("Не удалось определить файлы регресса");
@@ -195,13 +195,13 @@ export const REGRESS_CHUNK = Number.isSafeInteger(chunk) && chunk > 0 ? chunk : 
 // Чтение всего дерева блокировало поток чата. Не более двух обходов сразу, одинаковые запросы делят обещание.
 const recentPlans = new Map(), pendingPlans = [];
 let scanning = 0;
-async function backgroundPlan(files, dir) {
+async function backgroundPlan(files, dir, expand) {
     if (scanning >= 2) await new Promise(resolve => pendingPlans.push(resolve));
     else scanning++;
     try {
         return await new Promise((resolve,reject) => {
             const worker = new Worker(new URL("./impact-worker.mjs", import.meta.url), {
-                workerData: { files, dir }, execArgv: [], env: { ...process.env, DASH_DRY: "1" },
+                workerData: { files, dir, expand }, execArgv: [], env: { ...process.env, DASH_DRY: "1" },
             });
             const timer = setTimeout(() => {
                 reject(new Error("Расчёт регресса занял больше минуты"));
@@ -221,12 +221,12 @@ async function backgroundPlan(files, dir) {
 // Общий пакет может лежать вне областей. Сначала проверяем сквозные пути.
 const radiusOf = files => blastRadius(files.filter(f => !SPEC_RE.test(f) && !FP_SKIP.test(f)));
 
-export function regressForTree(files, dir, fp) {
+export function regressForTree(files, dir, fp, expand = false) {
     if (!files.length || !touchedAreaTasks(files, radiusOf(files).wide).size) return Promise.resolve([]);
-    const key = fp && JSON.stringify([fp,files]);
+    const key = fp && JSON.stringify([fp,files,expand]);
     const old = recentPlans.get(dir);
     if (key && old?.key === key) return old.plan;
-    const plan = backgroundPlan(files,dir);
+    const plan = backgroundPlan(files,dir,expand);
     if (key) {
         if (recentPlans.size >= 32) recentPlans.delete(recentPlans.keys().next().value);
         recentPlans.set(dir, {key,plan});
@@ -239,7 +239,7 @@ export function regressForTree(files, dir, fp) {
 // Явный запуск и фактические результаты не фильтруем.
 const excluded = (task, file) => matchAny(file.replace(/\\/g, "/"), PROJECT.tasks[task]?.regressExclude || []);
 
-export function regressPlan(files, dir) {
+export function regressPlan(files, dir, expand = false) {
     const out = [];
     const radius = radiusOf(files);
     for (const [id, { area, files: hit }] of touchedAreaTasks(files,radius.wide)) {
@@ -252,7 +252,7 @@ export function regressPlan(files, dir) {
         }
         const vitest = PROJECT.tasks[id].parser === "vitest";
         if ((!si && !vitest) || !dir) continue;
-        const rel = relatedSpecs(dir, area, hit, 40, radius.wide, vitest);
+        const rel = relatedSpecs(dir, area, hit, 40, radius.wide || expand, vitest);
         const before = rel.specs.length;
         rel.specs = rel.specs.filter(file => !excluded(id, file));
         if (before !== rel.specs.length)

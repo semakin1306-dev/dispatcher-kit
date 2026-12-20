@@ -8,11 +8,11 @@ import { once } from "node:events"
 import { factory, diskGate, diskState, mask, scrub, safeLines } from "../factory.mjs"
 import { protect, liveId } from "./audit-tree.mjs"
 import { xray } from "./xray.mjs"
-import { inspectWave, attest, criteria, receipts, proofChecks, proofNeeds, reviewProof } from "./evidence.mjs"
+import { inspectWave, attest, criteria, receipts, reviewReceipts, proofRule, proofState, proofChecks, proofNeeds, reviewProof } from "./evidence.mjs"
 import { choose, telemetry } from "./factory-health.mjs"
 import { inspectProvider } from "../runtimes/codex-app.mjs"
 import { cage, fenced, workers, sandboxStatus } from "./sandbox.mjs"
-import { TASKS } from "./tasks.mjs"
+import { PROJECT_HOOKS, TASKS } from "./tasks.mjs"
 import { PROJECT } from "../slots.mjs"
 import { digest } from "./review-session.mjs"
 import { reviewScope } from "./review-scope.mjs"
@@ -104,7 +104,10 @@ test("сбор доказательств на реальном дереве и 
   git("-c","user.name=Test","-c","user.email=test@example.org","commit","-qm","wave")
   await attest({data:dir,t:tree,file,scope,review,jobs,read:()=>"PASS [i1]",expected:git("rev-parse","HEAD")})
   review.reviewPlan = {risky:true}
-  await assert.rejects(check(),/два независимых/)
+  await assert.rejects(check(),/назначенных независимых/)
+  review.reviewPlan.required = ["A"]
+  audit.votes[0].role = "A"
+  await check()
   review.reviewPlan = null
   audit.votes[0].allPassed = false
   await assert.rejects(check(),/фрагментов/)
@@ -195,6 +198,10 @@ test("Для влива нужна полная проверка текущег�
   const vote = {done:1,total:1,allPassed:true,marks:"+".repeat(12)}
   const job = {status:"ok",review:{verdict:"ЗА"},audit:{complete:true,strict:true,votes:[vote]},reviewScope:"now"}
   assert.equal(reviewProof(job,"now"),"")
+  const solo = {...job,reviewPlan:{risky:true,required:["A"]},audit:{...job.audit,votes:[{...vote,role:"A"}]}}
+  assert.equal(reviewProof(solo,"now"),"")
+  assert.ok(reviewProof({...solo,reviewPlan:{required:["A","B"]}},"now"))
+  assert.ok(reviewProof({...solo,audit:{...job.audit,votes:[{...vote,role:"A",marks:"+".repeat(11)}]}},"now"))
   assert.match(reviewProof(job,"other"),/12\/12/)
   assert.match(reviewProof(null,"now"),/12\/12/)
   assert.match(reviewProof({...job,review:{verdict:"ВОПРОСЫ"}},"now"),/12\/12/)
@@ -217,4 +224,105 @@ test("сканер показывает размер пропущенного и
   assert.ok(scan.files.some(f => f.file === "large.js" && f.symbols.some(([name]) => name === "large")))
   assert.equal(scan.skipped,1)
   assert.deepEqual(scan.skippedFiles,[{file:"huge.js",bytes:2097153,changed:true,reason:"больше 2 МиБ"}])
+})
+
+test("ревью получает только подтверждённые прогоны своего вагона и снимка", () => {
+  const tree = {key:"a",wagon:"WV-0001",presets:[{task,input:"точный"},{task,input:"старый"},{task,input:"чужой"}]}
+  const log = "✓ [i1] годится"
+  const j = {id:"j1",task,input:"точный",tree:"a",factoryWave:"WV-0001",factoryLog:seal(log),
+    status:"ok",code:0,fpStart:"a",fpEnd:"a",factoryStart:"x",factoryEnd:"x"}
+  const jobs = [j,{...j,id:"j2",input:"старый",factoryStart:"y",factoryEnd:"y"},{...j,id:"j3",input:"чужой",factoryWave:"WV-0002"}]
+  const links = [{task,input:"точный",id:"i1"},{task,input:"точный",id:"i2"}]
+  assert.deepEqual(reviewReceipts(tree,"",links,jobs,"x",()=>log),[{job:"j1",task,input:"точный",criteria:["i1"]}])
+  assert.deepEqual(reviewReceipts(tree,"",links,jobs,"x",()=>"другой журнал"),[])
+})
+
+test("тест переносится только при совпадении входов и полного снимка до и после исходного запуска", async t => {
+  const prior = PROJECT_HOOKS.proofInputs
+  PROJECT_HOOKS.proofInputs = p => p.task === task ? {version:"1",exclude:["browser.accept.ts"]} : null
+  t.after(() => { if (prior) PROJECT_HOOKS.proofInputs = prior; else delete PROJECT_HOOKS.proofInputs })
+  const {root,put} = repository()
+  const need = {task,input:"точный",id:"i1"}
+  const log = "✓ [i1] годится"
+  const rule = proofRule(task,need.input).rule
+  const before = await proofState(root,[need])
+  put("browser.accept.ts","проверка")
+  const after = await proofState(root,[need])
+  assert.notEqual(after.content,before.content)
+  assert.equal(after.inputs[rule],before.inputs[rule])
+  const j = {id:"j1",task,input:need.input,tree:"a",factoryWave:"WV-0001",factoryLog:seal(log),
+    status:"ok",code:0,fpStart:"a",fpEnd:"a",factoryStart:before.content,factoryEnd:before.content,
+    proofInputsStart:before.inputs,proofInputsEnd:before.inputs}
+  const tree = {key:"a",wagon:"WV-0001",fp:"b",presets:[need]}
+  const check = (job=j,state=after,read=()=>log) => receipts(tree.key,[job],[need],state.content,read,tree.wagon,state.inputs)
+  assert.equal(check()[0].inputScope,rule)
+  const fresh = {...j,task:"build",id:"j2",fpStart:"b",fpEnd:"b",factoryStart:after.content,factoryEnd:after.content,proofInputsEnd:after.inputs}
+  assert.deepEqual(proofChecks("",tree,[j,fresh],[need]),[{task,input:need.input,state:"ok",reused:j.id}])
+  assert.equal(proofChecks("",tree,[j,{...fresh,proofInputsEnd:{}}],[need])[0].state,"none")
+  const audit = {content:after.content,proofInputs:after.inputs}
+  assert.deepEqual(proofChecks("",tree,[j],[need],audit),[{task,input:need.input,state:"ok",reused:j.id}])
+  assert.equal(reviewReceipts(tree,"",[need],[j],after.content,()=>log,after.inputs)[0].sameInputs,true)
+  assert.throws(() => check({...j,runOn:"remote"}),/успешного прогона/)
+  assert.throws(() => check({...j,factoryEnd:"другой-снимок"}),/успешного прогона/)
+  assert.throws(() => check(j,after,()=>"неподтверждённый журнал"),/проверенного журнала/)
+  put("lib.js","export function go() { return 42 }")
+  const changed = await proofState(root,[need])
+  assert.throws(() => check(j,changed),/успешного прогона/)
+})
+
+test("в строгом режиме ревью предшествует дорогим станциям", async t => {
+  setup(t)
+  const { deriveStationResults } = await import("./stations.mjs")
+  const slot = {key:"a",kind:"slot",hasCode:true,fp:"a",verdict:{}}
+  const ids = deriveStationResults(slot,{},{}).map(s => s.id)
+  for (const id of ["build","guards","tests","regress"])
+    assert.ok(ids.indexOf("review") < ids.indexOf(id), id)
+  for (const id of PROJECT.stations.beforeBuild)
+    assert.ok(ids.indexOf(id) < ids.indexOf("review"), id)
+})
+
+test("смена снимка сохраняет рабочий путь и профиль только того же ревьюера", t=>{
+  setup(t)
+  if (!sandboxStatus().installed) return t.skip("Нужен Linux с Bubblewrap")
+  const make = (name,role) => {
+    const root = fs.mkdtempSync(path.join(dir,name))
+    fs.writeFileSync(path.join(root,"version"),name)
+    const p = {cwd:root,key:"once:codex",agent:true,readOnly:true,reviewIdentity:digest(role),data:dir}
+    const s = cage(p,"/bin/sh",["-c",'pwd; cat version; test ! -w version'],{cwd:root})
+    const start = s.args.indexOf("/work-profile/.codex")
+    assert.ok(start>0)
+    return {s,state:s.args[start-1]}
+  }
+  const a = make("before","A"),b = make("after","A")
+  assert.equal(a.state,b.state)
+  assert.notEqual(a.state,make("another","B").state)
+  const {s} = b
+  const p = spawnSync(s.cmd,s.args,s.opts)
+  if (p.status && /not permitted|permission denied/i.test(String(p.stderr))) return t.skip("Ядро не разрешило пространства имён")
+  assert.equal(p.status,0,String(p.stderr))
+  assert.equal(String(p.stdout),"/review\nafter")
+})
+
+test("чтение снимка скрывает секреты, отклоняет ссылки, внешние пути и двоичные файлы",async t=>{
+  const {readSnapshot,reply}=await import("./review-reader.mjs")
+  const root=fs.mkdtempSync(path.join(dir,"reader-"))
+  fs.writeFileSync(path.join(root,"test.js"),"one\nsecret = 'sensitive'\nthree")
+  fs.writeFileSync(path.join(root,"binary"),"hidden\0")
+  assert.equal(readSnapshot(root,{file:"test.js",start:2,count:1}),"2 secret = ***")
+  assert.equal(readSnapshot(root,{file:"test.js",match:"three"}),"3 three")
+  for(const file of ["../test.js","/etc/passwd","binary",".git/config"])assert.throws(()=>readSnapshot(root,{file}))
+  if(process.platform!=="win32"){
+    fs.symlinkSync(path.join(root,"test.js"),path.join(root,"link"))
+    assert.throws(()=>readSnapshot(root,{file:"link"}))
+  }
+  assert.equal(reply({id:1,method:"tools/call",params:{name:"write"}}).error.code,-32601)
+  setup(t)
+  if(!sandboxStatus().installed)return
+  const p={cwd:root,key:"once:codex",agent:true,readOnly:true,reviewIdentity:digest("reader"),data:dir}
+  const s=cage(p,process.execPath,["/review-tools/dashboard/review-reader.mjs"],{cwd:root})
+  const request={id:1,method:"tools/call",params:{name:"read_snapshot",arguments:{file:"test.js",match:"three"}}}
+  const out=spawnSync(s.cmd,s.args,{...s.opts,input:JSON.stringify(request)+"\n"})
+  if(out.status&&/not permitted|permission denied/i.test(String(out.stderr)))return t.skip("Нет пространств имён")
+  assert.equal(out.status,0,String(out.stderr))
+  assert.equal(JSON.parse(out.stdout).result.content[0].text,"3 three")
 })

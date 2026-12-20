@@ -183,3 +183,12 @@ describe("тупик «агент ждёт, а ждать нечего» (Т3 01
         assert.match(m, /ПРОГНАТЬ Т3/);
     });
 });
+
+test("после толчка автопоезду даём полный интервал до обращения за решением", () => {
+    const now = 1e12;
+    const run = patch => waitStuckAct({now, silentOk:true, t:{kind:"slot",exists:true,hasCode:true,fp:"a"},
+        tried:"a|chain", notifiedAt:now-WAIT_STUCK_MS, ...patch}).act;
+    assert.equal(run({notifiedAt:now-60000}), "");
+    assert.equal(run({orchBusy:true}), "");
+    assert.equal(run({}), "orch");
+});

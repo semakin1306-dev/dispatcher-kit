@@ -31,6 +31,7 @@ export function progressHTML(p) {
     const cnt = p.counters || {}, infra = cnt.infra || { runs: 0 }, queue = cnt.queue || {}, cycle = p.cycle || {};
     const codeRuns = Math.max(0, (cnt.runs || 0) - (infra.runs || 0));
     const cost = (p.tokens || []).reduce((s, t) => s + (Number(t.cost) || 0), 0);
+    const cache = p.economy?.cache;
     const metrics = sec(
         "Метрики управления",
         `<div style="display:flex;gap:8px;flex-wrap:wrap">` +
@@ -40,7 +41,9 @@ export function progressHTML(p) {
             tile("Rework", ((cnt.repeats && cnt.repeats.runs) || 0) + " повторов", !!(cnt.repeats && cnt.repeats.runs), "повторы на том же коде сверх первого") +
             tile("Infra / code", infra.runs + " / " + codeRuns, infra.runs > 0, "провалы по окружению отдельно от кода правки") +
             tile("Queue wait", queue.medianMin != null ? dur(queue.medianMin) : "—", (queue.medianMin || 0) > 20, "медиана от постановки прогона до старта; цель — до 20 мин") +
-            tile("Cost", "$" + cost.toFixed(2), false, "токены агентов за окно") +
+            tile("Вход из кеша", cache?.percent == null ? "—" : cache.percent + "%", false,
+                cache?.input ? "Прочитано " + kt(cache.read) + " из " + kt(cache.input) + " входных токенов. Записано " + kt(cache.written) : "Нет показаний входа") +
+            tile("Cost", cost > 0 ? "$" + cost.toFixed(2) : "—", false, "Сумма по вызовам, для которых среда передала стоимость") +
             `</div>`,
         "по журналу и прогонам за окно; цена — из итогов ходов",
     );
@@ -64,7 +67,7 @@ export function progressHTML(p) {
         <details><summary>Расход на замечания · поровну между карточками хода</summary>
         ${ec.findings.map(x => `<div>${esc(x.id)} · правка ${kt(x.repair)} · ревью ${kt(x.review)} ${x.resolved ? "✓" : ""}${x.missing ? " · неполные данные" : ""}</div>`).join("")}</details>
         ${costRows(ec.reasons)}<hr>${costRows(ec.waves)}<hr>${costRows(ec.contexts)}</details>` : "";
-    const tok = (p.tokens || []).length ? p.tokens.map((t) => `<div class="stf" style="grid-template-columns:60px 1fr 1fr 1fr 70px;font-size:12.5px"><b>${esc(t.tag)}</b><span>ходов ${t.turns}</span><span>контекст ${kt(t.in + t.cr + t.cw)}</span><span>ответ ${kt(t.out)}</span><span>$${t.cost}</span></div>`).join("") : '<div class="sub">ходов агентов за окно не записано</div>';
+    const tok = (p.tokens || []).length ? p.tokens.map((t) => `<div class="stf" style="grid-template-columns:60px 1fr 1fr 1fr 70px;font-size:12.5px"><b>${esc(t.tag)}</b><span>ходов ${t.turns}</span><span>вход ${kt(t.in + t.cr + t.cw)}<br>из кеша ${kt(t.cr)}${t.in+t.cr+t.cw ? " ("+Math.round(100*t.cr/(t.in+t.cr+t.cw))+"%)" : ""}</span><span>ответ ${kt(t.out)}</span><span>${t.cost > 0 ? "$"+t.cost : "—"}</span></div>`).join("") : '<div class="sub">ходов агентов за окно не записано</div>';
     const k = p.counters;
     const base = k ? sec("Счётчики эпика", `<div style="display:flex;gap:8px;flex-wrap:wrap">` +
         tile("прогонов", k.runs + " · " + dur(k.runMin), false, "все прогоны слотов эпика за окно и их машинные минуты") +

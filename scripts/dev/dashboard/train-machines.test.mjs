@@ -68,7 +68,8 @@ TREES.push({ key: "s1", kind: "slot", epic: null, tag: "П1", path: SLOT, branch
 // живая очередь дописывает журнал прогонов и историю спек по таймеру — уборка после них
 after(async () => {
     setShardApi(null);
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 2200));
+    await (await import("./store.mjs")).settled();
     try {
         fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 30, retryDelay: 200 });
     }

@@ -303,3 +303,42 @@ test("trainValid: зелёный поезд без записи своего п�
         S.train = saved;
     }
 });
+
+test("слот получает коммиты поставщика без копирования грязного дерева и без автоматического слияния", async () => {
+    const {execFileSync} = await import("node:child_process");
+    const {dependencyBase} = await import("./slot-rules.mjs");
+    const {dependencyWait} = await import("./sync-rules.mjs");
+    const cwd = fs.mkdtempSync(path.join(TMP,"dep-"));
+    const git = (...args) => execFileSync("git",args,{cwd,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+    const run = args => {
+        try { return {status:0,ok:true,out:git(...args)}; }
+        catch { return {status:1,ok:false,out:""}; }
+    };
+    const br = "dev/wv-0010-server", own = "dev/wv-0011-ui";
+    const state = () => P.dependencyState(own,br,P.depWave(br),run);
+    git("init","-b","staging");
+    git("config","user.name","Test");
+    git("config","user.email","test@example.org");
+    git("commit","--allow-empty","-m","base");
+    git("branch",own);
+    git("checkout","-b",br);
+    fs.writeFileSync(path.join(cwd,"route"),"api");
+    assert.deepEqual(await state(),{present:false,merged:false});
+    git("add","route");
+    git("commit","-m","WV-0010 api");
+    const tip = git("rev-parse","HEAD");
+    fs.appendFileSync(path.join(cwd,"route"),"unknown");
+    assert.equal(dependencyBase("staging",[br],run),tip);
+    assert.deepEqual(await state(),{present:false,merged:false});
+    git("branch","-f",own,tip);
+    assert.deepEqual(await state(),{present:true,merged:false});
+    git("branch","-f",own,"staging");
+    git("branch","-f","staging",tip);
+    assert.deepEqual(await state(),{present:false,merged:true});
+    const t = {after:["api"],deps:[{key:"api",...await state()}]};
+    assert.match(dependencyWait(t),/синхронизация/);
+    git("branch","-f",own,tip);
+    assert.equal(dependencyWait({...t,deps:[{key:"api",...await state()}]}),"");
+    assert.equal(dependencyBase("staging",["missing"],run),null);
+    assert.equal(dependencyBase("staging",["--bad"],run),null);
+});

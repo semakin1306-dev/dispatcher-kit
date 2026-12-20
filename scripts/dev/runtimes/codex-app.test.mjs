@@ -26,7 +26,11 @@ function fixture(t, options = {}) {
     { spawn: () => proc, kill: () => {}, onEvent: ev => events.push(ev) }, { cmd: "codex", pre: [] },
     { setId: () => {}, write: e => history.push(e) })
   t.after(() => proc.emit("close", 0))
-  return { messages, events, history, notify, reply, agent }
+  const reject = async message => {
+    receive({ id: messages.at(-1).id, error: { message } })
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  return { messages, events, history, notify, reply, reject, agent }
 }
 
 test("поток, очередь, прерывание и учёт расхода после продолжения беседы", async t => {
@@ -131,8 +135,8 @@ const user = { type:"userMessage", id:"input", content:[{type:"text",text:"во�
 const failed = { id:ids.turnId, status:"failed", error:limit, items:[],itemsView:"notLoaded" }
 const full = { ...failed, items:[user], itemsView:"full" }
 
-async function guarded(t) {
-  const f = fixture(t,{guardAttempts:true,model:"first",readTokens:2048})
+async function guarded(t,extra = {}) {
+  const f = fixture(t,{guardAttempts:true,model:"first",readTokens:2048,...extra})
   f.agent.send("волна")
   await f.reply({})
   assert.equal(f.messages.at(-1).params.config.tool_output_token_limit,2048)
@@ -245,4 +249,79 @@ test("смена модели сохраняет беседу и проверя�
   await reply({turn:{id:"second"}})
   notify("turn/completed",{threadId:"same",turn:{id:"second",status:"completed"}})
   assert.equal(messages.filter(x => x.method === "thread/start").length,1)
+})
+
+test("подтверждённый отказ оркестратора переключает модель ровно один раз без смены треда",async t => {
+  const calls = []
+  const f = await guarded(t,{verifiedFallback:"reserve",canReserve:()=>true,onReserve:m=>calls.push(m)})
+  f.finish()
+  await f.reply({data:[full]})
+  assert.equal(f.messages.at(-1).method,"model/list")
+  await f.reply({data:[{model:"reserve"}]})
+  const request = f.messages.at(-1)
+  assert.equal(request.method,"turn/start")
+  assert.equal(request.params.model,"reserve")
+  assert.equal(request.params.threadId,ids.threadId)
+  assert.equal(request.params.input[0].text,"волна")
+  assert.deepEqual(calls,["reserve"])
+  assert.equal(f.events.filter(e=>e.type==="turn.end").length,0)
+  await f.reply({turn:{id:ids.turnId}})
+  f.notify("item/completed",{...ids,item:user})
+  f.finish()
+  await f.reply({data:[full]})
+  assert.equal(f.events.at(-1).type,"turn.end")
+  assert.equal(f.messages.filter(m=>m.method==="turn/start").length,2)
+})
+
+test("пауза во время проверки резерва не выдаёт задание повторно",async t => {
+  let allowed = true
+  const f = await guarded(t,{verifiedFallback:"reserve",canReserve:()=>allowed})
+  f.finish()
+  await f.reply({data:[full]})
+  allowed = false
+  await f.reply({data:[{model:"reserve"}]})
+  assert.equal(f.events.at(-1).ok,false)
+  assert.equal(f.messages.filter(m=>m.method==="turn/start").length,1)
+})
+
+test("подготовка беседы без хода открывает один поток и принимает первый доклад", async t => {
+  const {messages, events, reply, agent} = fixture(t)
+  const ready = agent.sessionReady()
+  await reply({})
+  assert.equal(messages.at(-1).method, "thread/start")
+  await reply({thread:{id:"hub"}})
+  assert.equal(await ready, "hub")
+  assert.equal(events.filter(x=>x.type==="session").length, 1)
+  assert.equal(messages.filter(m=>m.method==="turn/start").length, 0)
+  agent.send("Согласовать тип")
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(messages.at(-1).method,"turn/start")
+  assert.equal(messages.at(-1).params.threadId,"hub")
+  await reply({turn:{id:"first"}})
+})
+
+test("нет записи пустой беседы — новая сессия без истории и без хода модели", async t => {
+  const { messages, events, reply, reject, agent } = fixture(t, { resume: "old" })
+  await reply({})
+  await reject("thread not found")
+  await reply({ thread: { id: "fresh" } })
+  assert.equal(await agent.sessionReady(), "fresh")
+  assert.equal(events.find(e => e.type === "session").replaced, true)
+  assert.deepEqual(messages.map(m => m.method), ["initialize", "initialized", "thread/resume", "thread/start"])
+})
+
+test("разведка: отдельное решение только по команде в корне без сетевых и дополнительных прав", async t => {
+  const {events,notify,reply,agent} = fixture(t,{readOnly:true,sandbox:"read-only"})
+  agent.send("чтение")
+  await reply({})
+  await reply({thread:{id:"a"}})
+  await reply({turn:{id:"b"}})
+  let id = 100
+  for (const opts of [{},{cwd:"/"},{permissions:{}},{networkApprovalContext:{}},{additionalPermissions:{}},{kind:"writeStdin"},{proposedNetworkPolicyAmendments:[{}]}]) {
+    notify("item/commandExecution/requestApproval",{kind:"command",command:"cat a.ts",cwd:"/tmp",proposedExecpolicyAmendment:["cat"],...opts},id++)
+    const e = events.at(-1)
+    assert.equal(e.manual,true)
+    assert.equal(!!e.input.localReadCandidate,!Object.keys(opts).length)
+    agent.answerPermission(e.id,{allow:false})
+  }
 })

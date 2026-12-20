@@ -49,3 +49,28 @@ export async function reviewRound({ previous, full, next, run, cancelled }) {
         return { ...await run(full), reset: true };
     return r;
 }
+
+// Документы входят в проверяемый снимок и в его разницу, а не в границу сеанса.
+// Для ранее созданного профиля сверяем старый ключ с документами его собственного прогона.
+export function auditSession(t, br, scope, strict, base, rv, model, prior) {
+    const key = sessionKey(t, br, digest(JSON.stringify([scope,strict,base])), rv, model);
+    const old = prior?.reviewSessions?.[rv.name];
+    // При изменении плана передадим его и правила целиком. База и привязка роли обязательны.
+    const replan = !!prior?.reviewScope && prior.reviewScope !== scope && prior.audit?.base === base;
+    const original = replan ? prior.reviewScope : scope;
+    const before = sessionKey(t, br, digest(JSON.stringify([original,strict,base])), rv, model);
+    const legacy = old && sessionKey(t, br, digest(JSON.stringify([original,prior.reviewDocs,strict,base])), rv, model);
+    const candidate = old && (old.key === before || old.key === legacy) ? old : null;
+    return { key, candidate, replan, profile: candidate?.profile || candidate?.key || key };
+}
+
+// У Codex вход включает кеш. Сравниваем только измеренный новый вход одного голоса на той же волне.
+export function expensiveResume(events, {tree, wave, role, model, jobId}) {
+    const calls = events.filter(e => e.type === "agent.service" && e.key === tree && e.wave === wave &&
+        e.purpose === "review-" + role && e.runtime === "codex" && e.model === model && e.ok && e.measured &&
+        Number.isSafeInteger(e.in) && Number.isSafeInteger(e.cr) && e.in >= e.cr && e.cr >= 0);
+    const i = calls.findLastIndex(e => e.jobId === jobId);
+    if (i < 0 || !calls[i].continued) return false;
+    const full = calls.slice(0,i).findLast(e => e.continued === false && !e.clean);
+    return !!full && full.in > full.cr && calls[i].in - calls[i].cr > full.in - full.cr;
+}

@@ -81,6 +81,7 @@ export function setTrainPresets(key, list, wave = "") {
     trainCur.set(key, v);
     if (wave)
         trainWave.set(key, wave);
+    else trainWave.delete(key);
     if (key in PRESETS)
         PRESETS[key] = v;
 }

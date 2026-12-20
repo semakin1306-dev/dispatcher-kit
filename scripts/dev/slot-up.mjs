@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { MAIN, PROJECT, WT, fwd, loadEpics } from "./slots.mjs";
 import { loadProjectCode } from "./project.mjs";
 import { sparseCone, sparseNote, sparseWanted } from "./dashboard/sparse-rules.mjs";
+import { dependencyBase } from "./dashboard/slot-rules.mjs";
 import { slotPolicy } from "./areas.mjs";
 import { installSlotHooks } from "./hooks/commit-msg.mjs";
 import { runtime } from "./runtimes/index.mjs";
@@ -203,6 +204,15 @@ async function main() {
         die(`нет ссылки ${base}`);
     const branchExists = git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], mainRepo).status === 0;
     const fresh = !(exists && o.flags.has("reuse"));
+    if (fresh && !branchExists && !o.vals.from && !rec.train && rec.after?.length) {
+        const epic = loadEpics().epics.find(e => e.slots?.some(s => s.slot === slot));
+        const branches = rec.after.map(key => epic?.slots.find(s => s.slot === key)?.branch);
+        const tip = dependencyBase(base,branches,args => git(args,mainRepo));
+        if (tip) {
+            base = tip;
+            console.log("База слота с учётом зависимостей " + rec.after.join(", ") + " — " + tip.slice(0,12));
+        } else console.log("Единой базы зависимостей пока нет. Перед проверкой контракта нужна синхронизация.");
+    }
     const sp = fresh ? sparsePlan(o, rec, mainRepo, branchExists ? branch : base) : { cone: null, why: "папка уже есть — выкладку не трогаю" };
     const addArgs = [...(sp.cone ? ["worktree", "add", "--no-checkout"] : ["worktree", "add"]), ...(branchExists ? [slotDir, branch] : ["-b", branch, slotDir, base])];
     if (dry) {

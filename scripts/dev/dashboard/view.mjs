@@ -10,7 +10,7 @@ import { jobList } from "./jobs.mjs";
 import { agentPublic } from "./agents.mjs";
 import { PRESETS } from "./trees.mjs";
 import { failAdvice } from "./relay.mjs";
-import { conflictNext } from "./sync-rules.mjs";
+import { conflictNext, dependencyWait } from "./sync-rules.mjs";
 import { prepNext } from "./slot-rules.mjs";
 import { trainNext, wagonStation } from "./train-rules.mjs";
 import { mergeWaitView } from "./merge-wait.mjs";
@@ -102,6 +102,12 @@ export function noCodeText(t, ag) {
 
 export function nextStep(t, st, ag, far) {
     if (ag?.pending) return { kind: "warn", text: "Агент ждёт вашего разрешения. Откройте запрос в чате слота." };
+    if (t.readOnly && t.exists) {
+        if (ag?.busy) return { kind: "info", text: "Слот изучает код, ждём отчёт" };
+        if (ag?.last?.ok === false) return { kind: "warn", text: "Разведка прервана. Подробности в чате слота" };
+        if (ag?.last?.ok === true) return { kind: "done", text: "Разведка завершена. Отчёт в чате слота" };
+        return { kind: "info", text: ag?.hasLast ? "Есть история разведки. Проверьте чат слота" : "Разведка ждёт запуска" };
+    }
     const cur = st[far + 1], presets = t.presets || PRESETS[t.key] || [];
     const tests = presets.length ? presets.map((p) => lastJobIn(t.key, p.task, p.input || "")) : gateIds().map((id) => lastJobIn(t.key, id, null));
     const adv = (j) => {
@@ -135,6 +141,8 @@ export function nextStep(t, st, ag, far) {
         return { kind: "info", text: "Агент пишет код — сборку и тесты автопоезд запустит сам, когда он допишет" };
     if (active)
         return { kind: "info", text: "Идут или ждут запуски этого слота" };
+    if (!t.readOnly && !t.verdict?.merged && dependencyWait(t))
+        return { kind:"info",text:dependencyWait(t),...(t.deps?.some(d=>d.merged && !d.present) ? {act:"slotsync"} : {}) };
     if (!t.readOnly && !t.ahead && !t.dirtyTracked && !t.dirtyUntracked && !(t.verdict && t.verdict.merged)) {
         return { kind: "info", text: noCodeText(t, ag) };
     }
@@ -321,10 +329,17 @@ export function wagonsView(t, st, far) {
         ...wagonStation(w, { tree: t.wagon || "", issued: t.issued || "", cur, committed, stages: st, stand: (t.standWaves || []).includes(w.wave), prod: prodDone && i < ti }) }));
 }
 
+// При перезапуске процесса остаются журнал и идентификатор сессии, но нет живого lastTurn.
+export function reconStatus(t, ag, last) {
+    if (!t.readOnly || ag.last || ag.running || !ag.hasLast || !last?.wave || last.at < ag.lastAt ||
+        last.wave.toLowerCase() !== t.wave?.toLowerCase()) return ag;
+    return { ...ag, last };
+}
+
 export function treeView(t, ctx) {
     if (t.kind !== "slot")
         return { cur: null, next: null, group: null, readyStg: false };
-    const ag = agentPublic(t.key);
+    const ag = reconStatus(t, agentPublic(t.key), ctx.usage?.[t.key]?.lastTurn);
     if (!t.exists)
         return { cur: null, next: { kind: "info", text: "папка слота готовится" }, group: slotGroup(t, ag, null, ctx), readyStg: false };
     const st = stagesView(t, ag), far = farOf(st, t, ag);

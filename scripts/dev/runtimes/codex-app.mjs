@@ -142,10 +142,46 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     const name = cmd ? "Команда Codex" : file ? "Изменение файлов Codex" : "Дополнительные права Codex"
     const input = { files, command: policyCommand(p, opts.cwd), commandActions:p.commandActions, description: p.reason, path,
       text: JSON.stringify({ files, command: p.command, reason: p.reason, path, permissions: p.permissions, network: p.networkApprovalContext }) }
+    // Предложение запомнить префикс не принимаем. Ответ accept ниже действует только на одну команду.
+    if (cmd && opts.readOnly && opts.sandbox === "read-only") {
+      input.localReadCandidate = p.kind === "command" && !!p.cwd && p.cwd === opts.cwd &&
+        !p.networkApprovalContext && !p.proposedNetworkPolicyAmendments?.length && !p.permissions && !p.additionalPermissions && !p.grantRoot
+    }
     const auto = opts.sandbox === "workspace-write"
     const kind = auto && cmd && p.command && (!p.cwd || p.cwd === opts.cwd) && !p.networkApprovalContext ? "bash" : auto && file && (path || files) && !p.grantRoot ? "edit" : "other"
     emit({ type: "permission", id, name, kind, input, manual: kind === "other" })
   }
+  async function available(nextModel, cancelled) {
+    let cursor
+    for (let page = 0; page < 10; page++) {
+      const r = await rpc.request("model/list",{limit:100,includeHidden:false,...(cursor ? {cursor} : {})})
+      if (cancelled()) throw Error("Состояние Codex изменилось")
+      if (r.data.some(x => !x.hidden && x.model === nextModel)) return
+      cursor = r.nextCursor
+      if (!cursor) break
+    }
+    throw Error("Резервная модель не найдена в каталоге Codex")
+  }
+
+  // Повторяем только подтверждённый отказ до первого действия в той же сессии.
+  async function reserveTurn(t) {
+    const next = opts.verifiedFallback
+    if (!next || next === model || t.plan || t.reserved || !opts.canReserve?.()) return false
+    const cancelled = () => {
+      const q = quotaState(null)
+      return dead || stopped || active !== t || t.cancel || t.acted || !!queue.length ||
+        !opts.canReserve?.() || (!q?.stale && q?.windows?.some(w => w.left <= 0))
+    }
+    if (cancelled()) return false
+    await available(next, cancelled)
+    if (cancelled()) return false
+    model = next
+    active = null
+    send(t.prompt, {reserved:true})
+    opts.onReserve?.(next)
+    return true
+  }
+
   function notify(m) {
     const p = m.params || {}, item = p.item
     if (m.id != null) {
@@ -197,10 +233,14 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
       if (opts.guardAttempts && t.user && !t.acted && !t.cancel && t.refusal && p.turn.status === "failed" &&
           !queue.length && refusalCode(p.turn.error) === t.refusal && p.turn.items?.every(x => x.type === "userMessage")) {
         t.verifying = true
-        rpc.request("thread/turns/list",{threadId:thread,limit:1,itemsView:"full"}).then(r => {
+        rpc.request("thread/turns/list",{threadId:thread,limit:1,itemsView:"full"}).then(async r => {
           if (active !== t) return
           const verified = !stopped && !dead && !queue.length && confirmedRefusal(r?.data?.[0],t)
-          end(false,t.cancel ? "cancelled" : p.turn.error.message,verified)
+          if (verified && opts.verifiedFallback) {
+            try { if (await reserveTurn(t)) return }
+            catch (e) { if (active === t) return end(false,t.cancel ? "cancelled" : e.message,verified) }
+          }
+          if (active === t) end(false,t.cancel ? "cancelled" : p.turn.error.message,verified)
         }).catch(() => { if (active === t) end(false,"Не удалось сверить историю хода Codex") })
         return
       }
@@ -259,14 +299,16 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
       }
     }
     if (dead || stopped) return
+    const replaced = Boolean(opts.resume && !result)
     if (!result) result = await rpc.request("thread/start", args)
+    if (!result?.thread?.id) throw Error("Codex не подтвердил идентификатор беседы")
     if (feature("routes") && model && result.model && result.model !== model)
       throw Error("Codex вернул другую модель "+result.model+" вместо "+model)
     resultModel = result.model
     thread = result.thread.id
     if (!model) model = result.model
     history.setId(thread)
-    emit({ type: "session", id: thread, model: result.model || model })
+    emit({ type: "session", id: thread, model: result.model || model, ...(replaced ? { replaced: true } : {}) })
   }).catch(fail)
   function interrupt(t) {
     if (!t || t.cancel) return
@@ -274,13 +316,13 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     if (t.id) t.interruptSent = rpc.request("turn/interrupt", { threadId: thread, turnId: t.id }).catch(err => { if (active === t) fail(err) })
   }
   let restoreSandbox = false
-  function send(text, { plan = false } = {}) {
+  function send(text, { plan = false, reserved = false } = {}) {
     if (plan && (active || queue.length)) throw new Error("для плана коммита нужен свободный агент")
     if (dead || stopped) throw new Error("Codex остановлен")
     if (active) { queue.push(text); return }
     const prompt = [...queue.splice(0), text].join("\n\n")
-    const t = active = { at: Date.now(), usage: {}, live: new Set(), paths: new Map(), model, prompt }
-    history.write({ type: "user", text: prompt })
+    const t = active = { at: Date.now(), usage: {}, live: new Set(), paths: new Map(), model, prompt, plan, reserved }
+    if (!reserved) history.write({ type: "user", text: prompt })
     ready.then(async () => {
       if (dead || stopped || active !== t) return
       if (t.cancel) return end(false, "cancelled")
@@ -313,21 +355,22 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     }).catch(fail)
   }
   return {
+    // Подготовка беседы без turn/start. Ошибка инициализации не означает доставку сообщения.
+    async sessionReady() {
+      await ready
+      if (!thread || stopped || dead) throw Error("Беседа Codex не открылась")
+      return thread
+    },
     proc: rpc.proc, send, queued: () => queue.length, setModel(m) { model = m }, interrupt() { interrupt(active) },
     // В App Server модель передаётся непосредственно в turn/start. Сначала проверяем каталог текущего провайдера.
     async confirmModel(nextModel, cancelled = () => false) {
       await ready
       if (!nextModel || nextModel === model || active || queue.length || dead || stopped) throw Error("Смена модели Codex недоступна")
       const before = model
-      let cursor
-      for (let page = 0; page < 10; page++) {
-        const r = await rpc.request("model/list",{limit:100,includeHidden:false,...(cursor ? {cursor} : {})})
-        if (cancelled() || dead || stopped || active || queue.length || before !== model) throw Error("Состояние Codex изменилось")
-        if (r.data.some(x => !x.hidden && x.model === nextModel)) { model = nextModel; return }
-        cursor = r.nextCursor
-        if (!cursor) break
-      }
-      throw Error("Резервная модель не найдена в каталоге Codex")
+      const changed = () => cancelled() || dead || stopped || active || queue.length || before !== model
+      await available(nextModel, changed)
+      if (changed()) throw Error("Состояние Codex изменилось")
+      model = nextModel
     },
     kill() {
       if (stopped || dead) return

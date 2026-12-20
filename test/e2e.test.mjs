@@ -210,6 +210,10 @@ test("сквозной прогон: настройка → сервер → э�
     assert.equal(r.code, 200, JSON.stringify(r.body))
     const dir = path.join(TMP, "toy-wt", slot)
     await until("файл от агента", async () => fs.existsSync(path.join(dir, "apps", "api", "sub.mjs")), 30000)
+    await until("оркестратор готов без приветственного хода", async () => {
+      const hub = (await state()).agents.orchestrator
+      return hub?.running && !hub.busy && !hub.last
+    }, 10000)
     await until("агент закончил ход", async () => { const s = await state(); const a = s.agents[slot]; return a && !a.busy })
     const journal = fs.readFileSync(ENV.FAKE_CLAUDE_LOG,"utf8")
     assert.equal(journal.split("model fake-reserve").length - 1,1)

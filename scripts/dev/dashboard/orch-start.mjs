@@ -11,12 +11,6 @@ export function startBrief(e, reason) {
   return prompt("orch-start",{event:reason==="resume"?"Эпик возобновлён":"Эпик запущен",epic:e.id,slots:rows.join("\n")})
 }
 
-export function scenarioNotice(rows) {
-  const states = rows.filter(r=>r?.wave).map(r=>r.wave+" — "+(r.approved ? "подтверждён" : r.body ? "ждёт подтверждения" : "сценарий не заполнен"))
-  if (!states.length) return ""
-  return "\n\n"+prompt("scenario-status",{states:states.join("\n")})
-}
-
 // Снимок при подключении не запускает повторные ходы действующих эпиков.
 export function createOrchStart({list, blocked, ensure, send, log, now=Date.now}) {
   const snapshot = () => new Map(list().map(e=>[e.id,phase(e)]))
@@ -54,4 +48,24 @@ let observer
 export function observeStarts(scan) { observer=scan }
 export function epicStateChanged() {
   if(observer) Promise.resolve().then(observer).catch(e=>console.error("Старт оркестратора",e.message))
+}
+
+// Слоты одного эпика разделяют запуск. Подготовка не пишет в чат и не расходует ход.
+export function prepareSessions({ensure, blocked, log}) {
+  const opening = new Map()
+  return function prepare(key) {
+    if (!key || blocked(key)) return
+    if (opening.has(key)) return opening.get(key)
+    const work = Promise.resolve().then(async () => {
+      if (blocked(key)) return
+      const a = await ensure(key)
+      await a.rt?.sessionReady?.()
+      if (a.dead || a.stopping) throw Error("Оркестратор остановлен")
+      if (!a.turnAt && !a.busy && !a.lastTurn) a.preparedOnly = true
+      log("orch.prepared", {key, session: !!a.sessionId})
+    }).catch(e => log("orch.prepare.failed", {key, why: String(e.message).slice(0,200)}))
+      .finally(() => opening.delete(key))
+    opening.set(key,work)
+    return work
+  }
 }

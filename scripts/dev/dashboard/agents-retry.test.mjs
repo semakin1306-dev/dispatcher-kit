@@ -99,3 +99,11 @@ test("два запроса запуска делят одну попытку, �
     assert.notEqual(next, first);
     await assert.rejects(next, /сухой режим/);
 });
+
+test("после перезапуска восстанавливаем размер контекста только у прежней сессии", () => {
+    const saved = { id: "s1", ctxTok: 142162 };
+    assert.equal(A.resumedContext(saved, "s1"), 142162);
+    for (const id of ["s2", null, undefined]) assert.equal(A.resumedContext(saved, id), 0);
+    for (const ctxTok of [undefined, -1, "123", Infinity]) assert.equal(A.resumedContext({ id: "s1", ctxTok }, "s1"), 0);
+    assert.equal(A.resumedContext(undefined, "s1"), 0);
+});

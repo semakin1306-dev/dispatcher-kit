@@ -2,8 +2,9 @@
 // workflow-status.mjs — шаблон эпика: у каждой волны исполнитель, проверяющий, управляющий и тесты. Только чтение.
 //   node scripts/dev/workflow-status.mjs [--epic <id>] [--all] [--json]
 import "./select-project.mjs";
-import { loadEpics, orchOf } from "./slots.mjs";
-import { TEMPLATES, workflowRows, workflowSummary } from "./dashboard/workflow-rules.mjs";
+import { workflowPlanRows } from "./dashboard/workflow-plans.mjs";
+import { loadEpics } from "./slots.mjs";
+import { TEMPLATES, workflowSummary } from "./dashboard/workflow-rules.mjs";
 
 const argv = process.argv.slice(2);
 const val = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : ""; };
@@ -11,8 +12,7 @@ const json = argv.includes("--json"), all = argv.includes("--all") || !val("--ep
 const reg = loadEpics();
 const epics = (reg.epics || []).filter((e) => all || e.id === val("--epic"));
 const out = epics.map((e) => {
-    const presets = Object.fromEntries((e.slots || []).map((s) => [s.slot, s.presets || []]));
-    const rows = workflowRows({ epic: e, slots: e.slots || [], presets, hasOrch: !!orchOf(e) });
+    const rows = workflowPlanRows(e);
     return { id: e.id, title: e.title || e.id, status: e.status || "", summary: workflowSummary(rows), rows };
 });
 if (json) {

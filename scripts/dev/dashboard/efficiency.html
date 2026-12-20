@@ -40,7 +40,7 @@ async function refresh(){
  const data=await request("/api/efficiency")
  el("error").textContent=""
  rows=data.rows
- el("status").textContent=(data.dry?"Сухой режим · ":"")+"Неподтверждённых сценариев "+data.scenarios.filter(s=>!s.approved&&!s.preview&&!s.paused).length+" · Задержек "+data.slow.length
+ el("status").textContent=(data.dry?"Сухой режим · ":"")+"Задержек "+data.slow.length
  for(const [i,k] of ["a","b"].entries()){
   const sel=el(k),value=sel.value;sel.replaceChildren()
   for(const r of rows)add(sel,"option",r.id).value=r.id
@@ -50,19 +50,21 @@ async function refresh(){
  compare()
  const slow=el("slow"),plans=el("plans");slow.replaceChildren();plans.replaceChildren()
  if(data.slow.length)add(slow,"h2","Проверить задержки")
- for(const j of data.slow)add(slow,"p",[j.id,j.tree,j.task,Math.floor(j.seconds/60)+" мин",j.why].join(" · "))
- if(data.scenarios.length)add(plans,"h2","Сценарии до начала разработки")
+ for(const j of data.slow){
+   const line=document.createElement("p")
+   line.textContent=[j.id,j.tree,j.task,Math.floor(j.seconds/60)+" мин",j.why].join(" · ")
+   if(j.urgent){line.style.color="#ff988e";line.prepend("Долго в очереди · ")}
+   slow.append(line)
+ }
+ if(data.scenarios.length)add(plans,"h2","Сценарии волн")
  for(const s of data.scenarios){
   const card=add(plans,"article","")
   if(location.hash.toUpperCase()==="#"+encodeURIComponent(s.wave).toUpperCase())requestAnimationFrame(()=>card.scrollIntoView({block:"center"}))
   add(card,"strong",[s.epic,s.key,s.wave].filter(Boolean).join(" · "))
-  if(!s.body){add(card,"p","Оркестратору нужно заполнить блок dispatcher-scenario в плане волны.");continue}
+  if(!s.body){add(card,"p","В плане нет описания сценария.");continue}
   const dl=add(card,"dl","")
   for(const [k,v] of Object.entries({actor:"Кто",input:"Пример",action:"Действие",result:"Ожидаемый результат"})){add(dl,"dt",v);add(dl,"dd",s.body[k])}
-  if(s.preview||s.paused){add(card,"small",s.paused?"Эпик на паузе. Подтверждение доступно после возобновления и выдачи волны.":"Просмотр плана. Подтверждение доступно только для текущей волны.");continue}
-  if(s.approved){add(card,"small","Подтверждено. Можно выдавать задачу.");continue}
-  const btn=add(card,"button","Подтвердить сценарий");btn.disabled=data.dry
-  btn.onclick=async()=>{btn.disabled=true;try{await request("/api/efficiency/approve",{method:"POST",headers:{"content-type":"application/json","x-dash-token":document.querySelector('meta[name="dash-token"]').content},body:JSON.stringify({key:s.key,stamp:s.stamp})});await refresh()}catch(e){el("error").textContent=e.message;btn.disabled=false}}
+  if(s.preview||s.paused)add(card,"small",s.paused?"Эпик на паузе":"Следующая волна")
  }
  }catch(e){el("error").textContent=e.message}
 }

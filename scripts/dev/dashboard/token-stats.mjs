@@ -34,6 +34,8 @@ export function tokenStatsOf(events, now = Date.now(), days = TOKEN_WINDOW_DAYS)
             if (!e.measured) s.unknown++;
             s.tokens += tokens;
         } else {
+            if (e.wave && typeof e.ok === "boolean" && (!r.lastTurn || r.lastTurn.at < e.at))
+                r.lastTurn = { at: e.at, wave: e.wave, ok: e.ok };
             r.turns++;
             total.turns++;
         }
@@ -77,6 +79,7 @@ export function economyOf(events) {
     const actions = new Map(), resolved = new Set();
     const decisions = new Map(), sessions = new Map(), findings = new Map(), wakes = new Map(), calls = [];
     const repeated = row(), idle = row();
+    const cache = {read:0, written:0, input:0, percent:null};
     let reads = 0, rereads = 0, observed = 0;
     for (const e of events) {
         if (e.type === "review.verdict") for (const id of e.resolved || []) resolved.add(id);
@@ -113,6 +116,11 @@ export function economyOf(events) {
         function bump(map, key) {
             if (!map.has(key)) map.set(key, row());
             add(map.get(key));
+        }
+        if (e.measured !== false) {
+            cache.read += p.cr;
+            cache.written += p.cw;
+            cache.input += p.in + p.cr + p.cw;
         }
         add(total);
         bump(reasons, reason);
@@ -151,7 +159,8 @@ export function economyOf(events) {
     calls.sort((a,b) => b.fresh - a.fresh);
     let half = 0, sum = 0;
     while (half < calls.length && sum < total.fresh / 2) sum += calls[half++].fresh;
-    return { total, counts, half, top: calls.slice(0, 10), reads, rereads, observed, idle, repeated,
+    if (cache.input) cache.percent = Math.round(100 * cache.read / cache.input);
+    return { total, cache, counts, half, top: calls.slice(0, 10), reads, rereads, observed, idle, repeated,
         decisions: sorted(decisions), wakes: sorted(wakes), sessions: sorted(sessions),
         findings: [...findings.values()].sort((a,b) => b.fresh - a.fresh),
         reasons: sorted(reasons), waves: sorted(waves), contexts: sorted(contexts) };

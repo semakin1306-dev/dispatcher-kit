@@ -131,6 +131,41 @@ export function failedFilesOf(text, cfg) {
     return files.size && files.size <= max ? [...files].sort() : null;
 }
 
+// Переносим только целые части одного неизменного каталога на том же коммите.
+// Повтор по нескольким файлам сам по себе не доказывает прохождение всей части.
+export function sameCatalog(prev, run) {
+    return !!(prev && run.sha && prev.sha === run.sha && run.rerunOf === prev.id &&
+        run.configId && prev.configId === run.configId && prev.status === "done" &&
+        (!prev.rerunOf || prev.coverage) && prev.order?.length);
+}
+
+export function carryParts(prev, run, jobs) {
+    if (!sameCatalog(prev,run)) return null;
+    const all = prev.coverage?.all || prev.order;
+    const required = new Set(run.order);
+    if (!required.size || required.size !== run.order.length || new Set(all).size !== all.length ||
+        Object.keys(prev.parts).length !== prev.order.length || Object.keys(run.parts).length !== required.size) return null;
+    const inherited = {...prev.coverage?.inherited};
+    for (const id of prev.order) {
+        const part = prev.parts[id];
+        if (!part || part.narrow || !all.includes(id)) return null;
+        const {status, job} = partState(part,jobs);
+        if (status === "ok" && job.id && !job.cancelled && !job.dry && !job.infra && !job.envFail) inherited[id] = job.id;
+        else if (!required.delete(id) || !run.parts[id] || run.parts[id].narrow ||
+            (run.parts[id].input || id) !== (part.input || id)) return null;
+    }
+    if (required.size || !all.every(id => Object.hasOwn(inherited,id) !== run.order.includes(id))) return null;
+    return {all, inherited};
+}
+
+function validCoverage(run) {
+    const {all,inherited} = run.coverage || {};
+    if (!Array.isArray(all) || !inherited || !Array.isArray(run.order) || !run.configId ||
+        new Set(all).size !== all.length || all.length !== run.order.length + Object.keys(inherited).length) return false;
+    return all.every(id => Object.hasOwn(inherited,id)
+        ? !!inherited[id] && !run.order.includes(id) : run.order.includes(id) && !!run.parts[id] && !run.parts[id].narrow);
+}
+
 /** Сводка прогона для линии staging и страницы: { id, sha, status, ok, fail, skipped, notrun, running, total, ... }. */
 export function summarize(run, jobsById) {
     if (!run)
@@ -141,9 +176,12 @@ export function summarize(run, jobsById) {
     const pausedParts = n(["paused"]);
     const notrun = st.length - running - ok - fail - skipped - pausedParts;
     const status = run.status === "cancelled" ? "cancelled" : running || run.paused ? "running" : "done";
-    const outcome = status !== "done" ? status : fail ? "failed" : notrun || skipped || !ok ? "incomplete" : run.rerunOf ? "partial" : "passed";
+    const incomplete = run.order && (run.order.length !== st.length || new Set(run.order).size !== st.length || run.order.some(id => !Object.hasOwn(run.parts,id)));
+    const full = !run.rerunOf || validCoverage(run);
+    const outcome = status !== "done" ? status : fail ? "failed" : notrun || skipped || pausedParts || incomplete || !ok ? "incomplete" : !full ? "partial" : "passed";
     return {
         ...(run.paused ? { paused: true, pausedParts, draining: running > 0 } : {}),
+        ...(run.coverage && full ? { coveredTotal: run.coverage.all.length, inherited: Object.keys(run.coverage.inherited).length } : {}),
         outcome, completed: status === "done", passed: outcome === "passed",
         id: run.id, sha: run.sha, subject: run.subject || "", status, prepOnly: false,
         ok, fail, skipped, notrun, running, total: st.length, startedAt: run.startedAt, endedAt: run.endedAt || null, by: run.by || "",

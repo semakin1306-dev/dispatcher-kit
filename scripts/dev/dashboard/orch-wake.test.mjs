@@ -36,10 +36,10 @@ describe("orchWake — будить или копить (на настоящих
             "[Диспетчерская] Влив П2 на паузе: регресс красный на этом коде. Слово владельца в силе до 22:28",
             "[Диспетчерская] Ожидание влива снято: П2 — ветка вливается в staging без конфликтов (конфликтуют со staging (1): a.ts)",
             "Новая сессия оркестратора эпика «demo-epic»: прошлая разрослась",
-            "[Диспетчерская] «ПРОГНАТЬ П4»: поставлено: lint; не понял: api-test (у «api-test» нужен набор: api-test=…)",
-            A.IDLE_NUDGE_TEXT])
+            "[Диспетчерская] «ПРОГНАТЬ П4»: поставлено: lint; не понял: api-test (у «api-test» нужен набор: api-test=…)"])
             assert.equal(wake(t).wake, true, t.slice(0, 60));
     });
+    test("один простой не будит", () => assert.equal(wake(A.IDLE_NUDGE_TEXT).wake, false));
     test("незнакомое (слово владельца, окно диспетчерской, итоги приёмки) — будит", () => {
         assert.equal(wake("п2 почему застрял, тест не поичнились или что там?").wake, true);
         assert.equal(wake("[Диспетчерская] Итоги автоприёмки demo-epic на стенде 18.11 (прогон j4643)").wake, true);
@@ -139,10 +139,9 @@ describe("журнал эпика: что будило оркестратора 
     const evs = fs.readFileSync(new URL("./fixtures/events-demo-epic-evening.jsonl", import.meta.url), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const r = L.orchTurnsReplay(evs);
     const hhmm = (at) => new Date(at + 3 * 3600e3).toISOString().slice(11, 16);
-    test("толчки 18:26 и 19:26 после «ждём: …» в 17:26 сняты (пустые ходы по 0,27 млн); 17:26 — был (после 17:13 работали прогоны)", () => {
-        const rows = r.rows.map((x) => hhmm(x.at) + (x.cut ? " снят" : "") + (x.act === false ? " пустой" : ""));
-        assert.deepEqual(rows.filter((x) => /снят/.test(x)), ["18:26 снят пустой", "19:26 снят пустой"]);
-        assert.ok(rows.includes("17:26 пустой"), rows.join(", "));
+    test("все три общих обхода пустые, станциям они не нужны", () => {
+        assert.deepEqual(r.rows.filter(x => x.cut).map(x => hhmm(x.at)), ["17:26", "18:26", "19:26"]);
+        assert.equal(r.cutEmptyCr, 810000);
         assert.equal(r.cutActed.length, 0, "ни одного хода с действием правило не сняло");
         assert.ok(r.cutEmptyCr > 500e3);
     });

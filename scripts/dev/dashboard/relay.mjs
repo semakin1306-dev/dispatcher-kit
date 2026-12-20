@@ -1,4 +1,4 @@
-import { requireScenario } from "./efficiency-store.mjs";
+import { limitUntil } from "./balancer.mjs";
 import { factory } from "../factory.mjs";
 import { protect, guardedPath } from "./audit-tree.mjs";
 import { digestKey, lookup } from "./attempts.mjs";
@@ -30,7 +30,7 @@ import { EPIC_CLI, PROJECT, fwd, loadEpics, saveEpics } from "../slots.mjs";
 import {
     MERGE_LABEL,
     ORCH_GATHER_MS,
-    SLOT_ASKS_RE,
+    needsCoordination,
     blockTargetTag,
     factsDelta,
     guardViolations,
@@ -65,7 +65,7 @@ import {
     agentSession,
     agents,
     deliver,
-    ensureAgent, scenarioFor,
+    ensureAgent, slotFileTask,
     genSlotPrompt,
     holdForOrch,
     holdSlotNotice,
@@ -80,7 +80,7 @@ import {
     turnEdits,
 } from "./agents.mjs";
 import { shardApi } from "./shard.mjs";
-import { slotAlreadyStarted, firstSlotWait, relayToSlot, rerunByChain, slotIdleNudge, slotIdleText, startHeldByStub } from "./slot-rules.mjs";
+import { distinctReruns, slotAlreadyStarted, firstSlotWait, relayToSlot, rerunByChain, slotIdleNudge, slotIdleText, startHeldByStub } from "./slot-rules.mjs";
 import { slotLimitError } from "./agent-places.mjs";
 import { autoChain, autoTrainActive, autoTrainOffFor, nextHint, runTask } from "./autochain.mjs";
 import { commitPlan, fileStamp, writeSlotCommit } from "./native-commit.mjs";
@@ -91,7 +91,7 @@ import { naAdvice } from "./na-rules.mjs";
 import { PRESETS, TREES, epicOfKey, epicSlots, isOrch, orchKey, orchOfKey, trainWaveOf, treeByKey, viewEpic } from "./trees.mjs";
 import { DIST_TASKS, SPEC_FILE_RE, codeFp, jobFresh } from "./fingerprint.mjs";
 import { exists, git } from "./git.mjs";
-import { addCard, ibId, inboxCards, keepCards, saveInbox } from "./inbox.mjs";
+import { waitsForOwner, addCard, ibId, inboxCards, keepCards, saveInbox } from "./inbox.mjs";
 import { answersBrief } from "./inbox-rules.mjs";
 import { late } from "./late.mjs";
 import { preflight, recipe, setOrder } from "./pipeline.mjs";
@@ -105,7 +105,7 @@ import { dropSnap, isSyncing, kick, rebuild, rebuildFresh, snapNow } from "./sna
 import { bumpVer } from "./events.mjs";
 import { digestSession } from "./digest-ledger.mjs";
 import { DECISION_HELP, FACTS_RULES_FULL, FACTS_RULES_SHORT, RESULTS_BAD_MAX, VERDICT_WORDS, reportMessage, resultsMessage, slotStateLine } from "./prompt.mjs";
-import { STAGES_FILE, SUMMARY_FILE, afterSlotTurn, markStage, planExists, planFileOf, planIsStubOf, setSummary } from "./stations.mjs";
+import { STAGES_FILE, SUMMARY_FILE, afterSlotTurn, ownerQuestions, markStage, planExists, planFileOf, planIsStubOf, setSummary } from "./stations.mjs";
 import { TASKS, matchAny } from "./tasks.mjs";
 import { enabled } from "./modules.mjs";
 const reviewEnabled = () => enabled("review");
@@ -1174,6 +1174,13 @@ export async function orchAfterBoot({ readSession = readSessionTail, lastAnswer 
 
 // ───────────────────────────── разбор хода агента ─────────────────────────────
 
+// Карточку человеку создаёт afterSlotTurn. Смешанный запрос сохраняет оба маршрута.
+export function onlyOwnerRequest(body) {
+    if (!ownerQuestions(body) || reconStop(body) || slotStatus(body) === "СТОП") return false;
+    const before = body.split(/^[\s>#*_]*вопрос(?:ы)?\s+владельцу[^:\n]{0,40}:/im)[0];
+    return !needsCoordination(before) && !/Координация:|Нужно от оркестратора:|Ответ оркестратору:|ОТВЕТ НУЖЕН/i.test(body);
+}
+
 /**
  * Разбор законченного хода агента: блоки передач → карточки (и автопередача), просьбы о прогонах, команды оркестратора,
  * «ГОТОВО» и вопросы владельцу (stations.mjs), напоминания, сводка, решение «ДАЛЬШЕ: …», правки кода → проверка.
@@ -1188,8 +1195,9 @@ export function inboxAfterTurn(a) {
     }
     if (key === BACKLOG_KEY)
         return backlogAfterTurn(a, text);
-    // Карточки передач от этого агента пересобираются по новому ответу: прежний ответ устарел.
-    keepCards((x) => !(x.kind === "relay" && x.tree === key));
+    // Новый ответ обновляет черновики. Уже принятый в очередь вопрос не теряем при следующем ходе слота.
+    keepCards(x => x.kind !== "relay" || x.tree !== key || x.queued || x.sending || x.waitPrep);
+    let reportSeen = false;
     for (const m of text.matchAll(BLOCK_RE)) {
         const lang = m[1].trim(), body = m[2].trim();
         let to = null;
@@ -1201,20 +1209,21 @@ export function inboxAfterTurn(a) {
         }
         // Доклад слота — первый блок ```text: одна передача на ход. Нужна ли она оркестратору (есть ли для него дело, новое ли
         // это) — решает relayDecision; «ЖДУ» и «Принял» без дела остаются в чате слота.
-        else if (isReportBlock(lang, body) && !inboxCards().some((x) => x.kind === "relay" && x.tree === key)) {
+        else if (!reportSeen && isReportBlock(lang, body)) {
+            reportSeen = true;
+            if (inboxCards().some(x => x.kind === "relay" && x.tree === key && isOrch(x.to) && relayNorm(x.text) === relayNorm(body))) continue;
             const lr = lastRelay.get(key), t = snapNow() && snapNow().trees.find((x) => x.key === key);
             const lastUser = [...a.items].reverse().find((x) => x.t === "user");
+            if (autoTrainActive(key) && !lastUser?.owner && onlyOwnerRequest(body)) {
+                logEvent("relay.skipped", { tree: key, why: "вопрос направлен владельцу" });
+                continue;
+            }
             const decision = DECISION_RE.exec(text.split(/\r?\n/).slice(-6).join("\n"));
             const rd = relayDecision({ body, prev: lr, retry: decision?.[1]?.toUpperCase() === "ПЕРЕПРОГОН", auto: !!t && autoTrainActive(key) && !lastUser?.owner,
                 cur: t ? { fp: t.fp, sha: t.last && t.last.sha } : null, sync: !!lastUser && isSyncAsk(lastUser.text) });
-            if (factory("economy") && rd.relay && t && autoTrainActive(key) && !lastUser?.owner && !decision &&
-                /^\s*(?:СТАТУС\s*:\s*)?ЧАСТИЧНО[.\s—:–-]+(?:запущены проверки|тесты идут|жду проверок|проверки идут)[.!\s]*$/iu.test(body)) {
-                logEvent("relay.skipped",{tree:key,why:"штатное ожидание проверок"});
-                continue;
-            }
             if (rd.hold) {
                 const wave = t.wagon || t.wave || "";
-                holdForOrch(orchOfKey(key), t.tag + " " + wave + " · " + slotStatus(body) + " по докладу слота. Итог проверок отдельно.",
+                holdForOrch(orchOfKey(key), t.tag + " " + wave + " · " + (slotStatus(body) || "ЧАСТИЧНО") + " по докладу слота. Итог проверок отдельно.",
                     { kind: "slot-ready", tree: key, what: wave });
                 logEvent("relay.skipped", { tree: key, why: rd.why });
                 continue;
@@ -1229,7 +1238,8 @@ export function inboxAfterTurn(a) {
             to = treeByKey(orchOfKey(key));
         }
         // Блок уже передан (тот же ответ разбирается повторно) — карточку не заводим.
-        if (to && S.relaySent.includes(relayHash(key, to.key, body)))
+        if (to && (S.relaySent.includes(relayHash(key, to.key, body)) ||
+            inboxCards().some(c => c.kind === "relay" && c.tree === key && c.to === to.key && relayNorm(c.text) === relayNorm(body))))
             to = null;
         if (to) {
             const card = { id: ibId(), kind: "relay", tree: key, to: to.key, toTag: to.tag, text: body, at: Date.now() };
@@ -1261,7 +1271,7 @@ export function inboxAfterTurn(a) {
     }
     // ход слота: «ГОТОВО» — отметка волны и автопоезд, «Вопросы владельцу» — карточка или автоответ (stations.mjs)
     try {
-        afterSlotTurn(key, text);
+        afterSlotTurn(key, text, turn);
     }
     catch (e) {
         console.error("разбор хода слота:", e.message);
@@ -1351,7 +1361,7 @@ export function orchPrimerFacts(orch, a) {
     // Память ответов владельца: новая сессия не должна переспрашивать то, на что ответ уже был (ротация контекста
     // теряла это — одни и те же вопросы задавались заново).
     let answers = [];
-    try { answers = answersBrief(S.ownerAnswers || []); } catch { answers = []; }
+    try { answers = answersBrief((S.ownerAnswers || []).filter(x => ep && x.epic === ep)); } catch { answers = []; }
     return { slots: lines, questions, waits, owner, answers };
 }
 
@@ -1382,7 +1392,7 @@ export async function slotFacts(key, record = true, body = "") {
     if (!t || !t.exists)
         return "";
     // Для адресного согласования достаточно указателя. Не помечаем полный план и diff прочитанными.
-    if (/^Координация:\s*\S/im.test(body) && slotStatus(body) === "ВОПРОС")
+    if (/^(?:Координация|Ответ оркестратору):\s*\S/im.test(body) && slotStatus(body) !== "СТОП" && !reconStop(body))
         return [t.tag, t.wagon || t.wave || t.head, t.branch, t.last?.sha?.slice(0, 10)].filter(Boolean).join(" · ");
     const prev = lastRelay.get(key);
     const v = t.verdict || {}, fwdp = (p) => String(p).replace(/\\/g, "/"), W = VERDICT_WORDS;
@@ -1641,7 +1651,9 @@ export async function applyDecision(a, text, turnId = a.turnId) {
             }
             return note("решение «перепрогон», но упавших прогонов нет");
         }
-        const fp = await codeFp(t.path, true), todo = fails.filter((j) => {
+        const snap = snapNow()?.trees.find(x => x.key === key);
+        const required = [...(snap?.proofChecks || []), ...(PRESETS[key] || [])];
+        const fp = await codeFp(t.path, true), todo = distinctReruns(fails, required).filter((j) => {
             const g = key + "|" + j.task + "|" + (j.input || "");
             if (j.fpEnd === fp && rerunGuard.get(g) === fp)
                 return false;
@@ -1669,14 +1681,22 @@ export async function applyDecision(a, text, turnId = a.turnId) {
         const ep = epicOfKey(key), to = word.startsWith("СЛОТУ") ? TREES.find((x) => (x.epic === ep && x.tag === m[2]) || x.key === m[2]) : treeByKey(orchOfKey(key));
         if (!to || to.key === key)
             return note("адресат «" + (m[2] || "") + "» не найден — передайте вручную");
-        // Карточки нет, когда блока не было или relayDecision счёл доклад «нечего передавать». Явное решение агента сильнее
-        // этого фильтра: фильтр отсеивает доклады, которые слот не адресовал, а «ДАЛЬШЕ: ОРКЕСТРАТОРУ» — адресовал. Но уходит
-        // только блок: остальной ответ — рассуждения и пересказ инструментов, и обрезок его конца адресат читал как доклад.
-        let card = inboxCards().find((x) => x.kind === "relay" && x.tree === key);
+        // Не создаём повторно карточку штатного итога, уже обработанного автопоездом.
+        // В ручном режиме и при явной просьбе сохраняем адресную передачу.
+        const body = reportBlockOf(text);
+        let card = inboxCards().find(x => x.kind === "relay" && x.tree === key && relayNorm(x.text) === relayNorm(body));
+        if (card?.queued || card?.sending) return note("доклад уже в очереди");
         if (!card) {
-            const body = reportBlockOf(text);
             if (!body)
                 return noBlock(a, to, note);
+            if (isOrch(to.key) && autoTrainActive(key) && !a.items.findLast(x => x.t === "user")?.owner) {
+                if (onlyOwnerRequest(body)) return note("вопрос направлен владельцу");
+                const rd = relayDecision({ body, auto: true });
+                if (rd.hold || (slotStatus(body) === "ЖДУ" && !needsCoordination(body))) {
+                    noBlockSeen.delete(key);
+                    return note(rd.why);
+                }
+            }
             card = { id: ibId(), kind: "relay", tree: key, text: body, at: Date.now() };
             addCard(card);
         }
@@ -1809,20 +1829,22 @@ function relayWaitPrep(from, to, text, why, until = "когда подготов
 
 /** По таймеру: отправить передачи, ждавшие подготовки слота, когда подготовка кончилась и план заполнен. */
 export function relayAfterPrep() {
-    if (DRY)
+    if (DRY || drainState())
         return;
     for (const x of inboxCards().filter((c) => c.kind === "relay" && c.waitPrep)) {
+        if (pauseRefusalFor(x.to, "передача работы") || pauseRefusalFor(x.tree, "передача работы") || x.retryOpen > Date.now()) continue;
         if (!agentCwd(x.to) || slotPreparing(x.to) || stubHold(x.to) || relayFlight.has(relayHash(x.tree, x.to, x.text)))
             continue;
-        delete x.waitPrep;
-        x.note = "";
-        saveInbox();
-        doRelay(x.tree, x.to, x.text, false, false, x.via).then((r) => {
-            if (r.code >= 400 && r.code !== 409) {
-                x.note = "после подготовки не ушло: " + ((r.body && r.body.error) || r.code) + " — отправьте кнопкой";
-                saveInbox();
-            }
-        }).catch((e) => console.error("передача после подготовки:", e.message));
+        doRelay(x.tree, x.to, x.text, false, false, x.via).then(r => {
+            if (!inboxCards().includes(x) || r.body?.paused || r.body?.already || r.body?.waitPrep) return;
+            delete x.waitPrep;
+            if (r.code >= 400) x.note = "После подготовки не ушло. " + (r.body?.error || r.code);
+            saveInbox();
+        }).catch(e => {
+            x.retryOpen = Date.now() + 60000;
+            x.note = "Повтор через минуту. " + String(e.message).slice(0,160);
+            saveInbox();
+        });
     }
 }
 
@@ -1874,9 +1896,19 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
         if (d.act === "start")
             start = startText;
     }
-    if (!a || a.dead)
-        a = await ensureAgent(to);
-    if (start) {
+    const pendingReset = agentSession(to)?.pausedTurn?.resetAt;
+    const reset = Math.max(limitUntil(a?.limitWindows), pendingReset > Date.now() ? pendingReset : 0);
+    if (!reset && !isOrch(to)) {
+        try {
+            if (!a || a.dead) a = await ensureAgent(to);
+            await a.rt?.sessionReady?.();
+        } catch (e) {
+            return relayWaitPrep(from, to, text, "сессия ещё не открылась", "после восстановления сессии", via);
+        }
+    }
+    if (!reset && start) {
+        if (a.dead || a.stopping || a.busy || drainState() || pauseRefusalFor(to, "старт слота"))
+            return relayWaitPrep(from, to, text, "слот ещё не готов", "после освобождения", via);
         deliver(a, start);
         startOffered.add(to);
         keepCards((x) => !(x.kind === "slotstart" && x.tree === to));
@@ -1899,8 +1931,10 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
             card.queued = Date.now();
         if (gather)
             card.gather = true;
+        delete card.waitPrep;
         const pos = inboxCards().filter((x) => x.kind === "relay" && x.to === to && x.queued && x.queued <= card.queued).length;
-        card.note = gather
+        card.resetAt = reset;
+        card.note = reset ? "Ждёт сброса лимита до " + new Date(reset).toLocaleString("ru-RU") : gather
             ? "собирается пачка к " +
               tt.tag +
               ": уйдёт через ~" +
@@ -1915,7 +1949,7 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
             push(sa, {
                 id: "rq-" + sa.rev,
                 t: "status",
-                text: gather
+                text: reset ? card.note : gather
                     ? "Доклад ждёт попутных (до " +
                       Math.round(ORCH_GATHER_MS / 1000) +
                       " с) и уйдёт " +
@@ -1926,14 +1960,22 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
         logEvent("relay.queued", { from, to, gather, pos });
         return { code: 202, body: { ok: true, queued: true, pos, toTag: tt.tag } };
     };
-    if (start)
+    if (reset || start)
         return queueIt();
     if (drainState() && !now)
         return queueIt();
+    if (isOrch(to)) {
+        try {
+            if (!a || a.dead) a = await ensureAgent(to);
+        } catch (e) {
+            logEvent("relay.open.failed", { from, to, why: String(e.message).slice(0, 180) });
+            return queueIt();
+        }
+    }
     if (a.busy && !a.pinging)
         return queueIt();
     // Доклады оркестратору собираются в пачку: каждый отдельный ход оркестратора дорог (он перечитывает весь контекст).
-    if (isOrch(to) && via === "auto" && !now && ORCH_GATHER_MS > 0 && (
+    if (isOrch(to) && (via === "auto" || via === "agent") && !now && ORCH_GATHER_MS > 0 && (
         inboxCards().some(c => c.kind === "relay" && c.to === to && c.tree !== from) ||
         TREES.some(t => t.kind === "slot" && t.epic === tf?.epic && t.key !== from && agents.get(t.key)?.busy)
     )) {
@@ -1941,11 +1983,13 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
         setTimeout(() => drainQueued(to), ORCH_GATHER_MS + 500);
         return r;
     }
-    if (isOrch(to))
-        // Ротация сессии оркестратора — до сбора справки: новая сессия забыла увиденное, справка для неё должна быть полной.
-        a = await rotateOrchIfDue(a);
     let facts = "";
     if (isOrch(to)) {
+        try {
+            a = await rotateOrchIfDue(a);
+            await a.rt?.sessionReady?.();
+        }
+        catch { return queueIt(); }
         try {
             facts = await slotFacts(from, true, text);
         }
@@ -1960,7 +2004,7 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
             saveRelayFacts();
         }
     }
-    if (a.busy && !a.pinging)
+    if (a.dead || a.stopping || (a.busy && !a.pinging) || pauseRefusalFor(to, "передача работы") || (drainState() && !now))
         return queueIt();
     const reason = isOrch(to) ? (/Координация:/i.test(text) ? "conflict" : "slot-report") : "assignment";
     deliver(a, relayMessage({ via, from: tf, to: tt, body: text, facts }), "msg", { relay: true, reason });
@@ -1998,12 +2042,18 @@ function resultCards(ids) {
         .flatMap(j => (j.review.findings || []).filter(f => f.severity === "blocking" && f.status === "open").map(f => f.id)).filter(Boolean);
 }
 
+import { compactBlockers } from "./review-findings.mjs";
+
 function reviewReport(j, ses, legacy) {
     if (!j.review?.text) return ses.log(j.id, legacy);
     const text = ses.review(j.id, j.review.text, j.review.text);
     const rows = (j.review.findings || []).filter(f => f.severity === "blocking" && f.status === "open" && f.defect)
         .map(f => f.id + " " + f.file + ":" + f.line + (text.includes(f.defect) ? "" : " — " + f.body));
-    return [text, ...rows].join("\n");
+    const full = [text, ...rows].join("\n");
+    const budget = RESULTS_BAD_MAX - 240;
+    if (full.length <= budget) return full;
+    const short = compactBlockers(j.review.findings || [], budget);
+    return short ? "Ревью " + j.id + " · " + j.review.verdict + "\n" + short : full;
 }
 
 export function resultsText(ids, { to = "", record = true } = {}) {
@@ -2342,7 +2392,9 @@ export function inboxStale(x) {
     const same = (a, b) => a.tree === b.tree && a.task === b.task && (a.input || "") === (b.input || "");
     switch (x.kind) {
         case "slotstart": {
+            if (slotStarting(x.tree)) return "";
             const ap = agentPublic(x.tree);
+            if (x.openFails && !ap.busy && !ap.last) return "";
             return slotAlreadyStarted(ap, snapNow()?.trees?.find(t => t.key === x.tree)) ? "агент уже запущен" : "";
         }
         case "verify": return settings.autoTrain ? "проверит автопоезд" : jobList().some((j) => j.tree === x.tree && j.task !== "build" && j.queuedAt > x.at) ? "тесты запущены" : "";
@@ -2384,7 +2436,7 @@ export function inboxStale(x) {
                         (j.endedAt || 0) > x.at,
                 )
               ? "новое ревью — ЗА"
-              : isOrch(x.to) && !isOrch(x.tree) && waitsHead(x.text) && !SLOT_ASKS_RE.test(x.text || "")
+              : isOrch(x.to) && !isOrch(x.tree) && waitsHead(x.text) && !needsCoordination(x.text)
                 ? "«ЖДУ» без просьб к оркестратору"
                 : "";
         default: return "";
@@ -2425,6 +2477,8 @@ export function inboxPublic() {
         len: x.text ? x.text.length : 0,
         preview: x.text ? x.text.slice(0, 240) : "",
         full: x.kind === "ownerq" ? x.text : undefined,
+        asked: x.kind === "ownerq" ? x.asked : undefined,
+        sources: x.kind === "ownerq" ? x.sources : undefined,
         // Карточка тупика правил рисуется по своим полям (ui/tasks.js): без них страница показывала «» и «undefined раза».
         ...(x.kind === "deadlock" ? { what: x.what || "", why: x.why || "", n: x.n || 0, since: x.since || x.at } : {}),
         jobIds: x.jobs || [],
@@ -2465,17 +2519,19 @@ export async function sendBatch(tree, extraIds = []) {
     return { code: 200, body: { ok: true, key: tree, batched: ids.length } };
 }
 
-export async function sendToAgent(key, text) {
+export async function sendToAgent(key, text, ready = null) {
     if (!agentCwd(key))
         return { code: 404, body: { error: "нет такого агента" } };
-    try { requireScenario(scenarioFor(key)); }
-    catch (e) { return { code: 409, body: { error: e.message } }; }
     let a = agents.get(key);
     if (!a || a.dead)
         a = await ensureAgent(key);
     if (a.busy && !a.pinging)
         return { code: 409, body: { error: (treeByKey(key) || {}).tag + " сейчас отвечает: подождите конца ответа" } };
     a = await rotateOrchIfDue(a);
+    try { await a.rt?.sessionReady?.(); }
+    catch (e) { return { code: 409, body: { opening:true, error:"Не удалось открыть сессию. " + String(e.message).slice(0,150) } }; }
+    if (a.dead || a.stopping || a.busy || (ready && !ready()))
+        return { code: 409, body: { error: "Слот или задание изменились за время запуска" } };
     deliver(a, text);
     return { code: 200, body: { ok: true, to: agentPublic(key) } };
 }
@@ -2483,7 +2539,7 @@ export async function sendToAgent(key, text) {
 /** Стартовый промпт слота: готовый файл *-<слот>.txt в папке промптов главнее; нет — собирается из плана (genSlotPrompt). */
 export function slotPromptText(key) {
     const f = fs.existsSync(PROMPTS_DIR) ? fs.readdirSync(PROMPTS_DIR).find((x) => x.endsWith("-" + key + ".txt")) : null;
-    return f ? fs.readFileSync(path.join(PROMPTS_DIR, f), "utf8") : genSlotPrompt(key);
+    return f ? slotFileTask(fs.readFileSync(path.join(PROMPTS_DIR, f), "utf8")) : genSlotPrompt(key, { standalone: false });
 }
 
 export const startOffered = new Set();
@@ -2513,7 +2569,11 @@ export function nudgeIdleSlots(now = Date.now(), send = sendWhenFree) {
         });
         if (!n)
             continue;
+        // Очередь старта, ожидание зависимости и подтверждение владельца уже имеют свой механизм продолжения.
+        if (!autoTrainActive(x.slot) || pauseRefusalFor(x.slot, "старт слота") || firstSlotWait(t)) continue;
         const okey = orchOfKey(x.slot);
+        if (inboxCards().some(c => (c.kind === "slotstart" && c.tree === x.slot && c.waitingStart) ||
+            (waitsForOwner(c, x.slot) || waitsForOwner(c, okey)))) continue;
         if (!okey || !agentCwd(okey))
             continue;
         slotNudges[x.slot] = n.jobId;
@@ -2583,9 +2643,10 @@ export function drainQueued(to) {
     if (drainState() || draining.has(to) || (a && !a.dead && a.busy && !a.pinging))
         return;
     const queued = inboxCards().filter((x) => x.kind === "relay" && x.to === to && x.queued).sort((x, y) => x.queued - y.queued);
-    if (!queued.length)
+    if (!queued.length || limitUntil(a?.limitWindows) || (!a?.limitWindows && queued.some(x => x.resetAt > Date.now())))
         return;
     if (isOrch(to)) {
+        if (queued.some(c => c.retryOpen > Date.now()) && (!a || a.dead)) return;
         // Окно сбора пачки ещё не кончилось — ждём попутных докладов (таймер из relayNow придёт сюда снова).
         if (queued.some((x) => x.gather) && Date.now() - queued[0].queued < ORCH_GATHER_MS)
             return;
@@ -2605,6 +2666,7 @@ export function drainQueued(to) {
     const next = queued[0];
     draining.add(to);
     doRelay(next.tree, next.to, next.text, false, false, next.via).finally(() => draining.delete(to)).then((r) => {
+        if (r.body?.paused || r.body?.already) return;
         if (r.code === 200)
             noteAutoRelay(next.tree + ">" + next.to);
         else if (r.code !== 202) {
@@ -2620,6 +2682,7 @@ export function drainQueued(to) {
  * перед отправкой «занят ли адресат» проверяется ещё раз: за это время он мог начать ход.
  */
 export async function deliverOrchBatch(to, cards) {
+    if (pauseRefusalFor(to, "передача работы") || drainState()) return;
     const tt = treeByKey(to);
     // Пока пачка собиралась, карточку могли отправить кнопкой или снять: такие не дублируем.
     const fresh = cards.filter((c) => inboxCards().includes(c) && !S.relaySent.includes(relayHash(c.tree, c.to, c.text)));
@@ -2630,11 +2693,22 @@ export async function deliverOrchBatch(to, cards) {
     if (!fresh.length)
         return;
     let a = agents.get(to);
-    if (!a || a.dead)
-        a = await ensureAgent(to);
-    if (a.busy && !a.pinging)
+    try {
+        if (!a || a.dead) a = await ensureAgent(to);
+        if (a.busy && !a.pinging) return;
+        a = await rotateOrchIfDue(a);
+        await a.rt?.sessionReady?.();
+    } catch (e) {
+        // До первого сообщения допустим повтор открытия. Сами команды здесь не повторяем.
+        for (const c of fresh) {
+            c.openFails = (c.openFails || 0) + 1;
+            c.retryOpen = Date.now() + Math.min(300000, 15000 * 2 ** Math.min(c.openFails, 5));
+            c.note = "Ожидает открытия беседы. " + String(e.message).slice(0, 180);
+        }
+        saveInbox();
+        logEvent("relay.open.failed", { key: to, n: fresh.length });
         return;
-    a = await rotateOrchIfDue(a);
+    }
     const parts = [];
     for (const c of fresh) {
         const tf = treeByKey(c.tree);
@@ -2655,8 +2729,8 @@ export async function deliverOrchBatch(to, cards) {
         parts.push({ c, tf, body: relayMessage({ via: c.via || "auto", from: tf, to: tt || { key: to }, body: c.text, facts }) });
     }
     saveRelayFacts();
-    if (!parts.length)
-        return;
+    if (!parts.length || drainState() || pauseRefusalFor(to, "передача работы")) return;
+    if (parts.some(({c}) => !inboxCards().includes(c) || S.relaySent.includes(relayHash(c.tree, to, c.text)))) return;
     if (a.busy && !a.pinging)
         return;
     const msg =
@@ -2699,7 +2773,19 @@ export async function deliverOrchBatch(to, cards) {
  * Отправить карточку: красное staging — оркестратору, старт слота, передача, итоги прогонов. Зовут кнопка страницы
  * (via "owner") и автопередача автопоезда (по умолчанию — автоматика): от этого зависит подпись передачи.
  */
+// Кнопка и таймер могут одновременно подобрать один и тот же слот.
+const slotStarts = new Map();
+export const slotStarting = key => slotStarts.has(key);
 export async function inboxSend(id, now = false, via = "auto") {
+    const card = inboxCards().find(c => c.id === id);
+    if (card?.kind !== "slotstart") return sendCard(id, now, via);
+    if (slotStarts.has(card.tree)) return slotStarts.get(card.tree);
+    const start = Promise.resolve().then(() => sendCard(id, now, via)).finally(() => slotStarts.delete(card.tree));
+    slotStarts.set(card.tree, start);
+    return start;
+}
+
+async function sendCard(id, now, via) {
     const it = inboxCards().find((x) => x.id === id);
     if (!it)
         return { code: 404, body: { error: "карточки уже нет: обновите страницу" } };
@@ -2738,8 +2824,9 @@ export async function inboxSend(id, now = false, via = "auto") {
         if (pauseRefusalFor(it.tree, "старт слота")) return wait("Эпик на паузе");
         if (drainState()) return wait("Жду завершения перезапуска");
         if (train && !t?.train) return wait("Жду снимок поезда");
-        const scenario = scenarioFor(it.tree);
-        if (scenario?.body && !scenario.approved) return wait("Подтвердите сценарий " + scenario.wave + " в разделе «Эффективность». Слот запустится автоматически.");
+        const trainApi = train ? await import("./trains.mjs") : null;
+        if (train && (trainApi.wagonStarting(it.tree) || (t.head && trainApi.trainOf(it.tree).issued === t.head)))
+            return { code:409, body:{error:"Вагон уже выдан или выдаётся"} };
         const reason = firstSlotWait(t);
         if (reason) return wait(reason);
         if (train && t.behind > 0) {
@@ -2762,11 +2849,18 @@ export async function inboxSend(id, now = false, via = "auto") {
             }
             if (drainState() || pauseRefusalFor(it.tree, "старт слота")) return wait("Жду возобновления работы");
             if (!inboxCards().includes(it)) return { code: 409, body: { error: "Карточка запуска уже снята" } };
-            r = await sendToAgent(it.tree, p);
-            if (train && r.code === 200) {
-                const { markIssued } = await import("./trains.mjs");
-                markIssued(it.tree, t.head);
+            r = await sendToAgent(it.tree, p, () => {
+                if (!inboxCards().includes(it) || drainState() || pauseRefusalFor(it.tree, "старт слота")) return false;
+                const current = snapNow()?.trees.find(x => x.key === it.tree);
+                return !train || (current?.head === t.head && !firstSlotWait(current));
+            });
+            if (r.body?.opening) {
+                it.openFails = (it.openFails || 0) + 1;
+                it.retryOpen = Date.now() + Math.min(300000, 15000 * 2 ** Math.min(it.openFails, 5));
+                it.waitWhy = "";
+                return wait(r.body.error);
             }
+            if (train && r.code === 200) trainApi.markIssued(it.tree, t.head);
         }
         catch (e) {
             // Предел агентов — не ошибка запуска, а очередь: карточка остаётся и поднимется сама (startQueuedSlots).
@@ -2800,7 +2894,7 @@ export async function startQueuedSlots() {
     if (DRY || drainState())
         return [];
     const queue = inboxCards()
-        .filter((x) => x.kind === "slotstart" && x.waitingStart)
+        .filter((x) => x.kind === "slotstart" && x.waitingStart && !(x.retryOpen > Date.now()))
         .sort((a, b) => (a.waitAt || a.at || 0) - (b.waitAt || b.at || 0));
     const started = [];
     let dirty = false;
@@ -3098,6 +3192,10 @@ export function setTestReqs(tree, reqs, by = "просьба агента") {
 export function reqItemStatus(tree, r, t) {
     const same = (k) => (!r.targetMachine || (k.runOn || k.targetMachine) === r.targetMachine) && k.tree === tree && k.task === r.task && (k.input || "") === (r.input || "");
     const j = [...jobList()].reverse().find((k) => same(k) && (k.queuedAt || 0) >= r.at - 1000 && ["ok", "fail", "running", "queued", "waiting"].includes(k.status));
+    const reused = !r.targetMachine && t?.proofChecks?.find(p =>
+        p.task === r.task && p.input === (r.input || "") && p.state === "ok" && p.reused);
+    if (reused && !(j && !FINAL.includes(j.status)))
+        return { j: jobList().find(k => k.id === reused.reused), status: "ok", byInputs: true };
     if (!j && t) {
         const sk = [...jobList()].reverse().find((k) => same(k) && k.status === "skipped" && k.fpEnd === t.fp);
         if (sk)

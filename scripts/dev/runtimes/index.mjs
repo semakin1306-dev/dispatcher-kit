@@ -129,7 +129,7 @@ export function onceEnv(rt, extra = {}, env = process.env) {
  * @returns {Promise<{ok:boolean, text:string, code:number|null, err:string}>}
  */
 export function runOnce({
-    onUsage = null, resume = null, captureSession = false,
+    onUsage = null, resume = null, captureSession = false, reviewIdentity = "",
     prompt,
     cwd,
     model = "",
@@ -151,6 +151,7 @@ export function runOnce({
                 throw Error("Рантайм " + (rt.name || "не указан") + " не обеспечивает разовое ревью только для чтения; выберите Codex")
             c = rt.onceCommand({
                 ...(resume ? { resume } : {}),
+                reviewIdentity,
                 prompt,
                 model,
                 readOnly,
@@ -163,7 +164,7 @@ export function runOnce({
                 throw Error("Команда Codex не подтверждает режим только для чтения")
             if (feature("routes") && rt.name === "codex" && model && !c.args.some((v,i) => v === "-m" && c.args[i+1] === model))
                 throw Error("Команда Codex не подтверждает выбранную модель")
-            const launch = rt.name === "codex" && readOnly ? fenced(spawnFn,{cwd,data:DATA,key:"once:"+model,readOnly,agent:true},logEvent) : spawnFn
+            const launch = rt.name === "codex" && readOnly ? fenced(spawnFn,{cwd,data:DATA,key:"once:"+model,readOnly,agent:true,reviewIdentity},logEvent) : spawnFn
             child = launch(c.cmd, c.args, { cwd, windowsHide: true, env: onceEnv(rt, c.env) })
         } catch (e) {
             resolve({ ok: false, text: "", code: null, err: e.message })

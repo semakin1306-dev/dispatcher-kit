@@ -109,3 +109,13 @@ test("дорогие вызовы, причины и доли карточек �
     assert.equal(r.findings[0].review,10);
     assert.equal(r.findings[0].resolved,true);
 });
+
+test("доля чтения кеша учитывает разную семантику входа Codex и Claude, без ответа и повторного счёта",()=>{
+    const r=economyOf([
+        {type:"agent.turn", runtime:"codex", in:100, cr:70, cw:10, out:700},
+        {type:"agent.service", runtime:"claude", in:40, cr:50, cw:10, out:300},
+        {type:"agent.turn", measured:false, in:300},
+    ]);
+    assert.deepEqual(r.cache,{read:120,written:20,input:200,percent:60});
+    assert.equal(economyOf([]).cache.percent,null);
+});

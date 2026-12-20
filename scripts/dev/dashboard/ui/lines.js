@@ -689,7 +689,7 @@ function line(t) {
             title="${esc(failedGate.summary || "Открыть лог")}">✗ ${esc(reason || "Ошибка гардов")} · ${esc(failedGate.id)}</button>` : ""}
         ${offerGuards ? `<button class="sm launch-guards" data-act="rungards" data-tree="${esc(t.key)}" ${PENDING.has("rungards|" + t.key) ? "disabled" : ""}
             title="Запустить гарды" aria-label="Запустить гарды">▶ <span>Запустить </span>гарды</button>` : ""}
-        ${t.tokens && t.tokens.turns ? `<span class="chip" title="${esc("Токены агента за " + (S.tokens && S.tokens.days || 7) + " дн: ходов " + t.tokens.turns + ", вход " + tokShort(t.tokens.in + t.tokens.cr + t.tokens.cw) + ", ответ " + tokShort(t.tokens.out) + ", контекст на ход в среднем " + tokShort(t.tokens.ctxAvg) + ", максимум " + tokShort(t.tokens.ctxMax))}">Σ ${tokShort(t.tokens.tokens)}</span>` : ""}
+        ${t.tokens && t.tokens.turns ? `<span class="chip" title="${esc("Токены агента за " + (S.tokens && S.tokens.days || 7) + " дн: ходов " + t.tokens.turns + ", вход " + tokShort(t.tokens.in + t.tokens.cr + t.tokens.cw) + ", чтение кеша " + tokShort(t.tokens.cr) + ", запись " + tokShort(t.tokens.cw) + ", ответ " + tokShort(t.tokens.out) + ", контекст на ход в среднем " + tokShort(t.tokens.ctxAvg) + ", максимум " + tokShort(t.tokens.ctxMax))}">Σ ${tokShort(t.tokens.tokens)}</span>` : ""}
         ${!orch && !t.readOnly && !t.verdict?.merged ? autoTrainSwitch(t) : ""}
         <button class="sm ghost" data-act="toggle" aria-expanded="${open}" data-tree="${esc(t.key)}">${open ? "Свернуть ▲" : "Подробнее ▼"}</button>
       </div>
@@ -764,10 +764,9 @@ const reviewCommitBtn = (t) => !t.readOnly && (t.dirtyTracked || t.dirtyUntracke
 export function reviewBtn(t) {
     const s = jobsState(t, ["review"]), r = t.review;
     if (!s.run && !s.q && r && r.fresh && r.verdict) {
-        const again = `<button class="sm ghost" data-act="runreview" data-tree="${esc(t.key)}" data-force="1" title="Код не менялся: повтор даст тот же вердикт и потратит лимит">↻</button>`;
         if (reviewOwed(t))
-            return `<button class="sm primary" data-act="report" data-id="${r.jobId}" title="Замечания ревьюера уйдут агенту слота одним сообщением">→ Агенту замечания ревью</button>` + again;
-        return `<span class="chip ${r.verdict === "ЗА" ? "ok" : "queued"}">${r.verdict === "ЗА" ? "ревью: ЗА" : "ревью: замечания у агента"}</span>` + again;
+            return `<button class="sm primary" data-act="report" data-id="${r.jobId}" title="Замечания ревьюера уйдут агенту слота одним сообщением">→ Агенту замечания ревью</button>`;
+        return `<span class="chip ${r.verdict === "ЗА" ? "ok" : "queued"}">${r.verdict === "ЗА" ? "ревью: ЗА" : "ревью: замечания у агента"}</span>`;
     }
     return reviewBtnRun(t, s);
 }

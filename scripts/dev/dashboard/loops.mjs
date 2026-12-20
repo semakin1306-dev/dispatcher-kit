@@ -2,7 +2,7 @@
 // докладов слотов, когда будить оркестратора, разбор списка прогонов, ожидание влива, красная группа спек. Только
 // решения, без побочных действий.
 const STATUS_RE = /:\s*\**\s*(ГОТОВО|ЖДУ|ЧАСТИЧНО|СТОП|ВОПРОС)(?![А-ЯЁа-яё])/;
-export const SLOT_ASKS_RE = /(^|\n)[\s>*_#]*(Нужно от оркестратора|Вопросы(\s+владельцу)?[^:\n]{0,30}|Ответ оркестратору)\s*:/i;
+export const SLOT_ASKS_RE = /(^|\n)[\s>*_#]*(Координация|Нужно от оркестратора|Вопросы(\s+владельцу)?[^:\n]{0,30}|Ответ оркестратору)\s*:/i;
 const WAITS_ORCH_RE = /(^|\n)[\s>*_#-]*Продолжу,?\s+когда:?[^\n]*оркестратор[^\n]*(реш|ответ|выбер|скажет|подтверд|соглас)[^\n]*/i;
 
 /** Ревьюер не стартует из-за маршрута модели (нет ключа/профиля), а не из-за кода: это поломка настройки. */
@@ -11,7 +11,8 @@ export const reviewRouteError = (j) =>
     !!(j && j.task === "review" && j.status === "fail" && !j.review && REVIEW_ROUTE_RE.test(String(j.summary || "") + " " + String(j.err || "")));
 
 export const slotAsks = (body) => {
-    const s = String(body || ""), m = SLOT_ASKS_RE.exec(s);
+    const s = String(body || "").replace(/^[\t >*#_-]*(?:Координация|Нужно от оркестратора|Вопросы(?: владельцу)?):[ \t]*(?:нет|не требуется|—|-)[.! \t]*$/gim, "");
+    const m = SLOT_ASKS_RE.exec(s);
     if (m)
         return s.slice(m.index).replace(/\n\s*Дальше:[\s\S]*$/, "").replace(/\s+/g, " ").trim();
     const w = WAITS_ORCH_RE.exec(s);
@@ -66,6 +67,13 @@ export function blockTargetTag(lang, trees) {
 
 export const reconStop = (body) => (/^[\s>#*_-]*(?:\*\*)?Разведка(?:\*\*)?\s*(?::|[—–-])\s*\**\s*(СТОП|ВОПРОС)(?![А-ЯЁа-яё])/im.exec(String(body || "")) || [])[1] || "";
 
+// При сомнении оставляем передачу. Отрицание снимает только конкретный сигнал, а не весь доклад.
+export function needsCoordination(body) {
+    if (reconStop(body) || slotAsks(body)) return true;
+    const text = String(body || "").replace(/(?:блокеров нет|нет блокеров|без блокеров|блокер[ы]?:\s*нет|конфликтов нет|без конфликтов)/gi, "");
+    return /\?|ОТВЕТ НУЖЕН|нуж(?:но|ен|на|ны) (?:ответ|решение|согласова|помощь|разрешение)|блокер|конфликт|не могу|ДАЛЬШЕ\s*:\s*(?:ОРКЕСТРАТОРУ|ЖДУ)/i.test(text);
+}
+
 export function relayDecision({ body, prev, cur, sync = false, auto = false, retry = false }) {
     const st = slotStatus(body);
     if (st === "СТОП" || st === "ВОПРОС")
@@ -79,14 +87,15 @@ export function relayDecision({ body, prev, cur, sync = false, auto = false, ret
         return asks !== ((prev && prev.asks) || "") || changed
             ? { relay: true, why: "есть просьбы или ответ оркестратору" }
             : { relay: false, why: "те же просьбы при том же коде, что в прошлой передаче" };
+    if ((auto || st === "ЖДУ" || sync) && needsCoordination(body))
+        return { relay: true, why: "вопрос или препятствие в докладе" };
     if (sync)
         return { relay: false, why: "ход по «Подтянуть staging»: влив staging в ветку диспетчерская видит сама и перегоняет проверки" };
     if (st === "ЖДУ")
         return { relay: false, why: "«ЖДУ» без просьб к оркестратору" };
-    // Явное обращение, решение владельца или блокировка важнее экономии хода.
-    const local = st === "ГОТОВО" || (st === "ЧАСТИЧНО" && retry);
-    if (auto && local && !/\?|ДАЛЬШЕ\s*:\s*(?:ОРКЕСТРАТОРУ|ЖДУ)|нуж(?:но|ен|на) (?:ответ|решение|согласование)|блокер/i.test(body))
-        return { relay: false, hold: true, why: st + " без вопросов, проверки ведёт автопоезд" };
+    const checking = /^\s*(?:СТАТУС\s*:\s*)?ЧАСТИЧНО[.\s—:–-]+(?:запущены проверки|тесты идут|жду проверок|проверки идут)[.!\s]*$/iu.test(body);
+    if (auto && (st === "ГОТОВО" || (st === "ЧАСТИЧНО" && retry) || checking))
+        return { relay: false, hold: true, why: (st || "ЧАСТИЧНО") + " без вопросов, проверки ведёт автопоезд" };
     if (st === "ГОТОВО" || st === "ЧАСТИЧНО")
         return changed ? { relay: true, why: "код изменился с прошлой передачи" } : { relay: false, why: "«" + st + "» без просьб, а код тот же, что при прошлой передаче" };
     return { relay: true, why: "статус доклада не распознан" };
@@ -123,24 +132,25 @@ export function lastFreshOk(jobs, { tree, task, same = null, fresh = () => false
 export const NO_GATE = new Set(["review", "commit", "merge", "accept-run", "accept-ask", "slot-up", "train", "deploy-staging"]);
 const LIVE = ["queued", "waiting", "running"];
 
-export function runGate({ jobs, tree, task, input = "", fp, dist = false, covers = null, realFail = () => true, inherited = () => false, freshOk = () => false }) {
+export function runGate({ jobs, tree, task, input = "", fp, dist = false, missingBuild = false, covers = null, realFail = () => true, inherited = () => false, freshOk = () => false }) {
     if (NO_GATE.has(task))
         return { run: true };
     const want = canonInput(task, input);
     const same = (j) => j.tree === tree && j.task === task && canonInput(task, j.input) === want;
-    const live = jobs.find((j) => same(j) && LIVE.includes(j.status));
+    const includes = j => same(j) || (j.tree === tree && j.task === task && !!covers?.(j));
+    const live = jobs.find((j) => includes(j) && LIVE.includes(j.status));
     if (live)
         return { run: false, job: live, why: (live.status === "running" ? "уже идёт" : "уже в очереди") + " (" + live.id + ")" };
     if (!fp)
         return { run: true };
     const onFp = (j) => j.fpStart === fp && j.fpEnd === fp;
     // Позднее падение того же набора отменяет прежний успех, даже если изменились только тесты.
-    const sinceFail = jobs.findLastIndex((j) => j.status === "fail" && same(j)) + 1;
+    const sinceFail = jobs.findLastIndex((j) => j.status === "fail" && includes(j)) + 1;
     const green = jobs.slice(sinceFail).filter((j) => j.tree === tree && j.task === task && j.status === "ok"
         && onFp(j) && (same(j) || (covers && covers(j))) && (!dist || j.runOn || j.buildFp === j.fpStart)).pop();
-    if (green)
+    if (green && !missingBuild)
         return { run: false, job: green, why: "зелёный на этом же коде (" + green.id + ")" };
-    const areaGreen = lastFreshOk(jobs, { tree, task, same, fresh: freshOk });
+    const areaGreen = !missingBuild && lastFreshOk(jobs.slice(sinceFail), { tree, task, same, fresh: freshOk });
     if (areaGreen)
         return { run: false, job: areaGreen, why: "зелёный (" + areaGreen.id + "), и после него менялись только файлы вне его области — тесты, документы" };
     const inh = jobs.filter((j) => same(j) && j.status === "fail" && onFp(j) && inherited(j)).pop();
@@ -164,12 +174,18 @@ export function twoRedGateAct({ why = "", agentAlive = false } = {}) {
         : { act: "restart", why: "агент мёртв — поднять и доставить причину" };
 }
 
-export function verdictJob({ jobs, task, input, fp, fresh }) {
+export function verdictJob({ jobs, task, input, fp, fresh, covers = null }) {
     // Список от новых к старым. Чужой фильтр не закрывает станцию и не отменяет её успех.
     const want = input === undefined ? null : canonInput(task, input);
     let latest = null;
     for (const j of jobs) {
-        if (j.task !== task || (want !== null && canonInput(task, j.input) !== want)) continue;
+        if (j.task !== task) continue;
+        if (want !== null && canonInput(task, j.input) !== want) {
+            if (!covers?.(j)) continue;
+            if (j.status === "fail") return latest;
+            if (j.status === "ok" && fp && j.fpStart === fp && j.fpEnd === fp && fresh(j)) return j;
+            continue;
+        }
         if (j.status === "fail") return latest || j;
         if (j.status !== "ok") continue;
         if (fresh(j)) return j;
@@ -206,7 +222,7 @@ export function rotateDue(ctxTokens) {
 }
 
 const ORCH_MSG = [
-    { kind: "idle", re: /^\[Диспетчерская, сторож простоя\]/, wake: true, why: "толчок простоя: правило orchNudgeDue уже решило, что есть что решать" },
+    { kind: "idle", re: /^\[Диспетчерская, сторож простоя\]/, wake: false, why: "общий простой разбирает сторож станций" },
     // untilMerge — сведение устаревает с вливом слота: копилка «Попутно» его тогда не выдаёт (heldLive).
     { kind: "gate", re: /^\[Диспетчерская\] Ворота не пустили/, wake: false, untilMerge: true,
         why: "ворота не пустили лишний прогон: результат на этом коде уже есть (или проверит поезд) — решать нечего" },
@@ -313,59 +329,17 @@ export function orchNudgeDue({
     return { due: true, why: "слоты работали после последнего хода оркестратора и стоят" };
 }
 
-export function orchTurnsReplay(evs, { idleMs = 20 * 60e3, everyMs = 60 * 60e3, liveMaxMs = 6 * 3600e3 } = {}) {
-    const isO = (k) => typeof k === "string" && k.startsWith("orchestrator@"), st = new Map();
-    const of = (o) => {
-        if (!st.has(o))
-            st.set(o, { pend: [], lastWork: 0, sawAt: 0, lastNudge: 0, live: new Map() });
-        return st.get(o);
-    };
+export function orchTurnsReplay(evs) {
+    const isO = k => typeof k === "string" && k.startsWith("orchestrator@"), st = new Map();
     const out = { turns: 0, empty: 0, emptyCr: 0, cut: 0, cutEmpty: 0, cutEmptyCr: 0, byKind: {}, cutActed: [], rows: [] };
     for (const e of [...evs].filter((x) => x && x.at).sort((a, b) => a.at - b.at)) {
-        if (e.type === "restart.interrupted") {
-            for (const j of e.jobs || [])
-                for (const s of st.values())
-                    s.live.delete(j.id);
-            continue;
-        }
         const orch = isO(e.key) ? e.key : e.epic ? "orchestrator@" + e.epic : "";
-        if (!orch)
-            continue;
-        const s = of(orch);
-        if (e.type === "job.queued" || e.type === "job.start")
-            s.live.set(e.id, e.at);
-        else if (e.type === "job.end" || e.type === "job.cancel") {
-            s.live.delete(e.id);
-            if (e.type === "job.end")
-                s.lastWork = Math.max(s.lastWork, e.at);
-        }
-        else if (e.type === "agent.turn" && !isO(e.key))
-            s.lastWork = Math.max(s.lastWork, e.at);
-        else if (e.type === "agent.message" && e.key === orch) {
-            for (const [id, at] of s.live)
-                if (e.at - at > liveMaxMs)
-                    s.live.delete(id);
-            if (e.kind === "nudge") {
-                const d = orchNudgeDue({
-                    now: e.at,
-                    liveJobs: s.live.size,
-                    lastWork: s.lastWork,
-                    orchSawAt: s.sawAt,
-                    lastNudge: s.lastNudge,
-                    slotsWithSession: 1,
-                    slotsWaitingOwner: 0,
-                    idleMs,
-                    everyMs,
-                });
-                const later = !d.due && /короче порога|идут прогоны|меньше часа/.test(d.why);
-                if (d.due || later)
-                    s.lastNudge = e.at;
-                s.pend.push({ kind: "idle", wake: d.due || later });
-            }
-            else {
-                const w = orchWake(e.brief);
-                s.pend.push({ kind: w.kind, wake: w.wake });
-            }
+        if (!orch) continue;
+        if (!st.has(orch)) st.set(orch, { pend: [] });
+        const s = st.get(orch);
+        if (e.type === "agent.message" && e.key === orch) {
+            const w = e.kind === "nudge" ? { kind: "idle", wake: false } : orchWake(e.brief);
+            s.pend.push({ kind: w.kind, wake: w.wake });
         }
         else if (["owner.message", "owner.answer", "dispatcher.message"].includes(e.type) && e.key === orch)
             s.pend.push({ kind: e.type, wake: true });
@@ -393,7 +367,6 @@ export function orchTurnsReplay(evs, { idleMs = 20 * 60e3, everyMs = 60 * 60e3, 
                     out.cutActed.push({ at: e.at, key: orch, kind, brief: e.brief });
             }
             out.rows.push({ at: e.at, key: orch, act: e.act, cr, kinds, cut });
-            s.sawAt = e.at;
             s.pend = [];
         }
     }

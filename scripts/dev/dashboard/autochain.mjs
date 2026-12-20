@@ -1,3 +1,5 @@
+import { dependencyWait } from "./sync-rules.mjs";
+import { checksReady } from "./review-scope.mjs";
 import {buildDecision,recentFailure} from "./efficiency.mjs";
 import {buildStampOf} from "./fingerprint.mjs";
 import { factory } from "../factory.mjs";
@@ -23,7 +25,7 @@ import { NO_GATE, canonInput, carryRedSpecs, runGate, twoRedGateAct } from "./lo
 import { drainState } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { jobList } from "./jobs.mjs";
-import { agents, push, sendWhenFree } from "./agents.mjs";
+import { agents, agentSession, push, sendWhenFree } from "./agents.mjs";
 import { issueWagon } from "./trains.mjs";
 import { trainNext } from "./train-rules.mjs";
 import { DRY, FINAL, logEvent, settings } from "./config.mjs";
@@ -40,7 +42,7 @@ import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { selfCommitOn } from "./commit-rules.mjs";
 import { autoMerge, autoMergeReady, syncBeforeRun } from "./auto-merge.mjs";
 import { prompt } from "../prompts.mjs";
-import { inboxCards } from "./inbox.mjs";
+import { waitsForOwner, inboxCards } from "./inbox.mjs";
 
 const { agentCommit, gateFeedback, gateHint, deadlockClear, gateScope, testReqsOf, reqItemStatus } = late("relay.mjs", [
     "agentCommit",
@@ -106,11 +108,15 @@ export async function runTaskNow(key, taskId, input, by, more) {
     const tree = treeByKey(key), task = TASKS[taskId];
     if (!tree || !task)
         throw new Error("неизвестный слот или задача");
-    if (factory("economy") && DIST_TASKS.has(taskId) && taskId!=="build" && !more.force && tree.kind==="slot" && !more.targetMachine) {
+    if (tree.after?.length && GUARDS.includes(taskId)) {
+        const wait = dependencyWait({...tree,deps:snapNow()?.trees.find(x => x.key === key)?.deps});
+        if (wait) throw Error(wait);
+    }
+    if (TASKS.build && DIST_TASKS.has(taskId) && taskId!=="build" && !more.force && tree.kind==="slot" && !more.targetMachine) {
         const snap=snapNow()?.trees.find(x=>x.key===key);
-        if (snap?.buildNeeded) {
+        if (snap?.buildNeeded || snap?.proofChecks?.some(p => p.task === "build") || jobList().some(j => j.tree === key && j.task === "build" && ["queued","waiting","running"].includes(j.status))) {
             const fp=await codeFp(tree.path,true);
-            const decision=buildDecision(snap,fp,buildStampOf(key),jobList());
+            const decision=buildDecision(snap || tree,fp,buildStampOf(key,tree.path),jobList());
             if (decision!=="ready") {
                 logEvent("efficiency.dist",{tree:key,task:taskId,decision});
                 if (by!=="автопоезд") throw Error("Сначала нужна актуальная сборка слота. После неё повторите проверку.");
@@ -131,7 +137,7 @@ export async function runTaskNow(key, taskId, input, by, more) {
         const current = snapNow()?.trees.find(x => x.key === key && x.fp === fp);
         const prev = jobList().findLast(j => j.tree === key && j.task === taskId && j.input === input &&
             ["ok", "fail", "interrupted", "cancelled"].includes(j.status));
-        if (fp && prev?.status === "ok" && prev.fpStart === prev.fpEnd &&
+        if (fp && (taskId !== "build" || buildStampOf(key,tree.path)?.fp === fp) && prev?.status === "ok" && prev.fpStart === prev.fpEnd &&
             (current ? jobFresh(prev, current) === "ok" : prev.fpEnd === fp && !DIST_TASKS.has(taskId))) {
             logEvent("run.covered", { tree: key, task: taskId, by, id: prev.id, why: "проверено на актуальном коде" });
             return prev;
@@ -207,11 +213,12 @@ export async function runTaskNow(key, taskId, input, by, more) {
                 input: x,
                 fp,
                 dist: DIST_TASKS.has(taskId),
+                missingBuild: taskId === "build" && buildStampOf(key,tree.path)?.fp !== fp,
                 covers: (j) => jobCovers(j, { task: taskId, input: x }),
                 realFail,
                 inherited: (j) => onlyStagingRed(j.id),
                 freshOk: (k) => {
-                    if (PROJECT.stations.beforeBuild.includes(taskId) || (factory("economy") && taskId==="build" && buildStampOf(key)?.fp!==fp)) return false;
+                    if (PROJECT.stations.beforeBuild.includes(taskId) || (factory("economy") && taskId==="build" && buildStampOf(key,tree.path)?.fp!==fp)) return false;
                     const tt = snapNow() && snapNow().trees.find((x) => x.key === key);
                     return !!tt && tt.fp === fp && jobFresh(k, tt) === "ok";
                 },
@@ -416,11 +423,21 @@ export function startManualChain(key, why = "кнопка владельца") {
     return autoChain(key, why);
 }
 
+// Кнопка, таймер и ответ агента могут одновременно выбрать одну станцию.
+// Только один вызов должен решать, снимать ли метку ручной цепочки.
+const choosingStep = new Map();
 /**
  * Один шаг автопоезда по слоту: поставить следующую непройденную станцию (см. шапку модуля). Ставит не больше одной
  * станции; дальше его позовёт итог поставленного прогона. why — причина толчка, попадает в журнал и ленту агента.
  */
-export async function autoChain(key, why, tries = 0) {
+export function autoChain(key, why, tries = 0) {
+    if (choosingStep.has(key)) return choosingStep.get(key);
+    const step = runChainStep(key, why, tries).finally(() => choosingStep.delete(key));
+    choosingStep.set(key, step);
+    return step;
+}
+
+async function runChainStep(key, why, tries) {
     // Метка manualChain живёт ровно пока цепочка активна (поставлен прогон/ревью/коммит или отложен повтор).
     // На любом выходе без нового шага (тупик, нет кода, все станции пройдены, лимит повторов, ошибка) finally её снимает.
     let kept = false;
@@ -536,11 +553,39 @@ async function autoChainStep(key, why, tries, keep) {
         note(TASKS[task].label, task);
         return run(task);
     }
+    const rv = (t.stages || []).find((x) => x.id === "review");
+    const runReview = async () => {
+        // Свежее ревью на этом коде уже есть (вопросы ушли агенту) — новое не ставим, ждём правок.
+        if (reviewAnswered(t))
+            return;
+        // Сверх лимита повторяем только проверку правок по конкретным замечаниям.
+        if (reviewCapped(key, undefined, t)) {
+            if (!once("review-cap"))
+                return;
+            note("ревью: исчерпан лимит повторов или нет подтверждённых правок по замечаниям — решение за оркестратором и владельцем", "review-cap");
+            reviewEscalate(t);
+            return;
+        }
+        const step = reviewStep(t);
+        if (!once(step))
+            return;
+        note("ревью после проверок", "review");
+        const r = await startReview(key).catch((e) => {
+            // Отказ до создания задания не расходует попытку. Сторож повторит после паузы маршрута.
+            autoRan.delete(key + "|chain|" + t.fp + "|" + step);
+            note("ревью отложено: " + e.message, "review-wait");
+            return null;
+        });
+        if (r)
+            keep();
+        return r;
+    };
+    if (factory("proof") && rv && !rv.done && reviewAnswered(t)) return;
     // Отдельное доказательство сборки нужно и при устаревшем dist с зелёной старой сборкой.
     // Дожидаемся его до любых тестов, включая просьбы оркестратора.
     const buildProof = t.proofChecks?.find(p => p.task === "build" && !p.input);
     if (buildProof?.state === "fail") return noteStuck("build","сборка по плану не прошла, нужен разбор ошибки");
-    const buildState = factory("economy") && TASKS.build ? buildDecision(t,t.fp,buildStampOf(key),jobList()) : "ready";
+    const buildState = TASKS.build ? buildDecision(t,t.fp,buildStampOf(key,tr.path),jobList()) : "ready";
     if (buildState==="failed") return noteStuck("build","сборка на этом коде не прошла, сначала нужен разбор ошибки");
     if (buildState==="pending") return;
     if (buildProof?.state === "none" && v.tests !== "notneeded") {
@@ -550,11 +595,18 @@ async function autoChainStep(key, why, tries, keep) {
         return run("build", "", {proofCheck:true});
     }
     if (buildState==="build" || (t.buildNeeded && v.build !== "ok")) {
-        if (!once("build"))
+        // После удаления результатов нужна новая попытка даже при неизменном коде.
+        const previous = jobList().findLast(j => j.tree === key && j.task === "build" && j.status === "ok");
+        if (!once(buildState === "build" && previous ? "build-after-" + previous.id : "build"))
             return;
         if (buildState==="build" && v.build==="ok") logEvent("efficiency.dist",{tree:key,decision:"build"});
         note("сборка", "build");
         return run("build");
+    }
+    const waiting = dependencyWait(t);
+    if (waiting) {
+        if (once("after-" + waiting)) note(waiting,"after");
+        return;
     }
     if (!["green", "notneeded"].includes(v.guards)) {
         if (!once("guards"))
@@ -571,7 +623,7 @@ async function autoChainStep(key, why, tries, keep) {
             await run(x);
         return;
     }
-    const presets = t.presets || PRESETS[key] || [];
+    const presets = t.presets?.length ? t.presets : t.defaultChecks || PRESETS[key] || [];
     const presetFresh = (pr) => {
         const j = [...jobList()].reverse().find((k) => k.tree === key && k.task === pr.task && (k.input || "") === (pr.input || "") && ["ok", "fail"].includes(k.status));
         return !!j && j.status === "ok" && jobFresh(j, t) === "ok";
@@ -633,32 +685,9 @@ async function autoChainStep(key, why, tries, keep) {
     const tst = (t.stages || []).find((x) => x.id === "tests");
     if (tst && !tst.done)
         noteStuck("tests", v.tests === "green" ? "тесты на этом коде зелёные, но станция не отметилась" : "ставить нечего: пресетов нет или просьба без пунктов");
-    const rv = (t.stages || []).find((x) => x.id === "review");
     if (rv && !rv.done) {
-        // Свежее ревью на этом коде уже есть (вопросы ушли агенту) — новое не ставим, ждём правок.
-        if (reviewAnswered(t))
-            return;
-        // Сверх лимита повторяем только проверку правок по конкретным замечаниям.
-        if (reviewCapped(key, undefined, t)) {
-            if (!once("review-cap"))
-                return;
-            note("ревью: исчерпан лимит повторов или нет подтверждённых правок по замечаниям — решение за оркестратором и владельцем", "review-cap");
-            reviewEscalate(t);
-            return;
-        }
-        const step = reviewStep(t);
-        if (!once(step))
-            return;
-        note("ревью", "review");
-        const r = await startReview(key).catch((e) => {
-            // Отказ до создания задания не расходует попытку. Сторож повторит после паузы маршрута.
-            autoRan.delete(key + "|chain|" + t.fp + "|" + step);
-            note("ревью отложено: " + e.message, "review-wait");
-            return null;
-        });
-        if (r)
-            keep();
-        return r;
+        if (factory("proof") && !strictReviewDue(v,rv,true,t.proofChecks)) return;
+        return runReview();
     }
     if (!["green", "notneeded"].includes(v.regress) && (t.regress || []).length) {
         if (!once("regress"))
@@ -844,12 +873,8 @@ export function kickStalled(why, epic = "") {
         }
         if (!t || !t.exists || t.readOnly || !t.hasCode || (t.verdict && t.verdict.merged))
             continue;
-        const need = (t.stages || []).filter((s) => TRAIN_NEEDS.includes(s.id) && !s.done);
-        if (!need.length && settings.autoCommit !== false && (t.dirtyTracked || t.dirtyUntracked) && (t.stages || []).some((s) => s.id === 'review' && s.done))
-            need.push({ id: 'commit', label: 'Коммит' });
-        // Все нужные станции заморожены коммитом — проверяет поезд влива, толкать нечего.
-        if (!need.length || need.every((s) => frozenAfterCommit(x.slot, t.fp, STAGE_TASK[s.id] || s.id, null, s.id)))
-            continue;
+        const need = pendingStations(t);
+        if (!need.length) continue;
         if (jobList().some((j) => j.tree === x.slot && ['running', 'queued', 'waiting'].includes(j.status)))
             continue;
         if ((agents.get(x.slot) || {}).busy)
@@ -867,6 +892,14 @@ export function kickStalled(why, epic = "") {
 }
 
 // Слот → что уже пробовали по тупику ожидания («<fp>|chain», «<fp>|orch»): один шаг на один код ветки.
+// Замороженную после коммита станцию забирает поезд влива. Готовая ветка может ждать разрешения сколько угодно.
+function pendingStations(t) {
+    const need = (t.stages || []).filter(s => TRAIN_NEEDS.includes(s.id) && !s.done);
+    if (!need.length && settings.autoCommit !== false && (t.dirtyTracked || t.dirtyUntracked) && t.stages?.some(s => s.id === "review" && s.done))
+        need.push({ id: "commit", label: "Коммит" });
+    return need.filter(s => !frozenAfterCommit(t.key, t.fp, STAGE_TASK[s.id] || s.id, null, s.id));
+}
+
 const waitTried = new Map();
 
 /**
@@ -885,21 +918,30 @@ export function waitWatch(now = Date.now()) {
             continue;
         const t = snapNow().trees.find((z) => z.key === x.slot), a = agents.get(x.slot);
         const mine = jobList().filter((j) => j.tree === x.slot || (j.task === "merge" && j.slot === x.slot));
+        if (!t?.fp || !t.hasCode || agentSession(x.slot)?.pausedTurn) continue;
+        const open = pendingStations(t);
+        if (!open.length && !t.conflict?.length) {
+            waitTried.delete(x.slot);
+            continue;
+        }
+        const scope = JSON.stringify([t.wagon || t.wave, t.fp, open.map(s => s.id), t.conflict]);
+        const prev = waitTried.get(x.slot);
+        const attempt = prev?.scope === scope ? prev : null;
         const d = waitStuckAct({
             t, dec: slotDecisionOf(x.slot), now,
             busy: !!(a && !a.dead && (a.busy || (a.pending && a.pending.size))),
             live: mine.some((j) => LIVE_ST.includes(j.status)) || runInflight.size > 0 && [...runInflight].some((k) => k.startsWith(x.slot + "|")),
-            ownerQ: inboxCards().some((c) => c.kind === "ownerq" && c.tree === x.slot),
+            ownerQ: inboxCards().some((c) => waitsForOwner(c, x.slot)),
             lastJobEnd: Math.max(0, ...mine.map((j) => j.endedAt || 0)),
-            tried: waitTried.get(x.slot)?.mark || "",
-            notifiedAt: waitTried.get(x.slot)?.at,
-            orchBusy: !!agents.get(orchOfKey(x.slot))?.busy || inboxCards().some(c => c.kind === "ownerq" && c.tree === orchOfKey(x.slot)),
+            tried: attempt?.mark || "",
+            notifiedAt: attempt?.at,
+            orchBusy: !!agents.get(orchOfKey(x.slot))?.busy || inboxCards().some(c => waitsForOwner(c, orchOfKey(x.slot))),
             // Молчащего агента (без объявленного «ЖДУ») тоже считаем тупиком: иначе обрыв хода никто не заметит.
             silentOk: true,
         });
         if (!d.act)
             continue;
-        waitTried.set(x.slot, { mark: t.fp + "|" + d.act, at: now });
+        waitTried.set(x.slot, { scope, mark: t.fp + "|" + d.act, at: now });
         logEvent("wait.stuck", { tree: x.slot, act: d.act, why: d.why.slice(0, 200) });
         if (d.act === "chain") {
             for (const k of [...autoRan])
@@ -911,7 +953,6 @@ export function waitWatch(now = Date.now()) {
         }
         else {
             const orch = orchOfKey(x.slot);
-            const open = (t.stages || []).filter((s) => TRAIN_NEEDS.includes(s.id) && !s.done).map((s) => ({ label: s.label || s.id, hint: s.hint || "" }));
             if (orch)
                 sendWhenFree(orch, waitStuckText({ tag: t.tag || x.tag, key: x.slot, why: d.why, open, conflict: Array.isArray(t.conflict) ? t.conflict : [] }));
         }
@@ -954,6 +995,9 @@ export async function autoTrain(done) {
                 manualChain.delete(done.tree);
             return;
         }
+        // Быстрый прогон мог завершиться ещё до возврата из постановки.
+        // Его итог требует нового снимка даже при совпадении по времени.
+        if (choosingStep.has(tr.key)) await choosingStep.get(tr.key);
         await autoChain(tr.key, "после " + done.id);
     }
     catch (e) {
@@ -967,14 +1011,21 @@ export async function autoTrain(done) {
  * Подсказка слоту «следующая станция» в конце итогов прогонов (prompt.mjs resultsMessage). Красная станция — пусто:
  * сначала её разбор агентом. Тексты станции «Коммит» — scripts/dev/prompts/station-commit*.md.
  */
+export function strictReviewDue(v, rv, strict, proofs) {
+    return !!(strict && rv && !rv.done && checksReady({verdict:v,proofChecks:proofs}));
+}
+
 export function nextHint(t) {
     const v = t && t.verdict;
     if (!v)
         return "";
+    if (dependencyWait(t)) return dependencyWait(t);
     const auto = t && t.key ? autoTrainActive(t.key) : !!settings.autoTrain;
     const self = auto ? ": дашборд запустит сам и пришлёт результат, ты не запускай." : ": запустит владелец.";
     const okB = v.build === "ok" || v.build === "notneeded", okG = v.guards === "green" || v.guards === "notneeded";
     const okR = v.regress === "green" || v.regress === "notneeded", rv = (t.stages || []).find((x) => x.id === "review"), okRv = !rv || rv.done;
+    if (strictReviewDue(v, rv, factory("proof"), t.proofChecks) && PROJECT.stations.beforeBuild.every(id => t.stages?.find(s => s.id === id)?.done !== false))
+        return reviewAnswered(t) ? "На ревью есть замечания. Ждём правок." : "Следующая станция: независимое ревью после проверок" + self;
     if (!okB)
         return "";
     if (!okG)
@@ -986,7 +1037,7 @@ export function nextHint(t) {
                       : "") +
                   " — раньше тестов, они дешевле" +
                   self;
-    if (v.tests !== "green")
+    if (!["green","notneeded"].includes(v.tests))
         return v.tests === "fail" ? "" : "Гарды зелёные. Следующая станция: тесты волны" + self;
     if (!okRv)
         return "Гарды и тесты волны зелёные. Следующая станция: независимое ревью — до регресса, чтобы правки по замечаниям не гоняли регресс дважды" + self;

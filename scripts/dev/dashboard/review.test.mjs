@@ -508,3 +508,12 @@ test("предел ревью запрещает пустой повтор и н
     t.stages[0].done=true;
     assert.equal(reviewStop(t,b,[],{}),"");
 });
+
+test("автопоезд учитывает предварительно заданную квоту только в своей волне",()=>{
+    const t={wave:"wv-0001"},policy={reviewCalls:{"WV-0001":3}};
+    const jobs=["j1","j2","j3"].map(id=>({id,tree:"a",task:"review",reviewWave:t.wave,reviewInvoked:true}));
+    assert.equal(R.reviewCapped("a",jobs.slice(0,2),t,policy),false);
+    assert.equal(R.reviewCapped("a",jobs,t,policy),true);
+    assert.equal(R.reviewCapped("a",jobs.slice(0,2),t,{reviewCalls:{"WV-0002":3}}),true);
+    assert.equal(R.reviewCapped("a",jobs.slice(0,2),t,{...policy,reviewAfter:{"WV-0001":"j1"}}),true);
+})

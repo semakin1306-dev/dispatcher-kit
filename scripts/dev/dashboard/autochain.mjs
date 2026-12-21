@@ -1,3 +1,4 @@
+import { dependencyPreviews } from "./dependency-preview.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -16,8 +17,8 @@ import { factory, mask } from "../factory.mjs";
 // Кто зовёт: runner.mjs по окончании задачи (autoTrain), таймер boot.mjs (kickStalled), relay.mjs и http.mjs — постановка
 // задачи словом агента, оркестратора или кнопкой (runTask), relay.mjs — подсказка следующей станции слоту (nextHint).
 //
-// Порядок станций слота (autoChain): сборка → гарды → тесты волны → ревью → регресс по тронутым путям → коммит силами
-// агента → автовлив в staging. Ревью стоит до регресса: правки по замечаниям не гоняют регресс дважды. Гарды раньше
+// Порядок станций слота (autoChain): сборка → гарды → тесты волны → регресс по тронутым путям → ревью → коммит силами
+// агента → автовлив в staging. Гарды раньше
 // тестов: они дешевле. Поезд без своего кода (вагон ещё не выдан) — шаг «выдать следующий вагон» (trainStep).
 //
 // Состояние только в памяти: autoRan — какие станции уже ставились на каком отпечатке кода (ключ «слот|chain|fp|станция»):
@@ -99,7 +100,7 @@ export async function runTask(key, taskId, input, by = "решение слот�
 
 // Слот → отпечаток кода, на котором ворота последний раз отказали: автопоезд по нему отличает «отказано воротами»
 // от «не поставилось по сбою» (во втором случае отметки станций снимаются, чтобы попробовать снова).
-const previews = new Set(), previewLive = new Set();
+const previews = dependencyPreviews();
 const gateRefused = new Map();
 export const refusedOnCode = (key, fp) => !!fp && gateRefused.get(key) === fp;
 // «слот|задача|ввод» → отпечаток кода, на котором ворота не пустили прогон, потому что тот же уже зелёный.
@@ -481,27 +482,21 @@ async function autoChainStep(key, why, tries, keep) {
         return;
     if (t.train && !t.hasCode)
         return trainStep(t, (st) => chainOnce(key, t, st, why), (x, step) => chainNote(key, t, x, step, why));
+    // Предшественник мог доехать до первого задания зависимого слота.
+    if (stagingSlot(settings,key) && dependencyRoute(t,tr)==="ff") return syncDependency(t);
     if (!t.hasCode)
         return;
     if (dependencyWait(t) && stagingSlot(settings,key)) {
         const route = dependencyRoute(t,tr);
-        if (route === "ff") return syncDependency(t);
         if (route === "preview" && PROJECT_HOOKS.previewDependencies && !DRY) {
             const deps = t.after.map(k => snapNow()?.trees.find(x => x.key === k));
             if (deps.every(d => d?.fp && d.epic === t.epic && !agents.get(d.key)?.busy && !epicPaused(d.epic) && !autoTrainOffFor(d.key))) {
-                const sig = JSON.stringify([key,t.fp,...deps.map(d => [d.key,d.fp])]);
-                if (previews.has(sig) || previewLive.has(key)) return;
-                previewLive.add(key);
-                try {
-                    const result = await PROJECT_HOOKS.previewDependencies({slot:t, deps});
-                    if (result?.ok) {
-                        previews.add(sig);
-                        logEvent("dependency.preview",{tree:key,epic:t.epic,fp:t.fp,ok:true,cached:!!result.cached});
-                    }
-                } catch (e) {
-                    previews.add(sig);
-                    logEvent("dependency.preview",{tree:key,epic:t.epic,fp:t.fp,ok:false,why:e.message.slice(0,200)});
-                } finally { previewLive.delete(key); }
+                await previews.run(t,deps,PROJECT_HOOKS.previewDependencies,
+                    event=>{
+                        logEvent("dependency.preview",{tree:key,epic:t.epic,fp:t.fp,...event});
+                        if (event.retryAt) setTimeout(()=>autoChain(key,"повтор проверки связки")
+                            .catch(e=>console.error("автопоезд:",e.message)),Math.max(1,event.retryAt-Date.now())).unref();
+                    });
             }
         }
         if (route !== "wait") return;
@@ -596,11 +591,11 @@ async function autoChainStep(key, why, tries, keep) {
         // Свежее ревью на этом коде уже есть (вопросы ушли агенту) — новое не ставим, ждём правок.
         if (reviewAnswered(t) || t.review?.preflightBlock)
             return;
-        // Сверх лимита повторяем только проверку правок по конкретным замечаниям.
+        // Исчерпание квоты оставляет карточку без платного вызова.
         if (reviewCapped(key, undefined, t)) {
             if (!once("review-cap"))
                 return;
-            note("ревью: исчерпан лимит повторов или нет подтверждённых правок по замечаниям — решение за оркестратором и владельцем", "review-cap");
+            note("исчерпан лимит вызовов ревью", "review-cap");
             reviewEscalate(t);
             return;
         }
@@ -911,6 +906,12 @@ export function kickStalled(why, epic = "") {
             }
             continue;
         }
+        // Синхронизация не зависит от того, успел ли агент сделать первую правку.
+        if (t && stagingSlot(settings,x.slot) && dependencyRoute(t,treeByKey(x.slot))==="ff") {
+            if (!agents.get(x.slot)?.busy && !jobList().some(j=>j.tree===x.slot && LIVE_ST.includes(j.status)))
+                autoChain(x.slot,"готов предшественник").catch(e=>console.error("синхронизация зависимости:",e.message));
+            continue;
+        }
         if (!t || !t.exists || t.readOnly || !t.hasCode || (t.verdict && t.verdict.merged))
             continue;
         const need = pendingStations(t);
@@ -949,6 +950,7 @@ const waitTried = new Map();
  */
 export function automaticHold(t) {
     if (!t) return "";
+    if (t.planError && !t.verdict?.merged) return t.planError;
     if (t.review?.preflightBlock) return t.review.preflightBlock;
     const wait = dependencyWait(t);
     if (wait) return wait;
@@ -1072,6 +1074,7 @@ export function nextHint(t) {
     const v = t && t.verdict;
     if (!v)
         return "";
+    if (t.planError && !v.merged) return t.planError;
     if (dependencyWait(t)) return dependencyWait(t);
     const auto = t && t.key ? autoTrainActive(t.key) : !!settings.autoTrain;
     const self = auto ? ": дашборд запустит сам и пришлёт результат, ты не запускай." : ": запустит владелец.";
@@ -1092,16 +1095,15 @@ export function nextHint(t) {
                   self;
     if (!["green","notneeded"].includes(v.tests))
         return v.tests === "fail" ? "" : "Гарды зелёные. Следующая станция: тесты волны" + self;
-    if (!okRv)
-        return "Гарды и тесты волны зелёные. Следующая станция: независимое ревью — до регресса, чтобы правки по замечаниям не гоняли регресс дважды" + self;
     if (!okR)
         return (
-            "Гарды, тесты волны и ревью пройдены. Следующая станция: регресс — соседи по тронутым путям (" +
+            "Гарды и тесты волны пройдены. Следующая станция: регресс — соседи по тронутым путям (" +
             (t.regress || []).map((x) => x.label + (x.input ? " " + x.input : "")).join("; ") +
             ")" +
             self +
             (v.regress === "fail" ? " Регресс КРАСНЫЙ: разберись, твоя ли это поломка." : "")
         );
+    if (!okRv) return "Проверки пройдены. Следующая станция — независимое ревью" + self;
     if (factory("sandbox")) return prompt("factory-commit");
     if (selfCommitOn(settings))
         return prompt("station-commit-self", { wave: t.wagon || (t.wave ? String(t.wave).toUpperCase() : "WV-NNNN") });

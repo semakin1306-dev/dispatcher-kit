@@ -1,3 +1,4 @@
+import { scopeCheck } from "./audit-tree.mjs";
 import { manualOrch } from "./settings.mjs";
 import { changeRisk, riskLabel } from "./change-risk.mjs";
 import { factory } from "../factory.mjs";
@@ -557,6 +558,8 @@ export async function withStages(t, merges) {
         console.error("пресеты без спек:", e.message);
     }
     // Тесты волны: пресеты слота, иначе тесты по умолчанию из конфига (без ввода), иначе первый гард — чтобы станции было что ждать.
+    let scopePlan;
+    delete t.planError;
     const planFile = t.train ? wagonPlanFile(t, t.wagon) : planFileOf(t);
     t.reviewDocs = hasCode && !t.readOnly ? await reviewDocs(t.path) : "";
     t.proofChecks = [];
@@ -568,6 +571,7 @@ export async function withStages(t, merges) {
             t.presets = waveChecks(plan, t.wagon || t.wave, PROJECT.tasks, t.presets,
                 t.train ? t.trainArea : t.area, after);
             if (factory("proof")) {
+                if (!t.train && hasCode) scopePlan = plan;
                 const last = jobList().findLast(j => belongsToWave(j,t) && j.audit?.complete && j.status === "ok");
                 const audited = t.fp && last && last.fpEnd === t.fp && last.fpStart === last.fpEnd && sameDocs(last,t.reviewDocs) ? last.audit : null;
                 t.proofChecks = proofChecks(plan,t,jobList(),proofNeeds(plan,t),audited);
@@ -651,6 +655,11 @@ export async function withStages(t, merges) {
     const base = t.readOnly ? null : await git(t.path, ["merge-base", "staging", "HEAD"]);
     if (base && (!base.ok || !base.out)) throw Error("Не определена база регресса");
     const touched = t.readOnly ? [] : await touchedFiles(t.path, base.out);
+    // Проверяем границы до очереди прогонов. Полный аудит снимка остаётся обязательным.
+    if (scopePlan && !t.planError) {
+        try { scopeCheck(scopePlan,t.wave,touched); }
+        catch (e) { t.planError = "План волны — " + e.message.slice(0,170); }
+    }
     Object.defineProperty(t,"changedForMerge",{value:touched,configurable:true});
     t.touched = touched.filter((f) => !/__tests__\//.test(f));
     {

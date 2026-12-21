@@ -1,3 +1,4 @@
+import { automaticResults } from "./automatic-results.mjs";
 import { manualOrch } from "./settings.mjs";
 import { budget as tokenBudget } from "./service-usage.mjs";
 import { attest } from "./evidence.mjs";
@@ -2327,6 +2328,15 @@ export function actionableFail(j, fp = "") {
     return !(a && ["obsolete", "inherited"].includes(a.act));
 }
 
+function clearDeliveredResults(key,ids) {
+    const old = inboxCards().find(x=>x.kind==="result" && x.tree===key);
+    if (!old) return;
+    const sent=new Set(ids);
+    old.jobs=old.jobs.filter(id=>!sent.has(id));
+    if (!old.jobs.length) keepCards(x=>x!==old);
+    saveInbox();
+}
+
 /**
  * Отдать накопленные итоги: пока у слота идут прогоны — ждём (до 20 минут), чтобы агент получил итог станции целиком.
  * Зелёное при автопоезде агенту не шлём (автопоезд едет сам); красное при мёртвом агенте — поднимаем агента; агент занят —
@@ -2347,7 +2357,15 @@ export function flushResults(key, tries) {
     const a = agents.get(key);
     const curFp = ((snapNow() && snapNow().trees.find((x) => x.key === key)) || {}).fp || "";
     const fails = q.ids.map((id) => jobList().find((x) => x.id === id)).filter((j) => j && j.status === "fail");
-    const redNow = fails.some((j) => actionableFail(j, curFp));
+    const selected=autoTrainActive(key) && fails.length ? automaticResults(key,q.ids,jobList(),curFp) : null;
+    if (selected?.held.length) {
+        resultCard(key,selected.held);
+        logEvent("results.held",{tree:key,why:"Требуется проверка запуска без вызова автора",n:selected.held.length});
+        const held=new Set(selected.held);
+        q.ids=q.ids.filter(id=>!held.has(id));
+        if (!q.ids.length) { resultQ.delete(key); return; }
+    }
+    const redNow = fails.some((j) => (!selected || selected.ready.includes(j.id)) && actionableFail(j, curFp));
     if (redNow && autoTrainActive(key)) {
         const why = automaticHold(snapNow()?.trees.find(t => t.key === key));
         if (why) {
@@ -2363,13 +2381,9 @@ export function flushResults(key, tries) {
         resultQ.delete(key);
         markReported(q.ids, "stale-auto");
         logEvent("results.stale", { tree: key, n: q.ids.length });
-        const old = inboxCards().find((x) => x.kind === "result" && x.tree === key);
-        if (old) {
-            keepCards((x) => x !== old);
-            saveInbox();
-        }
+        clearDeliveredResults(key,q.ids);
         if (a)
-            push(a, { id: "stl-" + a.rev, t: "status", text: "Итог прогонов устарел (" + q.ids.length + "): агент не нужен, старый код уже в staging." });
+            push(a, { id: "stl-" + a.rev, t: "status", text: "Нет актуальных замечаний для автора по итогам прогонов (" + q.ids.length + ")." });
         return;
     }
     // Зелёное при автопоезде агенту не шлём — автопоезд едет сам.
@@ -2377,11 +2391,7 @@ export function flushResults(key, tries) {
         resultQ.delete(key);
         markReported(q.ids, "green-auto");
         logEvent("results.green", { tree: key, n: q.ids.length });
-        const old = inboxCards().find((x) => x.kind === "result" && x.tree === key);
-        if (old) {
-            keepCards((x) => x !== old);
-            saveInbox();
-        }
+        clearDeliveredResults(key,q.ids);
         if (a)
             push(a, { id: "grn-" + a.rev, t: "status", text: "Итог прогонов зелёный (" + q.ids.length + "): агенту не отправляю — автопоезд едет дальше сам." });
         return;
@@ -2411,7 +2421,7 @@ export function flushResults(key, tries) {
         return;
     }
     const old = inboxCards().find((x) => x.kind === "result" && x.tree === key);
-    const ids = autoTrainActive(key) ? fails.filter(j => actionableFail(j,curFp)).map(j => j.id) : [...new Set([...(old ? old.jobs : []), ...q.ids])];
+    const ids = autoTrainActive(key) ? fails.filter(j => selected?.ready.includes(j.id) && actionableFail(j,curFp)).map(j => j.id) : [...new Set([...(old ? old.jobs : []), ...q.ids])];
     if (old && !autoTrainActive(key)) {
         keepCards((x) => x !== old);
         saveInbox();
@@ -2560,7 +2570,7 @@ export async function sendBatch(tree, extraIds = [], {automatic=false} = {}) {
     const reason = check();
     if (reason) return hold(reason);
     const fp = snapNow()?.trees.find(t => t.key === tree)?.fp;
-    const ids = automatic ? [...new Set(extraIds)].filter(id => {
+    const ids = automatic ? automaticResults(tree,extraIds,jobList(),fp).ready.filter(id => {
         const j = jobList().find(x => x.id === id && x.tree === tree);
         return j && !j.reported && (j.task === "review" ? j.status === "fail" && !!j.review?.verdict && !staleRed(j,fp) : actionableFail(j,fp));
     }) : [...new Set([...(card ? card.jobs : []), ...(q ? q.ids : []), ...extraIds])];
@@ -2577,7 +2587,7 @@ export async function sendBatch(tree, extraIds = [], {automatic=false} = {}) {
         return { code: 409, body: { error: "агент сейчас отвечает: дождитесь конца ответа" } };
     const changed = check();
     if (changed) return hold(changed);
-    if (automatic && (fp !== snapNow()?.trees.find(t => t.key === tree)?.fp || ids.some(id => jobList().find(j => j.id === id)?.reported)))
+    if (automatic && (fp !== snapNow()?.trees.find(t => t.key === tree)?.fp || automaticResults(tree,ids,jobList(),fp).ready.length!==ids.length))
         return {code:409,body:{error:"Итог уже передан или код изменился",held:true}};
     if (q && !automatic) {
         clearTimeout(q.timer);

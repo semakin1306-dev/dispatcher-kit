@@ -157,3 +157,68 @@ test("проверенный повтор имеет свой резерв, по
     assert.equal(hold.amount,39160)
     assert.throws(()=>book.reserve({...review,delta:true}),/уже использован/)
 })
+
+test("первый дифф защищён от автора и соседа, оценка привязана к волне, модели и сессии",t=>{
+    const {book,create,file}=setup(t,{...limits,wave:225000,epic:260000,review:130000})
+    const first=book.reserve({...a,kind:"review"})
+    first.finish("codex",{in:120000,out:1000})
+    const tag="private-thread"
+    assert.equal(book.followUp(a.epic,b.wave,first.id,a.key,"m",tag),false)
+    assert.equal(book.followUp(a.epic,a.wave,first.id,a.key,"m",tag),true)
+    assert.ok(!fs.readFileSync(file,"utf8").includes(tag))
+    const restored=create()
+    assert.equal(restored.status(a.epic,a.wave).review.need,60500)
+    assert.equal(restored.status(b.epic,b.wave).review.protectedOther,60500)
+    assert.throws(()=>restored.reserve({...b,kind:"review"}),/эпик/)
+    const fix=restored.reserve(a)
+    assert.equal(fix.progress("codex",{in:39000,out:0}),true)
+    fix.finish("codex",{in:39000,out:0})
+    const repeat={...a,kind:"review",delta:true,model:"m",session:tag}
+    for(const diff of [{session:"other"},{model:"m2"},{delta:false},{key:"other"},{chars:150000}])
+        assert.throws(()=>restored.reserve({...repeat,...diff}),/доступно/)
+    const call=restored.reserve(repeat)
+    assert.equal(call.amount,60500)
+    assert.equal(restored.status(b.epic,b.wave).review.protectedOther,0)
+    call.finish("codex",{in:20000,out:500},{basis:"turn"})
+    restored.accepted(a.epic,a.wave,call.id)
+    assert.equal(create().status(b.epic,b.wave).review.protectedOther,0)
+})
+test("неподтверждённое продолжение не даёт скидки, ручная контрольная точка остаётся одноразовой",t=>{
+    const {book}=setup(t,{...limits,epics:{demo:{reviewAfter:{"WV-0001":"j1"}}}})
+    const call=book.reserve({...a,kind:"review",delta:true})
+    call.finish("codex",{in:7000,out:0},{basis:"unverified"})
+    assert.equal(book.followUp(a.epic,a.wave,call.id,a.key,"m","thread"),false)
+    assert.equal(book.status(a.epic,a.wave).review.need,limits.review)
+    assert.throws(()=>book.reserve({...a,kind:"review",delta:true}),/использован/)
+})
+
+test("квота волны применяется до запуска и уступает разовому разрешению",t=>{
+    const policy={reviewCalls:{"WV-0001":3}}
+    const get=extra=>setup(t,{...limits,epics:{demo:{...policy,...extra}}}).book
+    const book=get({})
+    const review={...a,kind:"review"}
+    for(let i=0;i<3;i++) {
+        assert.equal(book.status(a.epic,a.wave).review.capped,false)
+        book.reserve(review).finish("codex",{in:100,out:10})
+    }
+    assert.equal(book.status(a.epic,a.wave).review.capped,true)
+    assert.throws(()=>book.reserve(review),/лимит вызовов/)
+    const one=get({reviewAfter:{"WV-0001":"j2"}})
+    one.reserve(review).finish("codex",{in:100,out:10})
+    assert.throws(()=>one.reserve(review),/уже использован/)
+    assert.throws(()=>get({reviewCalls:{"WV-0001":1.5}}),/предел вызовов/)
+})
+
+test("после короткого ответа резерв покрывает следующее продолжение из истории",t=>{
+    const {book}=setup(t,{...limits,wave:350000,epic:350000,review:130000,
+        epics:{demo:{reviewCalls:{"WV-0001":4}}}})
+    const review={...a,kind:"review",model:"m",session:"s"}
+    for(const [delta,cost,reserve] of [[false,120970,130000],[true,19580,60485],[true,9020,39160],[true,21878,39160]]) {
+        const hold=book.reserve({...review,delta})
+        assert.equal(hold.amount,reserve)
+        assert.ok(hold.amount>=cost)
+        hold.finish("codex",{in:cost,out:0},{basis:"turn"})
+        if(cost!==21878) assert.equal(book.followUp(a.epic,a.wave,hold.id,a.key,"m","s"),true)
+    }
+    assert.equal(book.status(a.epic,a.wave).epic.spent,171448)
+})

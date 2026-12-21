@@ -1,10 +1,13 @@
 // Лимит на новые входные токены, запись кеша и выход. Резерв списывается до отправки.
 // Владелец журнала — один сервер диспетчерской. Чтение кеша уже учтено в прежних ходах.
 import fs from "node:fs"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { writeAtomicSync } from "./store.mjs"
 import { tokenParts } from "./token-stats.mjs"
 
+// Идентификатор сессии не дублируем в реестре расходов.
+const sessionTag = (key,model,session) => model && session ?
+    createHash("sha256").update(JSON.stringify([key,model,session])).digest("hex") : ""
 const number = n => Number.isSafeInteger(n) && n >= 0
 const check = (v, message) => { if (!v) throw Error("Бюджет токенов — " + message) }
 export function charge(runtime, usage) {
@@ -26,6 +29,8 @@ export function createBudget(file, policy, notify = () => {}) {
         for (const k of ["wave","epic","turn","review","orch","turns","orchLimit"])
             check(number(p[k] ?? policy[k]) && (p[k] ?? policy[k]) > 0, "неверный предел " + k)
     for (const p of Object.values(policy.epics || {})) {
+        for (const [wave,n] of Object.entries(p.reviewCalls || {}))
+            check(/^WV-\d+$/.test(wave) && Number.isSafeInteger(n) && n>0,"неверный предел вызовов ревью")
         if (p.finishWaves) check(Array.isArray(p.finishWaves) && p.finishWaves.every(w=>/^WV-\d+$/.test(w)), "неверный список резервов")
         for (const [wave,n] of Object.entries(p.waveLimits || {}))
             check(/^WV-\d+$/.test(wave) && number(n) && n > 0,"неверный предел волны")
@@ -52,12 +57,20 @@ export function createBudget(file, policy, notify = () => {}) {
     const config = epic => ({...policy,...(Object.hasOwn(policy.epics || {},epic) ? policy.epics[epic] : {})})
     // Для повторной проверки используем только сверенный расход продолжения.
     // Двойной запас на чтение снимка. Полный запрос проверяется отдельно при выдаче.
-    function reviewNeed(p,rows,epic,wave,delta=true) {
+    function reviewNeed(p,rows,epic,wave,delta=true,tag=null) {
         const paid=rows.filter(r=>r.epic===epic && r.wave===wave && r.kind==="review" && r.state==="paid").slice(-3)
         const full=Math.max(p.review,...paid.map(r=>Math.ceil(r.amount*1.1)))
         const last=paid.at(-1)
-        if (!delta || !p.reviewAfter?.[wave] || !last?.amount || !(last.correction || last.verifiedDelta)) return full
-        return Math.min(full,Math.max(8192,last.amount*2))
+        if (!delta || !last?.amount) return full
+        if (last.followUp) {
+            if (tag!==null && tag!==last.followUp) return full
+            // Первая разница ещё не измерена. Оставляем минимум один ход и половину предыдущего пакета.
+            if (!last.verifiedDelta && !last.correction)
+                return Math.min(full,Math.max(8192,p.turn,Math.ceil(last.amount/2)))
+        } else if (!p.reviewAfter?.[wave] || !(last.correction || last.verifiedDelta)) return full
+        // Единичный короткий ответ не должен обнулить запас на чтение кода.
+        const recent=paid.filter(r=>r.correction || r.verifiedDelta)
+        return Math.min(full,Math.max(8192,...recent.map(r=>r.amount*2)))
     }
     function status(epic,wave,rows=read().rows) {
         const p = config(epic)
@@ -81,7 +94,7 @@ export function createBudget(file, policy, notify = () => {}) {
             const protectedOther=reserveLeft(p,rows,epic,w,"review").other
             const available=Math.max(0,Math.min(result.wave.remaining,result.epic.remaining-protectedOther))
             const need=reviewNeed(p,rows,epic,w)
-            const capped=at ? used.length>0 : !!p.finishWaves?.includes(w) && used.length>=2
+            const capped=at ? used.length>0 : (!!p.finishWaves?.includes(w) || !!p.reviewCalls?.[w]) && used.length>=(p.reviewCalls?.[w] ?? 2)
             result.review={need,available,protectedOther,capped,blocked:!!(capped || result.epic.unknown || available<need)}
         }
         return result
@@ -89,19 +102,24 @@ export function createBudget(file, policy, notify = () => {}) {
     // Считаем резерв из журнала под той же блокировкой, что и выдачу хода.
     function reserveLeft(p,rows,epic,wave,kind) {
         const waves=new Set([...Object.keys(p.reviewAfter || {}),...(p.finishWaves || [])])
+        // Даже без ручного finishWaves сохраняем один резерв на ответ по замечаниям.
+        const latest=new Map()
+        for (const r of rows) if (r.epic===epic && r.kind==="review") latest.set(r.wave,r)
+        for (const r of latest.values()) if (r.followUp && !r.accepted) waves.add(r.wave)
         let own=0, other=0
         for (const w of waves) {
             if (kind==="review" && w===wave) continue
             const checkpoint=p.reviewAfter?.[w]
             const used=rows.filter(r=>r.epic===epic && r.wave===w && r.kind==="review" && r.resumed===checkpoint)
-            if (used.length >= (checkpoint ? 1 : 2) || used.some(r=>r.accepted)) continue
-            const need=checkpoint ? reviewNeed(p,rows,epic,w) : Math.max(p.review,...used.map(r=>Math.ceil(r.amount*1.1)))
+            if (used.length >= (checkpoint ? 1 : (p.reviewCalls?.[w] ?? 2)) || used.some(r=>r.accepted)) continue
+            if (latest.get(w)?.state==="held") continue
+            const need=reviewNeed(p,rows,epic,w)
             if (w===wave) own=need
             else other+=need
         }
         return {own,other}
     }
-    function reserve({epic,wave="",key,kind="turn",chars=0,context=0,delta=false}) {
+    function reserve({epic,wave="",key,kind="turn",chars=0,context=0,delta=false,model="",session=""}) {
         check(epic && key,"не удалось определить эпик")
         wave = wave.toUpperCase()
         const p = config(epic)
@@ -118,10 +136,11 @@ export function createBudget(file, policy, notify = () => {}) {
             const left=reserveLeft(p,rows,epic,wave,kind)
             protectedReview=left.own
             protectedEpic=left.own+left.other
-            if (kind==="review" && !resumed && p.finishWaves?.includes(wave))
-                check(rows.filter(r=>r.epic===epic && r.wave===wave && r.kind==="review").length<2,"два вызова ревью использованы")
+            if (kind==="review" && !resumed && (p.finishWaves?.includes(wave) || p.reviewCalls?.[wave]))
+                check(rows.filter(r=>r.epic===epic && r.wave===wave && r.kind==="review").length<(p.reviewCalls?.[wave] ?? 2),
+                    p.reviewCalls?.[wave] ? "лимит вызовов ревью исчерпан" : "два вызова ревью использованы")
             const recent=rows.filter(r=>r.epic===epic && r.key===key && r.kind===kind && r.state==="paid").slice(-3)
-            const estimate=kind==="review" ? reviewNeed(p,rows,epic,wave,delta) : Math.max(floor,...recent.map(r=>Math.ceil(r.amount*1.1)))
+            const estimate=kind==="review" ? reviewNeed(p,rows,epic,wave,delta,sessionTag(key,model,session)) : Math.max(floor,...recent.map(r=>Math.ceil(r.amount*1.1)))
             const amount=Math.max(estimate,coldStart(context,chars))
             for (const [label,b] of [["эпик",s.epic],["волна",s.wave],["оркестратор",kind==="orch" && s.orch]]) {
                 if (!b) continue
@@ -167,12 +186,24 @@ export function createBudget(file, policy, notify = () => {}) {
                     check(r?.state==="held","резерв не найден")
                     r.state=n===null ? "unknown" : "paid"
                     if (n!==null) r.amount=n
+                    if (accounting?.basis==="unverified") r.unverified=true
                     if (delta && kind==="review" && runtime==="codex" && accounting?.basis==="turn" && n>0) r.verifiedDelta=true
                 })
                 done=true
                 report()
             }
         }
+    }
+    function followUp(epic,wave,id,key,model,session) {
+        const tag=sessionTag(key,model,session)
+        if (!id || !tag || !wave) return false
+        return change(rows=>{
+            const r=rows.findLast(x=>x.epic===epic && x.wave===wave.toUpperCase() && x.kind==="review")
+            if (!r || r.id!==id || r.key!==key || r.accepted || r.state!=="paid" || !r.amount || r.unverified) return false
+            if (r.followUp && r.followUp!==tag) return false
+            r.followUp=tag
+            return true
+        })
     }
     function accepted(epic,wave,id) {
         if (!id) return
@@ -194,11 +225,12 @@ export function createBudget(file, policy, notify = () => {}) {
             if (row.correction?.callId===callId && row.amount===after) return false
             check(!row.correction && row.amount===before && !rows.some(r=>r.correction?.turnId===turnId),"запись изменилась")
             row.correction={callId,turnId,before,at:Date.now()}
+            delete row.unverified
             row.amount=after
             return true
         })
     }
-    return {reserve,status,config,accepted,reconcileReview,snapshot() {
+    return {reserve,status,config,accepted,followUp,reconcileReview,snapshot() {
         const {rows}=read()
         return (epic,wave) => status(epic,wave,rows)
     }}

@@ -241,3 +241,15 @@ test("отрицательное ревью не ставится второй �
         assert.equal(resultQ.has(job.tree),false)
     } finally { settings.stagingSlots=previous }
 })
+
+test("подсказка слота сначала показывает границы плана, затем регресс и только потом ревью", async()=>{
+    const { automaticHold }=await import("./autochain.mjs")
+    const t={key:"slot-a",verdict:{build:"ok",guards:"green",tests:"green",regress:"none"},
+        stages:[{id:"review",done:false}],planError:"За границами волны"}
+    assert.equal(nextHint(t),t.planError)
+    assert.equal(automaticHold(t),t.planError)
+    delete t.planError
+    assert.match(nextHint(t),/регресс/)
+    t.verdict.regress="green"
+    assert.match(nextHint(t),/ревью/)
+})

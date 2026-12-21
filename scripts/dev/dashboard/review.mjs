@@ -324,7 +324,7 @@ export async function startReviewNow(key, force) {
         if (stop) throw Error(stop);
     }
     if (!force && reviewCapped(key, jobList(), t))
-        throw Error("Два круга ревью уже состоялись. Нужен разбор замечаний перед новым запуском");
+        throw Error("Лимит ревью исчерпан. Нужен разбор замечаний перед новым запуском");
     if (factory("proof") && !checksReady(state))
         throw Error("Ревью ждёт успешной сборки, гардов, проверок плана и регресса");
     const reviewedFp = await codeFp(t.path, true);
@@ -728,7 +728,7 @@ export function reviewCapped(key, jobs = jobList(), t = {}, policy = tokenBudget
     const history = jobs.filter(j => belongsToWave(j,wave) && (j.review?.verdict || j.reviewInvoked));
     // Точка возобновления фиксируется владельцем. Предыдущий вердикт и карточки остаются у reviewContext.
     if (at) return history.at(-1)?.id !== at;
-    return history.length >= 2;
+    return history.length >= (policy?.reviewCalls?.[(t.wagon || t.wave || "").toUpperCase()] ?? 2);
 }
 
 export function reviewStop(t, balance, jobs = jobList(), policy = tokenBudget?.config(t.epic)) {
@@ -753,14 +753,15 @@ export function reviewEscalate(t) {
         t.tag +
         " (" +
         t.key +
-        ") исчерпало два автоматических круга. Проверь причину остановки.\n\nПоследнее ревью (" +
+        ") исчерпало лимит вызовов. Проверь причину остановки.\n\nПоследнее ревью (" +
         (last ? last.id : "?") +
         "):\n" +
         short((last && last.review && last.review.text) || "", 3000) +
         "\n\nДоклад автора после замечаний:\n" +
         (reply ? short(reply, 4000) : "(блоком доклада автор не ответил — доводы смотри в коде ветки)") +
         "\n\nСобери нерешённые дефекты в одно задание для слота. При споре укажи конкретное решение, которое нужно от владельца. Не подменяй независимый вердикт ручной отметкой.";
-    if (!inboxCards().some((x) => x.kind === "relay" && x.tree === t.key && isOrch(x.to) && /дважды вернулось с вопросами|исчерпало два автоматических круга/.test(x.text || ""))) {
+    if (!inboxCards().some((x) => x.kind === "relay" && x.tree === t.key && isOrch(x.to) &&
+        /дважды вернулось с вопросами|исчерпало два автоматических круга|исчерпало лимит вызовов/.test(x.text || ""))) {
         const card = { id: ibId(), kind: "relay", tree: t.key, to: "orchestrator", toTag: "ОРК", text: txt, at: Date.now() };
         addCard(card);
         saveInbox();
@@ -896,6 +897,13 @@ export function parseReview(job) {
     };
     job.status = verdict === "ЗА" ? "ok" : "fail";
     if (verdict === "ЗА" && job.reviewReservation && job.reviewWave) tokenBudget?.accepted(treeByKey(job.tree)?.epic,job.reviewWave,job.reviewReservation);
+    if (verdict!=="ЗА" && job.reviewReservation && job.reviewWave && tokenBudget &&
+        stagingSlot(settings,job.tree) && job.audit?.complete && job.audit.votes?.length===1 && enabledSaving("delta")) {
+        const vote=job.audit.votes[0], saved=job.reviewSessions?.[vote?.role];
+        if (vote?.runtime==="codex" && vote.total===1 && vote.done===1 && saved?.id && !saved.segmented &&
+            saved.content===job.audit.content && !reviewCapped(job.tree,jobList(),{...treeByKey(job.tree),wave:job.reviewWave}))
+            tokenBudget.followUp(treeByKey(job.tree)?.epic,job.reviewWave,job.reviewReservation,job.tree,vote.model,saved.id);
+    }
     logEvent("review.verdict", { tree: job.tree, id: job.id, verdict, wave: job.reviewWave, checked: job.recheckIds || [],
         resolved: (job.recheckIds || []).filter(id => !pending.includes(id)), votes: job.review.votes });
     const skipLine = skipped.length ? " · не понадобились: " + skipped.map((v) => v.name).join(", ") : "";

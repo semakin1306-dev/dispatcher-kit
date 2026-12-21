@@ -36,3 +36,14 @@ test("состояние последнего хода не затирают б�
         {type:"agent.service",key:"s1",at:now,ok:true,wave:"WV-1001"}],now);
     assert.deepEqual(s.byKey.s1.lastTurn,{wave:"WV-1001",at:now-10,ok:false});
 });
+
+test("внешний чат — дельта счётчиков, дубли, сброс и отсутствие данных", async () => {
+    const {externalUsage} = await import("./token-stats.mjs");
+    const line = (ms,n) => JSON.stringify({timestamp:new Date(ms),payload:{type:"token_count",info:{
+        total_token_usage:{input_tokens:n*10,cached_input_tokens:n*8,output_tokens:n}}}});
+    const a = [line(1,1),line(3,3),line(4,3),line(9,8)];
+    const s = await externalUsage(a,2,5);
+    assert.deepEqual(s,{input:20,cached:16,output:2,charged:6,samples:1,last:4,incomplete:false});
+    assert.equal((await externalUsage([...a,line(5,1)],2,5)).incomplete,true);
+    assert.equal((await externalUsage([],2,5)).incomplete,true);
+});

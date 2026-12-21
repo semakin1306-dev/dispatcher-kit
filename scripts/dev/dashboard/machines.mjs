@@ -332,7 +332,7 @@ export function createMachinesApi({ machines = PROJECT.machines, limitsFile = nu
     }
 
     /** Прогон задачи на удалённой машине → код возврата удалённой команды (255 — ssh не дошёл). */
-    async function slotRun({ jobId, key, cwd, cmd }, write, onChild, mk) {
+    async function slotRun({ jobId, key, cwd, cmd, isolated, cancelled }, write, onChild, mk) {
         const m = machines[mk];
         if (!m || !m.ssh || mk === "local")
             throw new Error("машина «" + mk + "» не описана в machines или у неё нет ssh");
@@ -341,6 +341,15 @@ export function createMachinesApi({ machines = PROJECT.machines, limitsFile = nu
         const own = res.get(jobId), idx = own ? own.idx : 0, label = m.label || mk;
         if (own)
             own.key = key; // уборка папок прогонов не трогает слот, у которого идёт прогон
+        if (isolated) {
+            write(`[${label}] место ${idx}: изолированная проверка\n`);
+            const body=await isolated(run);
+            if (!body || typeof body!=="string") throw Error("Нет команды изолированной проверки");
+            if (cancelled?.()) return 130;
+            const r=await sshRun(mk,groupWrap(body,pidFileOf(project,jobId)),{onOut:write,onChild});
+            if (r.code===255) hostFail(mk,r);
+            return r.code;
+        }
         write(`[${label}] место ${idx}: снимок папки слота → доставка по sha → подготовка → службы → прогон\n== код\n`);
         const snap = await snapshot(cwd);
         write("снимок " + snap.sha.slice(0, 10) + (snap.dirty ? " — с несохранёнными правками; ветка и индекс слота не тронуты" : "") + "\n");

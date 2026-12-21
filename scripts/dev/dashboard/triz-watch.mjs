@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { advice, cycles, overBudget, repeated, WEEK } from "./triz-rules.mjs";
 
-export function trizWatch({ state, readEvents, checks, ensure, send, record, save, seen = {}, now = Date.now }) {
+export function trizWatch({ localOnly=false, state, readEvents, checks, ensure, send, record, save, seen = {}, now = Date.now }) {
     let running = false;
     const hash = (epic, id) => createHash("sha256").update(JSON.stringify([epic, id])).digest("hex");
     return async function scan() {
@@ -25,15 +25,15 @@ export function trizWatch({ state, readEvents, checks, ensure, send, record, sav
                     // Расход выше среднего сам по себе не оправдывает новый расход на анализ.
                     const actionable = batch => batch.some(s => s.kind !== "tokens");
                     if (!actionable(pending(current()))) continue;
-                    const agent = await ensure(epic);
+                    const agent = localOnly ? {key:"orchestrator@"+epic} : await ensure(epic);
                     // Пока поднималась сессия, мог начаться другой ход, влив или пауза.
                     const batch = pending(current());
                     if (!actionable(batch) || !agent || agent.dead || agent.busy || agent.stopping || agent.pending?.size) continue;
-                    send(agent, advice(batch));
+                    if (!localOnly) send(agent, advice(batch));
                     for (const s of batch) seen[hash(epic, s.id)] = now();
                     for (const [k, at] of Object.entries(seen)) if (at < now() - 8 * WEEK) delete seen[k];
                     await save(seen);
-                    record("triz.sent", { epic, key: agent.key, reasons: batch.map(s => s.kind) });
+                    record(localOnly ? "triz.local" : "triz.sent", { epic, key: agent.key, reasons: batch.map(s => s.kind) });
                 } catch (e) {
                     record("triz.error", { epic, error: String(e.message).slice(0, 180) });
                 }

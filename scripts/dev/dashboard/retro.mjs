@@ -1,4 +1,6 @@
-import { meter } from "./service-usage.mjs";
+import { externalUsage } from "./token-stats.mjs";
+import { createInterface } from "node:readline";
+import { meter, paidCall } from "./service-usage.mjs";
 // retro.mjs — ретро эпика: после закрытия эпика разовый агент разбирает журнал событий, прогоны и провалы проверок и
 // предлагает правки процесса (гард, навык, правило диспетчерской) — они заводятся карточками бэклога. Модуль включается
 // в конфиге проекта и требует бэклога.
@@ -126,6 +128,16 @@ export async function retroInput(epic, { now = Date.now(), events = null, runs =
     const { from, to } = epicWindow(epic, events, runs, now);
     const keys = new Set([...(epic.slots || []).map((x) => x.slot), "orchestrator@" + epic.id]);
     const progress = epicProgress({ epic, events, runs, now: to, windowMs: Math.max(to - from + 60e3, 3600e3) });
+    // Источник указывается локально и отдельно для каждого эпика. Содержимое чата не сохраняем.
+    if (process.env.DASH_RETRO_CHATS) {
+        try {
+            const file = JSON.parse(process.env.DASH_RETRO_CHATS)[epic.id];
+            if (typeof file === "string" && path.isAbsolute(file)) {
+                const lines = createInterface({input:fs.createReadStream(file),crlfDelay:Infinity});
+                progress.externalUsage = await externalUsage(lines,from,to);
+            }
+        } catch { progress.externalUsage = {incomplete:true}; }
+    }
     const entries = [];
     for (const j of runs) {
         if (j.status !== "fail" || !ownedBy(j, epic.id, keys))
@@ -180,7 +192,8 @@ export async function runAgent(id, { prompt, dir, plans }) {
     running.add(id);
     let r;
     try {
-        r = await runOnce({ onUsage: meter("orchestrator@" + id, "retro"), prompt, cwd: MAIN, model, readOnly: true, allowBash: false, addDirs, maxTurns: 80, timeoutMs: RETRO_LIMIT_MS });
+        r = await paidCall(runOnce,{ onUsage: meter("orchestrator@" + id, "retro"), prompt, cwd: MAIN, model,
+            readOnly: true, allowBash: false, addDirs, maxTurns: 80, timeoutMs: RETRO_LIMIT_MS },"orchestrator@"+id,"","orch");
     }
     finally {
         running.delete(id);

@@ -117,7 +117,7 @@ node setup.mjs doctor
 
 ### 7. Чего не выразить конфигом
 
-Сборка, которая зависит от того, какие файлы менялись; особая подготовка слота; своя команда прогона на удалённой машине; свой разбор вывода тестов — всё это пишется функциями в одном необязательном файле `dispatcher.project.mjs` рядом с конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput`, `checkScopes`, `sandboxProfile`, `reviewReferences`, `proofInputs`, `buildReady`. Описания — в `docs/recipes/`.
+Сборка, которая зависит от того, какие файлы менялись; особая подготовка слота; своя команда прогона на удалённой машине; свой разбор вывода тестов — всё это пишется функциями в одном необязательном файле `dispatcher.project.mjs` рядом с конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput`, `checkScopes`, `sandboxProfile`, `remoteSandbox`, `reviewReferences`, `proofInputs`, `buildReady`, `previewDependencies`, `reviewFixture`. Описания — в `docs/recipes/`.
 
 Правило: своё у проекта живёт только в `dispatcher.project.json`, `dispatcher.project.mjs` и папке `project/`. Код диспетчерской под проект не правится — тогда её можно обновлять обычным `git pull`.
 

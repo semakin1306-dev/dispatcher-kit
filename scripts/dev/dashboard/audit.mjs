@@ -45,7 +45,7 @@ export async function audit({data,identity,snapshot,parts,risky,fast,render,run,
   // Большой исходный снимок не мешает целиком проверить небольшую разницу.
   // Истории отдельных фрагментов не продолжаем. Для них нужен самодостаточный запрос.
   const eligible = codex && !force && (previous?.id || clean && previous?.segmented) && delta
-  const compact = eligible && clean && split.length > 1 && !cancelled() ? await delta() : null
+  const compact = eligible && split.length > 1 && !cancelled() ? await delta() : null
   const joined = compact && compact.length <= CODEX_PACKET_LIMIT && compact.length < parts.reduce((n,p) => n+p.block.length,0)
   const chunks = joined ? [parts.map(p => p.block).join("")] : split
   const dir = path.join(data,"audit","checks")
@@ -71,7 +71,7 @@ export async function audit({data,identity,snapshot,parts,risky,fast,render,run,
       const next = single && eligible ? (joined ? compact : await delta()) : null
       const resume = next && next.length < base.length ? previous : null
       const isolated = !!resume && clean
-      const r = isolated ? await run(next+tail,undefined,true) : await reviewRound({previous:resume,full:input,next:next+tail,run,cancelled})
+      const r = isolated ? await run(next+tail,undefined,true) : await reviewRound({previous:resume,full:input,next:next+tail,run,cancelled,allowReset:!joined})
       if (!r.ok || cancelled()) return {...r,ok:false,text:""}
       if (factory("redact")) r.text = mask(r.text)
       result = parse(r.text,id,checks.length)

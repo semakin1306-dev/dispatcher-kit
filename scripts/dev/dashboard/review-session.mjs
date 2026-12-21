@@ -38,11 +38,12 @@ export function followup(previous, parts, report, prev, max, loose = "") {
     ].filter(Boolean).join("\n\n");
 }
 
-export async function reviewRound({ previous, full, next, run, cancelled }) {
+export async function reviewRound({ previous, full, next, run, cancelled, allowReset = true }) {
     if (!previous) return run(full);
     const r = await run(next, previous.id);
     if (cancelled()) return r;
     if (r.ok && r.sessionId === previous.id) return { ...r, continued: true };
+    if (!allowReset) return r.ok ? {ok:false,text:"",err:"Не подтверждена прежняя сессия ревью"} : r;
     if (r.ok ||
         /(?:session|thread|conversation|rollout).*(?:not found|missing|unknown|invalid|expired|does not exist)/i.test(r.err) ||
         /(?:no|unknown|cannot find|failed to resume).*?(?:session|thread|conversation|rollout)/i.test(r.err))
@@ -67,10 +68,10 @@ export function auditSession(t, br, scope, strict, base, rv, model, prior) {
 // У Codex вход включает кеш. Сравниваем только измеренный новый вход одного голоса на той же волне.
 export function expensiveResume(events, {tree, wave, role, model, jobId}) {
     const calls = events.filter(e => e.type === "agent.service" && e.key === tree && e.wave === wave &&
-        e.purpose === "review-" + role && e.runtime === "codex" && e.model === model && e.ok && e.measured &&
+        e.accounting?.basis !== "unverified" && e.purpose === "review-" + role && e.runtime === "codex" && e.model === model && e.ok && e.measured &&
         Number.isSafeInteger(e.in) && Number.isSafeInteger(e.cr) && e.in >= e.cr && e.cr >= 0);
     const i = calls.findLastIndex(e => e.jobId === jobId);
     if (i < 0 || !calls[i].continued) return false;
-    const full = calls.slice(0,i).findLast(e => e.continued === false && !e.clean);
+    const full = calls.slice(0,i).findLast(e => e.continued === false);
     return !!full && full.in > full.cr && calls[i].in - calls[i].cr > full.in - full.cr;
 }

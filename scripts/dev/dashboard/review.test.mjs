@@ -489,3 +489,22 @@ test("ссылка на корень снимка допустима, ссылк
     fs.symlinkSync(external,rules,"junction");
     assert.equal(R.snapshotRules(alias,["app/x.ts"]),"");
 });
+
+test("после контрольной точки доступен один новый круг без сброса прошлых вердиктов",()=>{
+    const policy={reviewAfter:{"WV-0001":"j2"}},t={wave:"wv-0001"};
+    const job=id=>({id,tree:"a",task:"review",reviewWave:t.wave,review:{verdict:"ВОПРОСЫ"}});
+    assert.equal(R.reviewCapped("a",[job("j1"),job("j2")],t,policy),false);
+    assert.equal(R.reviewCapped("a",[job("j1")],t,policy),true);
+    assert.equal(R.reviewCapped("a",[job("j2"),job("j3")],t,policy),true);
+});
+
+test("предел ревью запрещает пустой повтор и не задерживает одобренный снимок", async () => {
+    const {reviewStop} = await import("./review.mjs");
+    const t={key:"a",wave:"WV-0001",stages:[{id:"review",done:false}]};
+    const b={review:{blocked:true,capped:true,available:68704,need:130000}};
+    assert.match(reviewStop(t,b,[],{}),/68704.*130000/);
+    assert.equal(reviewStop(t,{review:{blocked:false}},[],{}),"");
+    assert.match(reviewStop(t,{error:true},[],{}),/сверки/);
+    t.stages[0].done=true;
+    assert.equal(reviewStop(t,b,[],{}),"");
+});

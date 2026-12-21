@@ -212,9 +212,9 @@ async function deliverTo(key, text, kind) {
         logEvent("annot.logged", { to: key, kind, chars: text.length });
         return { ok: true, logged: true };
     }
-    const r = await sendToAgent(key, text);
+    const r = await sendToAgent(key, text,null,true);
     if (r.code === 409) {
-        sendWhenFree(key, text);
+        sendWhenFree(key, text,{interactive:true});
         return { ok: true, queued: true };
     }
     if (r.code !== 200)

@@ -136,6 +136,20 @@ export function reviewReceipts(t,plan,links,jobs,content,read,inputs) {
   return [...groups.values()]
 }
 
+// Сверяем строку в базе и в проверенном снимке. Новые совпадения остаются блокирующими.
+export async function confirmedFixture(root,base,scan,pin) {
+  if (!pin || !Number.isSafeInteger(pin.line) || pin.line<1 || !/^[a-f0-9]{64}$/.test(pin.sha256)) return null
+  const issue=scan.issues.find(x=>x.kind==="возможный секрет" && x.file===pin.file && x.line===pin.line)
+  if (!issue) return null
+  const file=scan.files.find(f=>f.file===issue.file)
+  if (!file) return null
+  const current=await fs.promises.readFile(path.join(root,file.file),"utf8")
+  const line=current.split("\n")[issue.line-1]
+  if (!line || digest(current)!==file.hash || digest(line)!==pin.sha256) return null
+  const before=await git(root,["show","--no-textconv",base+":"+file.file],20000,true)
+  return before.ok && before.out.split("\n")[issue.line-1]===line ? issue : null
+}
+
 export async function inspectWave(data,t,plan,base) {
   await protect(data,t.path)
   const files = await changedFiles(t.path,base)
@@ -143,6 +157,9 @@ export async function inspectWave(data,t,plan,base) {
   const policy = slotPolicy(t)
   scopeCheck(plan,t.wagon || t.wave,files,[...policy.deny.edit,...policy.editDeny])
   const scan = await xray(t.path,files,await scanPatch(t.path,base))
+  const pin=PROJECT_HOOKS.reviewFixture?.({key:t.key,wave:(t.wagon || t.wave || "").toUpperCase()})
+  const fixture=await confirmedFixture(t.path,base,scan,pin)
+  if (fixture) fixture.kind="подтверждённая демо-фикстура"
   const suspected = scan.issues.filter(x => x.kind === "возможный секрет")
   if (scan.stubs || suspected.length) {
     const locations = suspected.slice(0,5).map(x => x.file+":"+x.line)

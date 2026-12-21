@@ -369,7 +369,7 @@ async function syncSlotRaw(t, { ffOnly, why }) {
     if (!behind)
         return { ok: true, text: "уже на staging" };
     if (!ahead) {
-        const ff = await git(t.path, ["merge", "--ff-only", "-q", "staging"], 120000);
+        const ff = await git(t.path, ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "-q", "staging"], 120000);
         return ff.ok ? { ok: true, text: "перемотано на staging (+" + behind + ")" } : { fail: "перемотка не прошла: " + (ff.err || ff.out).split("\n").slice(-2).join(" ") };
     }
     if (ffOnly)

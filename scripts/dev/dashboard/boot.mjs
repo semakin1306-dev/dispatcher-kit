@@ -1,3 +1,4 @@
+import { manualOrch } from "./settings.mjs";
 import {createOrchStart, observeStarts, epicStateChanged} from "./orch-start.mjs"
 import { slotAlreadyStarted } from "./slot-rules.mjs";
 import {factory} from "../factory.mjs"
@@ -48,7 +49,7 @@ import {
     push,
     resumeInterrupted,
 } from "./agents.mjs"
-import { kickStalled, waitWatch } from "./autochain.mjs"
+import { kickStalled, waitWatch, watchConflicts } from "./autochain.mjs"
 import { readSettings } from "./settings.mjs"
 import { DATA, DRY, EVENTS_JSONL, FINAL, HERE, HOST, KEEP_JOBS, LOGS, PORT, SETTINGS_FILE, TOKEN, logEvent, rotateLogs, setEventEpicOf, settings } from "./config.mjs"
 import { autoSyncSlots, drainState, loadSyncMarks, orchFollow, provisionMissing, setDrain } from "./epics.mjs"
@@ -120,6 +121,10 @@ if (persistedSettings.status === "invalid") {
 }
 if (persistedSettings.unknown.length) console.warn("settings.json: неизвестные ключи: " + persistedSettings.unknown.join(", "))
 Object.assign(settings, persistedSettings.values)
+if (settings.stagingSlots?.length && (!factory("proof") || !process.env.DASH_TOKEN_BUDGET)) {
+    console.error("Маршрут stagingSlots выключен. Требуются строгие доказательства и бюджет токенов.")
+    settings.stagingSlots = []
+}
 
 // ── папка данных и файлы состояния ──
 fs.mkdirSync(LOGS, { recursive: true })
@@ -498,6 +503,7 @@ if (!DRY) {
     seen: readJson(file, {}), save: data => saveJson(file, data), record: logEvent,
     checks: new Set(["build", ...PROJECT.stations.guards, ...PROJECT.stations.tests, ...Object.keys(SUITE_FAM)]),
     readEvents: since => readEventsSince(EVENTS_JSONL, since),
+    localOnly:manualOrch(),
     ensure: epic => ensureAgent(orchKey(epic)),
     send: (agent, text) => deliver(agent, text, "triz"),
     state() {
@@ -561,6 +567,8 @@ setTimeout(() => rebuildFresh().then(() => kickStalled("после запуск�
 setInterval(() => kickStalled("проверка простоя"), 180000).unref()
 // «агент ждёт, а ждать нечего»: сначала недостающие станции, потом оркестратор с причиной (autochain.mjs waitWatch)
 setInterval(() => { try { waitWatch() } catch (e) { console.error("тупик ожидания:", e.message) } }, 60000).unref()
+if (manualOrch()) console.log("Режим оркестратора",process.env.DASH_ORCH_MODE)
+setInterval(() => watchConflicts().catch(e=>console.error("Конфликты веток:",e.message)),60000).unref()
 // Фантомные станции «Регресс»/«Ревью»: очередь или прогон без вывода слишком долго — снимаем сами (BL-0216)
 setInterval(() => { if (!DRY) sweepPhantomStations().catch((e) => console.error("фантомная станция:", e.message)) }, 60000).unref()
 // Сторож staging: merge-коммит волны, который был в staging, исчез (откат/force-push) — тревога (BL-0215).
@@ -649,7 +657,7 @@ if (!DRY) {
 loadTestReqs()
 mergeExtraPresets()
 
-if (!DRY && factory("economy") && settings.orchKickoff === true) {
+if (!DRY && !manualOrch() && factory("economy") && settings.orchKickoff === true) {
   observeStarts(createOrchStart({
     list:openEpics,
     blocked:id=>!!drainState() || pausedEpicIds().has(id) || !!agents.get(orchKey(id))?.busy,

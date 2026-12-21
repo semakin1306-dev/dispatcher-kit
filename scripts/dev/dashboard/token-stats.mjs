@@ -165,3 +165,30 @@ export function economyOf(events) {
         findings: [...findings.values()].sort((a,b) => b.fresh - a.fresh),
         reasons: sorted(reasons), waves: sorted(waves), contexts: sorted(contexts) };
 }
+
+// Счётчики одного явно указанного управляющего чата. Текст сообщений в отчёт не попадает.
+export async function externalUsage(lines, from, to) {
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) throw Error("Неверное окно расхода");
+    let prev, last, samples = 0, incomplete = false;
+    const total = { input:0, cached:0, output:0 };
+    for await (const line of lines) {
+        if (!line.includes("token_count")) continue;
+        let e;
+        try { e = JSON.parse(line); } catch { incomplete = true; continue; }
+        if (e.payload?.type !== "token_count") continue;
+        const u = e.payload.info?.total_token_usage, at = Date.parse(e.timestamp);
+        if (!u || at > to) continue;
+        const next = { input:u.input_tokens, cached:u.cached_input_tokens, output:u.output_tokens };
+        if (!Number.isFinite(at) || !Object.values(next).every(n => Number.isSafeInteger(n) && n >= 0)) { incomplete = true; continue; }
+        if (at >= from) {
+            if (!prev || at < last || Object.keys(next).some(k => next[k] < prev[k]) || next.cached-prev.cached > next.input-prev.input) incomplete = true;
+            else if (next.input !== prev.input || next.output !== prev.output) {
+                for (const k of Object.keys(total)) total[k] += next[k]-prev[k];
+                samples++;
+            }
+        }
+        prev = next;
+        last = at;
+    }
+    return { ...total, samples, last, incomplete:incomplete || !samples, charged:total.input-total.cached+total.output };
+}

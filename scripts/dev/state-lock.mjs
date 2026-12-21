@@ -13,7 +13,9 @@ export function withStateLock(file, run, { waitMs = 350 } = {}) {
         catch (e) {
             // Windows может вернуть EPERM, пока удаление предыдущей блокировки ещё завершается.
             if (e.code !== "EEXIST") {
-                if (process.platform !== "win32" || e.code !== "EPERM" || Date.now() >= end) throw e;
+                if (process.platform !== "win32" || e.code !== "EPERM") throw e;
+                // При нулевом ожидании журнал сразу использует свой запасной сегмент.
+                if (waitMs > 0 && Date.now() >= end) throw e;
             }
             if (Date.now() >= end) {
                 const busy = new Error("Файл занят: " + path.basename(lock) + ". Повторите позже; брошенный lock требует сверки.");

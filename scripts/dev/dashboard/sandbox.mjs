@@ -21,6 +21,11 @@ const inside = (a,b) => b === a || b.startsWith(a+"/")
 const active = new Map()
 export const workers = () => [...active.values()].map(({key,pid,at,readOnly}) => ({key,pid,at,readOnly}))
 
+export function sandboxHome(data,key,root,identity) {
+  const scope = identity ? ["review",key,identity] : [key,root]
+  return path.join(data,"sandbox",createHash("sha256").update(JSON.stringify(scope)).digest("hex"))
+}
+
 export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",reviewIdentity=""},cmd,args,opts) {
   if (!sandboxStatus().installed) throw Error("Строгой песочнице нужны Linux и /usr/bin/bwrap")
   const root = fs.realpathSync(cwd)
@@ -72,10 +77,7 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",
     const shared = codexEnv(opts.env || {})
     for (const [k,v] of Object.entries(shared)) if (/^(OPENAI_API_KEY|OPENAI_BASE_URL|HTTPS?_PROXY|NO_PROXY|ALL_PROXY)$/i.test(k)) env[k] = v
     // Профиль ревьюера живёт дольше снимка. Монтируется только нынешняя копия.
-    const scope = snapshot
-      ? ["review",key,reviewIdentity] : [key,root]
-    const id = createHash("sha256").update(JSON.stringify(scope)).digest("hex")
-    const state = path.join(data,"sandbox",id)
+    const state = sandboxHome(data,key,root,snapshot ? reviewIdentity : "")
     if (inside(root,path.resolve(state))) throw Error("Данные песочницы должны находиться вне слота")
     fs.mkdirSync(state,{recursive:true,mode:0o700})
     env.CODEX_HOME = "/work-profile/.codex"

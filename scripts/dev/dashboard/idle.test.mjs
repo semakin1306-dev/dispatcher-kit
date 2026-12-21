@@ -192,3 +192,15 @@ test("после толчка автопоезду даём полный инт�
     assert.equal(run({orchBusy:true}), "");
     assert.equal(run({}), "orch");
 });
+
+test("сторож не будит модель для штатной станции, недостаточного бюджета или ожидания зависимости",async()=>{
+    const {idleRoute}=await import("./idle.mjs");
+    const t={key:"slot",kind:"slot",exists:true,hasCode:true,fp:"f",verdict:{}};
+    const input={t,silentOk:true,now:1e12,lastJobEnd:1e12-26*60000};
+    assert.equal(idleRoute(input).act,"chain");
+    assert.equal(idleRoute(input,{blocked:true}).act,"");
+    assert.equal(idleRoute(input,{dependency:true}).act,"");
+    assert.equal(idleRoute({...input,tried:"f|chain"}).act,"");
+    assert.equal(idleRoute({...input,tried:"f|chain",t:{...t,conflict:["api.ts"]}}).act,"orch");
+    assert.equal(idleRoute({...input,tried:"f|orch",notifiedAt:1e12-25*60000}).act,"");
+});

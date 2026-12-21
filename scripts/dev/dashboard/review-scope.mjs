@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { factory } from "../factory.mjs";
 import { feature } from "./reliability.mjs";
 import fs from "node:fs";
@@ -30,9 +31,33 @@ export async function wagonParent(dir, wave) {
     return log.out.trim().split("\n").at(-1).split(" ")[0];
 }
 
-export function checksReady(t) {
+export function planReady(t) {
     const v = t?.verdict;
     return !!v && !t.planError && ["ok","notneeded"].includes(v.build) &&
         ["green","notneeded"].includes(v.guards) && ["green","notneeded"].includes(v.tests) &&
         !!t.proofChecks?.length && t.proofChecks.every(p => p.state === "ok");
+}
+
+export function checksReady(t) {
+    return planReady(t) && (t.verdict.regress === undefined ? !t.regress?.length :
+        ["green","notneeded"].includes(t.verdict.regress));
+}
+
+// Не подменяем явные проверки плана соседними тестами той же команды.
+export function deferRegression(t, task, input = "") {
+    if (!t?.stages?.some(s => s.id === "review" && !s.done)) return false;
+    const same = p => p.task === task && (p.input || "") === input;
+    if ([...t.proofChecks || [],...t.presets || [],...t.defaultChecks || []].some(same)) return false;
+    return !planReady(t) && !!t.regress?.some(same);
+}
+
+// После перезапуска мог измениться локальный конфиг сканера. До перезапуска
+// повторяем постоянный отказ только при изменении кода, документов, плана или базы.
+export const preflightSession = randomUUID();
+export function preflightBlock(job,t) {
+    if (!job || job.status!=="fail" || job.reviewInvoked || job.review?.verdict ||
+        job.preflightSession!==preflightSession || !t.fp || job.fpStart!==t.fp || job.fpEnd!==t.fp ||
+        !t.reviewScope || job.preflightScope!==t.reviewScope || t.reviewDocs==null || job.reviewDocs!==t.reviewDocs) return "";
+    const reason=job.summary?.match(/^✗ (?:За границами волны: |В правках найдены заглушки или возможные секреты)[^\r\n]*/)?.[0];
+    return reason ? reason.slice(2,242) : "";
 }

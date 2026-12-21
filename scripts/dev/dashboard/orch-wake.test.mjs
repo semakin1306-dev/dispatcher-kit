@@ -164,3 +164,25 @@ test("прямой чат передаёт ровно текст и сохран
     assert.equal(a.symbols.text,"файлы");
     assert.match(A.withPrimer(a,"авто"),/план/);
 });
+
+test("общий фильтр оркестратора — без служебных ходов и добавок к контексту",async t=>{
+    const before=process.env.DASH_ORCH_MODE;
+    process.env.DASH_ORCH_MODE="conflicts";
+    t.after(()=>{if(before===undefined) delete process.env.DASH_ORCH_MODE; else process.env.DASH_ORCH_MODE=before;});
+    const {orchRequest,verifiedConflict}=await import("./settings.mjs");
+    const {doRelay,sendToAgent,deliverOrchBatch}=await import("./relay.mjs");
+    const key="orchestrator@demo";
+    S.orchHeld={[key]:[{text:"старые сведения",at:Date.now()}]};
+    for(const kind of ["msg","resume","turn-retry","triz","auto-owner","user","results","conflict"])
+        assert.throws(()=>A.deliver({key},"Координация: конфликт",kind,{reason:"conflict"}),/прямому запросу/);
+    A.sendWhenFree(key,"запусти ревью");
+    assert.equal(S.orchHeld[key].length,1);
+    assert.equal(A.withPrimer({key,primer:"история"},"вопрос"),"вопрос");
+    assert.equal((await doRelay("slot",key,"доклад",false)).body.held,true);
+    assert.equal((await sendToAgent(key,"выкат")).body.held,true);
+    await deliverOrchBatch(key,[]);
+    assert.equal(orchRequest("owner",{owner:true}),true);
+    assert.equal(orchRequest("conflict",{proof:verifiedConflict}),true);
+    assert.equal(orchRequest("conflict",{proof:true}),false);
+    assert.equal(orchRequest("auto-owner",{owner:true}),false);
+});

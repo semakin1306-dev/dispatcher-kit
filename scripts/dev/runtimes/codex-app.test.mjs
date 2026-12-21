@@ -34,7 +34,7 @@ function fixture(t, options = {}) {
 }
 
 test("поток, очередь, прерывание и учёт расхода после продолжения беседы", async t => {
-  const { messages, events, notify, reply, agent } = fixture(t, { resume: "abc" })
+  const { messages, events, notify, reply, agent } = fixture(t, { resume: "abc", monitorBudget:true })
   agent.send("первый")
   agent.send("второй")
   assert.equal(agent.queued(), 1)
@@ -49,6 +49,7 @@ test("поток, очередь, прерывание и учёт расход�
   assert.equal(events.at(-1).msgId, events.at(-2).msgId)
   for (const n of [100, 105]) notify("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: n }, last: { inputTokens: 5, totalTokens: 7 } } })
   notify("turn/completed", { turn: { id: "t1", status: "completed" } })
+  assert.deepEqual(events.filter(e=>e.type==="budget.usage").map(e=>e.usage.in),[5,10])
   assert.equal(events.at(-2).usage.in, 10)
   assert.equal(events.at(-2).ctxTokens, 7)
   assert.equal(events.at(-1).type, "turn.start")
@@ -324,4 +325,43 @@ test("разведка: отдельное решение только по ко
     assert.equal(!!e.input.localReadCandidate,!Object.keys(opts).length)
     agent.answerPermission(e.id,{allow:false})
   }
+})
+
+test("после возобновления старый счётчик не попадает в новый расход и не прерывает ход",async t=>{
+  const before = {inputTokens:4284075,cachedInputTokens:3921010,outputTokens:15181}
+  const f=fixture(t,{resume:"abc",monitorBudget:true,usageTotal:before})
+  f.agent.send("проверить")
+  await f.reply({})
+  await f.reply({thread:{id:"abc"}})
+  await f.reply({turn:{id:"next"}})
+  const notify=(total,last)=>f.notify("thread/tokenUsage/updated",{threadId:"abc",turnId:"next",tokenUsage:{last,total}})
+  notify(before,{inputTokens:141731,cachedInputTokens:140501,outputTokens:431})
+  assert.equal(f.events.filter(e=>e.type==="budget.usage").length,0)
+  const after = {inputTokens:4427599,cachedInputTokens:3921010,outputTokens:15239}
+  const last = {inputTokens:143524,cachedInputTokens:0,outputTokens:58,totalTokens:143582}
+  notify(after,last)
+  notify(after,last)
+  f.notify("turn/completed",{turn:{id:"next",status:"completed"}})
+  assert.deepEqual(f.events.at(-1).usage,{in:143524,cacheRead:0,cacheWrite:0,out:58})
+  assert.deepEqual(f.events.at(-1).usageTotal,after)
+  assert.equal(f.events.filter(e=>e.type==="budget.usage").length,1)
+  f.agent.send("контроль")
+  await new Promise(resolve=>setImmediate(resolve))
+  await f.reply({turn:{id:"control"}})
+  f.notify("thread/tokenUsage/updated",{threadId:"abc",turnId:"control",tokenUsage:{total:after,last}})
+  f.notify("turn/completed",{turn:{id:"control",status:"interrupted"}})
+  assert.equal(f.events.at(-1).usage,null)
+})
+
+test("первый реальный запрос после resume учитывается даже без предварительного уведомления",async t=>{
+  const f=fixture(t,{resume:"abc",monitorBudget:true,usageTotal:{inputTokens:66484775,cachedInputTokens:65904035,outputTokens:195572}})
+  f.agent.send("исправить")
+  await f.reply({})
+  await f.reply({thread:{id:"abc"}})
+  await f.reply({turn:{id:"x"}})
+  f.notify("thread/tokenUsage/updated",{threadId:"abc",turnId:"x",tokenUsage:{
+    total:{inputTokens:66638191,cachedInputTokens:65915555,outputTokens:195758},
+    last:{inputTokens:153416,cachedInputTokens:11520,outputTokens:186,totalTokens:153602}}})
+  f.notify("turn/completed",{turn:{id:"x",status:"completed"}})
+  assert.deepEqual(f.events.at(-1).usage,{in:153416,cacheRead:11520,cacheWrite:0,out:186})
 })

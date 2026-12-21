@@ -1,3 +1,5 @@
+import { writeAtomic } from "./store.mjs";
+import os from "node:os";
 // git.mjs — обёртка git с ограничением параллельности и приоритетной полосой для страницы, состояние рабочей копии слота
 // (ветка, грязь, отставание от staging, риск устаревания) и состояние конвейера staging → main.
 import { MAIN, fwd, UP_STAGING, UP_MAIN } from "../slots.mjs";
@@ -276,4 +278,19 @@ export async function pipelineState() {
         mainFolder: { path: fwd(MAIN_WT), exists: mwExists, branch: mwBr.out, dirtyTracked: tracked(mwSt.out) },
     });
     return o;
+}
+
+// Проверка в отдельной папке. Git не меняет ни индекс, ни рабочие файлы обеих веток.
+export async function conflictingText(base,left,right) {
+    if (left === right || left === base || right === base) return false;
+    if ([base,left,right].some(s => typeof s !== "string" || s.length > 512000 || s.includes("\0"))) return false;
+    const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(),"dk-check-merge-"));
+    try {
+        for (const [i,text] of [left,base,right].entries()) await writeAtomic(path.join(tmp,String(i)),text,{mode:0o600});
+        const result = await git(tmp,["merge-file","-p","0","1","2"],15000,true);
+        return !result.ok && !result.err && /^<<<<<<< 0$/m.test(result.out) && /^>>>>>>> 2$/m.test(result.out);
+    } finally {
+        for (const name of ["0","1","2"]) await fs.promises.unlink(path.join(tmp,name)).catch(e => { if (e.code!=="ENOENT") throw e; });
+        await fs.promises.rmdir(tmp);
+    }
 }

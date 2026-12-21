@@ -90,7 +90,7 @@ test("вагон закоммичен и проверен: тон «на про�
     assert.equal(u.next.act, undefined);
     assert.match(u.next.text, /не доложил «ГОТОВО» по вагону WV-0002/);
     const r = view(tree(), { ...AUTO, guards: "зелёные" });
-    assert.deepEqual([r.wagons[1].tone, r.wagons[1].label], ["check", "Ревью"], "закоммичен, идут проверки");
+    assert.deepEqual([r.wagons[1].tone, r.wagons[1].label], ["check", "Регресс"], "закоммичен, идут проверки");
 });
 
 test("между вагонами: вагон влит, следующий — голова очереди, ещё не выдан: «Дальше» — «Запустить вагон», поезд не «влит»", () => {

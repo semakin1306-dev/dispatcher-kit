@@ -1,3 +1,5 @@
+import { manualOrch, orchRequest } from "./settings.mjs";
+import { budget, reserveBudget } from "./service-usage.mjs"
 import {prepareSessions} from "./orch-start.mjs"
 import {scenarioState} from "./efficiency-store.mjs"
 import { probe, choose } from "./factory-health.mjs"
@@ -309,6 +311,7 @@ export async function restorePausedTurns() {
   restoring = true
   try {
     for (const [k, s] of Object.entries(sessions())) {
+      if (manualOrch() && isOrch(k)) continue
       const p = s.pausedTurn
       if (!p || p.resetAt > Date.now() || pauseRefusalFor(k, "возобновление агента") || (feature("attempts") && pending(DATA,k))) continue
       const t = treeByKey(k), a = agents.get(k)
@@ -352,6 +355,7 @@ export async function resumeInterrupted(keys, { gapMs = 4000, idle = true } = {}
   const done = [], mid = interruptedKeys(keys), rest = idle ? liveIdleKeys(keys) : []
   const liveSlots = () => [...agents.values()].filter((x) => !x.dead && !x.stopping && slotAgentKey(x.key) && (x.rt || x.ready)).length
   for (const k of [...mid, ...rest]) {
+    if (manualOrch() && isOrch(k)) continue
     const isMid = mid.includes(k)
     if (agents.get(k)?.busy) continue
     if (feature("attempts") && pending(DATA,k)) { logEvent("agent.resume.blocked",{key:k}); continue }
@@ -388,6 +392,10 @@ const saveHeld = () => { if (!DRY) saveJson(ORCH_HELD_FILE, S.orchHeld || {}) }
  * попутный блок раздул бы следующее сообщение.
  */
 export function holdForOrch(key, text, about = {}) {
+  if (manualOrch() && isOrch(key)) {
+    logEvent("orch.local",{key,kind:about?.kind || orchWake(text).kind,tree:about?.tree,chars:String(text || "").length})
+    return
+  }
   if (!S.orchHeld) S.orchHeld = {}
   const t = String(text || "").trim(); if (!t) return
   // Вид и «устаревает с вливом» — по тексту из одной таблицы (loops.mjs ORCH_MSG), а не со слов зовущего.
@@ -606,9 +614,11 @@ export function onAgentMsg(a, ev) {
     case "session": {
       // Ответ — в ту сессию, что спросила: prev — прежние id той же беседы, если процесс её продолжил под новым id.
       const o = sessions()[a.key], prev = !ev.replaced && o && o.id !== ev.id && a.sessionId === o.id ? [o.id, ...(o.prev || [])].slice(0, 6) : o && o.id === ev.id ? o.prev || [] : []
+      if (ev.replaced) { a.resumed = false; a.ctxTok = 0 }
       a.sessionId = ev.id; if (ev.model) a.model = ev.model
       sessions()[a.key] = { id: ev.id, at: Date.now(),
         ...(resumedContext(o, ev.id) ? { ctxTok: o.ctxTok } : {}),
+        ...(o?.id === ev.id && o.usageTotal ? {usageTotal:o.usageTotal} : {}),
         ...(o?.pausedTurn && o.id === ev.id ? { pausedTurn: o.pausedTurn } : {}), ...(prev.length ? { prev } : {}),
         ...(a.busy && a.turnAt ? { mid: a.turnAt } : {}), ...(DRY ? {} : { live: Date.now() }) }
       saveSessions()
@@ -650,6 +660,15 @@ export function onAgentMsg(a, ev) {
       if (it) { it.status = ev.ok ? "ok" : "err"; it.result = short(ev.result, 700); touch(a, it) }
       return
     }
+    case "budget.usage":
+      if (a.tokenHold) {
+        try {
+          if (!a.tokenHold.progress(a.runtimeName,ev.usage)) return
+        } catch(e) { logEvent("budget.error",{key:a.key,why:e.message}) }
+        logEvent("budget.interrupt",{key:a.key,wave:a.turnWave})
+        a.rt.interrupt()
+      }
+      return
     case "turn.end":
       if (a.switching || (a.operation && a.operation.row.state !== "sent")) return
       if (feature("attempts") && a.turnWave && !DRY && !a.operation && !a.busy) return
@@ -680,7 +699,7 @@ export function onAgentMsg(a, ev) {
       // Политика решает сама (разрешить или отказать с причиной агенту); чего не решила — карточка человеку, и агент ждёт.
       const limit = feature("reads") && a.turnWave && ev.kind === "bash" && readBudget(a.cwd,ev)
       const read = a.fencedRead && settings.fullPermissions && ev.manual && ev.input?.localReadCandidate && literalRead(a.cwd,ev.input.command)
-      const dec = a.turnKind === "discussion" ? { deny: "Режим обсуждения без дополнительных прав" } :
+      const dec = ["discussion","conflict"].includes(a.turnKind) ? { deny: "Режим обсуждения без дополнительных прав" } :
         limit || (read ? autoDecide(a,{...ev,kind:"bash"}) : ev.manual ? null : autoDecide(a, ev))
       if (read && dec === "allow") logEvent("recon.read",{key:a.key})
       if (dec && dec.deny) {
@@ -710,11 +729,13 @@ export function onAgentMsg(a, ev) {
       return
     }
     case "error":
+      settleBudget(a,null)
       a.dead = true; a.busy = false; releaseShared(a.key)
       try { logEvent("agent.start.error", { key: a.key, error: short(ev.message, 200) }) } catch { /* журнал */ }
       push(a, { id: "err-" + a.rev, t: "status", text: "Не удалось запустить агента: " + ev.message, bad: true })
       return
     case "exit": {
+      settleBudget(a,null)
       a.dead = true; a.busy = false; a.pending.clear(); releaseShared(a.key)
       if (a.stopping) markMid(a.key, 0) // остановил человек или простой — не возобновлять; при перезапуске диспетчерской событие не доходит, отметка остаётся
       markLive(a.key, false) // процесс вышел при живом сервере — после перезапуска сам не поднимается (при перезапуске отметка остаётся)
@@ -890,6 +911,7 @@ export function quotaResume(a,ev,session,epic,now=Date.now()) {
 }
 
 function turnEnded(a, ev) {
+  settleBudget(a,ev.usage)
   const guarded = !!a.operation
   if (guarded && (ev.foreignSession || a.operation.row.wave !== waveOfAgent(a.key))) ev = {ok:false,why:"Сменилась сессия или волна"}
   if (guarded) {
@@ -911,7 +933,11 @@ function turnEnded(a, ev) {
   if (Number.isSafeInteger(ev.ctxTokens) && ev.ctxTokens > 0) {
     a.ctxTok = ev.ctxTokens
     const saved = sessions()[a.key]
-    if (a.sessionId && saved?.id === a.sessionId) saved.ctxTok = a.ctxTok
+    if (a.sessionId && saved?.id === a.sessionId) {
+      saved.ctxTok = a.ctxTok
+      if (ev.usageTotal) saved.usageTotal = ev.usageTotal
+      else delete saved.usageTotal
+    }
   }
   a.busy = false; a.live = null; a.realEndAt = Date.now(); markMid(a.key, 0)
   const sec = a.turnAt ? Math.round((Date.now() - a.turnAt) / 1000) : Math.round((ev.ms || 0) / 1000)
@@ -954,6 +980,7 @@ function turnEnded(a, ev) {
     }
     else if (a.turnKind === "triz" || a.turnKind === "discussion") { a.turnFails = 0 } // диагностика не порождает новые ходы при сбое
     else if (guarded) turnFailEscalate(a,ev)
+    else if (manualOrch() && isOrch(a.key)) { a.turnFails = 0 }
     else if (plan.retryIn) {
       const wait = retryJitter(a.key, plan.retryIn)
       push(a, {
@@ -1000,7 +1027,7 @@ function turnEnded(a, ev) {
       brief: brief(text),
     })
   } catch { /* журнал не должен ронять агента */ }
-  try { if (a.turnKind !== "discussion" && (!guarded || ev.ok)) captureReply(a) } catch { /* перехват не должен ронять агента */ }
+  try { if (a.turnKind !== "discussion" && ev.ok) captureReply(a) } catch { /* перехват не должен ронять агента */ }
   if (isOrch(a.key) && !a.rotateDue && settings.orchRotate === true && rotateDue(a.ctxTok)) {
     a.rotateDue = true
     push(a, {
@@ -1015,7 +1042,7 @@ function turnEnded(a, ev) {
     })
   }
   try {
-    inboxAfterTurn(a)
+    if (ev.ok) inboxAfterTurn(a)
   } catch (e) {
     console.error("разбор хода агента", a.key, (e && e.stack) || e)
     try {
@@ -1171,6 +1198,7 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
     dead: false,
     lastActive: Date.now(),
     sessionId: sid || null,
+    resumed: !!sid,
     ctxTok: resumedContext(prevS, sid),
     rotateDue: isOrch(key) && settings.orchRotate === true && rotateDue(resumedContext(prevS, sid)),
     model,
@@ -1215,7 +1243,8 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
     })
     const options = roleOpts(key)
     a.fencedRead = !!(options.readOnly && slotAgentKey(key) && factory("sandbox"))
-    a.rt = rt.start({ cwd, model, resume:sid, systemPrompt:agentSystemPrompt(key), ...options, ...limits, env:proxyEnv() },
+    const usageTotal = sid && prevS?.id === sid ? prevS.usageTotal : undefined
+    a.rt = rt.start({ monitorBudget:!!budget, usageTotal, cwd, model, resume:sid, systemPrompt:agentSystemPrompt(key), ...options, ...limits, env:proxyEnv() },
       { spawn:slotAgentKey(key) ? fenced(spawn,{cwd,key,hidden,agent:true,data:DATA,readOnly:options.readOnly},logEvent) : spawn,
         kill:killTree, onEvent:ev => onAgentMsg(a,ev) })
     a.proc = a.rt.proc || null
@@ -1237,7 +1266,7 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
   })
   logEvent("agent.start", { key, runtime: rt.name, resume: !!sid, model })
   ready()
-  if (!discussion && treeByKey(key)?.kind === "slot" && epicOfKey(key)) prepareOrch(orchOfKey(key))
+  if (!manualOrch() && !discussion && treeByKey(key)?.kind === "slot" && epicOfKey(key)) prepareOrch(orchOfKey(key))
   return a
 }
 
@@ -1264,12 +1293,12 @@ function swapToFallback(a) {
 }
 
 /** Агент для ключа: живой — как есть; иначе поднять, продолжив сессию. Не продолжилась — новая сессия и строка об этом в чате. */
-export async function ensureAgent(key, model = "", discussion = false) {
+export async function ensureAgent(key, model = "", discussion = false, clean = false) {
   guardEpic(key, "агент") // 04.12: пауза эпика — раньше проверки «жив ли»: поднять его нельзя ни при каких условиях
   if (DRY) throw new Error("сухой режим: агенты не запускаются")
   let a = agents.get(key)
   if (a && !a.dead) return a
-  const hadSession = !!sessions()[key] || (!isDesk(key) && !!latestSession(agentCwd(key)))
+  const hadSession = !clean && (!!sessions()[key] || (!isDesk(key) && !!latestSession(agentCwd(key))))
   a = await startAgent(key, { resume: hadSession, model, discussion })
   if (hadSession && !process.env.DASH_TEST_NO_RESUME) {
     // Codex сам отличает занятую беседу от отсутствующей. При занятой не теряем контекст.
@@ -1302,7 +1331,8 @@ export function agentSend(a, text) {
   // 04.12: пауза эпика — агенту не уходит ни слово (в том числе пинг автоподогрева). Сообщение — это ход, а ход и есть работа.
   const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
   if (a.dead || (!a.rt && !a.ready)) throw new Error("агент не запущен")
-  const now = Date.now(), t = String(text), plan = ["commit-plan","discussion"].includes(a.turnKind)
+  if (budget && !a.tokenHold) throw Error("Нет резерва для хода")
+  const now = Date.now(), t = String(text), plan = ["commit-plan","discussion","conflict"].includes(a.turnKind)
   a.turnAt = now; a.lastTurn = null; a.lastReal = now
   if (a.turnKind !== "discussion") markMid(a.key, now)
   const op = a.operation
@@ -1315,6 +1345,7 @@ export function agentSend(a, text) {
     }
     return a.rt.send(t, { plan })
   }).catch((e) => {
+    if (a.tokenHold) { settleBudget(a,null); a.busy = false }
     if (op && op === a.operation) {
       a.busy = false
       try { finishOperation(a,{ok:false}) } catch (err) { console.error("Отправка:",err.message) }
@@ -1335,8 +1366,9 @@ export function stopAgent(a, why = "") {
 
 /** Сообщение агенту от человека (или от окна диспетчерской: owner:false, by:"dispatcher"). Агент поднимается при надобности. */
 export async function sendUserText(key, text, { by = "", owner = true, model = "", operationId } = {}) {
+  if (manualOrch() && isOrch(key) && !owner) throw Error("Служебное сообщение осталось в диспетчерской")
   let a = agents.get(key)
-  if (!a || a.dead) a = await ensureAgent(key, model)
+  if (!a || a.dead) a = await ensureAgent(key, model, false, manualOrch() && isOrch(key))
   if (!owner || by) {
     a = await rotateOrchIfDue(a)
     a = await rotateSlotIfDue(a)
@@ -1517,8 +1549,8 @@ export const slotRotateOn = () =>
  * Перед сообщением слоту: контекст перерос порог — закрываем сессию и начинаем новую. Память новой — файлы (план волны,
  * ветка, итоги прогонов), а не пересказ; вводную слота кладём сразу, чтобы он не потерял задачу.
  */
-export async function rotateSlotIfDue(a) {
-  if (DRY || !a || !rotateSlotDue({ isOrchKey: isOrch(a.key), ctxTok: a.ctxTok, busy: a.busy, on: slotRotateOn(), rotatedAt: a.rotatedAt || 0 }))
+export async function rotateSlotIfDue(a, clean = false) {
+  if (DRY || !a || a.busy || isOrch(a.key) || !clean && !rotateSlotDue({ isOrchKey: isOrch(a.key), ctxTok: a.ctxTok, busy: a.busy, on: slotRotateOn(), rotatedAt: a.rotatedAt || 0 }))
     return a;
   const key = a.key, prevId = a.sessionId, ctx = a.ctxTok, model = a.model;
   stopAgent(a, "ротация контекста " + Math.round((ctx || 0) / 1000) + " тыс. токенов");
@@ -1536,7 +1568,7 @@ export async function rotateSlotIfDue(a) {
   });
   let brief = "";
   try { brief = genSlotPrompt(key, { standalone: false }) || ""; } catch { brief = ""; }
-  if (brief && feature("attempts")) b.primer = brief;
+  if (brief && (clean || feature("attempts"))) b.primer = brief;
   else if (brief) deliver(b, brief, "slot-rotate");
   return b;
 }
@@ -1605,6 +1637,7 @@ export function holdSlotNotice(key, wave, text) {
   saveHeld()
 }
 export const withPrimer = (a, msg, slotOf = heldSlotOf) => {
+  if (isOrch(a.key) && manualOrch()) { a.primer=null; return msg }
   const held = isOrch(a.key) ? takeHeld(a.key, slotOf) : "", p = a.primer || ""; a.primer = null
   if (p)
     return [msg, held, p].filter(Boolean).join("\n\n────────\n\n")
@@ -1624,7 +1657,17 @@ export function wakeReason(key, msg, kind, opt) {
   if (/ревью/i.test(msg)) return "review";
   return isOrch(key) ? orchWake(msg).kind : "message";
 }
+function settleBudget(a,usage) {
+  const hold = a.tokenHold
+  if (!hold) return
+  try { hold.finish(a.runtimeName,usage); a.tokenHold = null }
+  catch(e) { push(a,{id:"budget-"+a.rev,t:"status",bad:true,text:e.message}) }
+}
 export function deliver(a, msg, kind = "msg", opt = {}) {
+  if (isOrch(a.key) && manualOrch() && !orchRequest(kind,opt)) {
+    logEvent("orch.blocked",{key:a.key,kind,reason:opt.reason || kind})
+    throw Error("Служебные вызовы отключены. Чат доступен по прямому запросу")
+  }
   // 04.12: пауза эпика — сообщение не уходит и не появляется в ленте: «ход» и есть работа эпика
   const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
   const wave = waveOfAgent(a.key)
@@ -1650,13 +1693,13 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   }
   if (a.protectedError) throw Error(a.protectedError)
   if (a.protecting) throw Error("Дождитесь проверки защищённых файлов")
-  if (feature("attempts") && !DRY && wave) {
-    if (a.operation || ((a.busy || a.switching) && !opt.reserveOp)) throw Error("Дождитесь завершения хода слота")
-    a.operation = opt.reserveOp || claim(DATA,{key:a.key, wave, model:a.model, id:opt.operationId, kind, input:msg})
-    a.turnOutput = a.permissionSeen = false
-  }
+  if (budget && (a.tokenHold || a.busy && !opt.reserveOp)) throw Error("Дождитесь расхода предыдущего хода")
+  const operationInput = msg
+  const guarded = feature("attempts") && !DRY && wave
+  if (guarded && (a.operation || ((a.busy || a.switching) && !opt.reserveOp))) throw Error("Дождитесь завершения хода слота")
   if (a.runtimeName === "codex") a.turnOutput = a.permissionSeen = false
-  if (attachedPlan) a.planStamp = attachedPlan
+  const oldStamp = a.planStamp
+  const previous = {memory:a.memory,symbols:a.symbols,autonomyWave:a.autonomyWave}
   a.turnFindingIds = opt.findingIds
   a.turnReason = wakeReason(a.key, msg, kind, opt)
   if (!direct && kind !== "triz") msg = withPrimer(a, msg)
@@ -1667,14 +1710,14 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
     msg += "\n\n" + prompt("slot-autonomy")
   }
   a.targetWave = opt.targetWave || a.turnWave
-  if (!direct) {
+  if (!direct && !(manualOrch() && isOrch(a.key))) {
     if (a.memory && a.memory.wave === a.turnWave) msg += "\n\n" + a.memory.text
     a.memory = null
     if (a.symbols && a.symbols.wave === a.turnWave) msg += "\n\n"+a.symbols.text
     a.symbols = null
     if (feature("reads") && (a.turnWave || isOrch(a.key)) && a.rereads >= 3) msg += "\n\n" + prompt("read-budget")
   }
-  a.turnId = a.operation?.row.attempt || randomUUID()
+
   a.turnRepeated = !!opt.repeated
   a.reads = 0
   a.rereads = 0
@@ -1686,8 +1729,24 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
     const current = notes.filter(n => n.wave === a.turnWave)
     if (current.length) msg += "\n\n" + current.map(n => n.text).join("\n")
   }
-  if (a.operation) a.operationText = msg
   const by = opt.by !== undefined ? opt.by : opt.owner ? "auto-owner" : ""
+  try {
+    if (budget && a.resumed && !a.contextBefore) throw Error("Нет размера продолженной сессии, нужен чистый контекст")
+    a.tokenHold = reserveBudget(a.key,a.turnWave || a.targetWave,isOrch(a.key) ? "orch":"turn",msg.length,a.contextBefore)
+  } catch (e) {
+    Object.assign(a,previous)
+    push(a,{id:"budget-"+a.rev,t:"status",bad:true,text:e.message})
+    throw e
+  }
+  if (guarded) {
+    try {
+      a.operation = opt.reserveOp || claim(DATA,{key:a.key, wave, model:a.model, id:opt.operationId, kind, input:operationInput})
+      a.turnOutput = a.permissionSeen = false
+    } catch (e) { Object.assign(a,previous); settleBudget(a,{in:0,out:0}); throw e }
+  }
+  if (a.operation) a.operationText = msg
+  a.turnId = a.operation?.row.attempt || randomUUID()
+  if (attachedPlan) a.planStamp = attachedPlan
   logEvent("agent.message", { key: a.key, kind, turnId: a.turnId, reason: a.turnReason, wave: a.targetWave || undefined,
     chars: msg.length, brief: brief(msg), ...(by ? { by } : {}) })
   push(a, { id: "u-" + a.rev, t: "user", text: msg, ...(opt.owner ? { owner: true } : {}), ...(by ? { by } : {}) })
@@ -1698,6 +1757,8 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   const toAgent = !direct && kind === "owner" && opt.owner && !isOrch(a.key) && !/^\[(Владелец|Диспетчерская)/.test(msg) ? OWNER_TAG + msg : msg
   const question = "Только обсуждение. Ответь на вопрос без изменений, запусков и команд диспетчерской.\n"
   try { agentSend(a, kind === "discussion" ? question + toAgent : toAgent) } catch (e) {
+    a.planStamp = oldStamp
+    settleBudget(a,{in:0,out:0})
     a.busy = false
     if (a.operation) finishOperation(a,{ok:false})
     throw e
@@ -1712,14 +1773,15 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
 export function sendWhenFree(key, text, about = null) {
   // 04.12: пауза эпика — сведение не копится и не уходит: после снятия паузы эпик должен получить свежее, а не стопку старого
   if (pauseRefusalFor(key, "ход агента")) return
-  if (isOrch(key) && !orchWake(text).wake) return holdForOrch(key, text, about || {})
-  deliverWhenFree(key, text, 0, about?.reason)
+  if (isOrch(key) && manualOrch() && !about?.interactive) return holdForOrch(key,text,about)
+  if (isOrch(key) && !about?.interactive && !orchWake(text).wake) return holdForOrch(key, text, about || {})
+  deliverWhenFree(key, text, 0, about?.reason,about?.interactive)
 }
 // Ждём освобождения опросом раз в 15 с, не дольше 480 попыток (~2 ч): занятый агент не теряет сообщение, а зависший
 // не копит таймеры бесконечно.
-function deliverWhenFree(key, text, tries = 0, reason) {
+function deliverWhenFree(key, text, tries = 0, reason, interactive) {
   if (pauseRefusalFor(key, "ход агента")) return // 04.12: пауза эпика — не копим таймеры на возобновление
   const a = agents.get(key)
-  if (a && !a.dead && a.busy) { if (tries < 480) setTimeout(() => deliverWhenFree(key, text, tries + 1, reason), 15000); return }
-  ensureAgent(key).then((ag) => deliver(ag, text, "msg", {reason})).catch((e) => console.error("сообщение → " + key + ":", e.message))
+  if (a && !a.dead && a.busy) { if (tries < 480) setTimeout(() => deliverWhenFree(key, text, tries + 1, reason, interactive), 15000); return }
+  ensureAgent(key).then((ag) => deliver(ag, text, "msg", {reason,interactive})).catch((e) => console.error("сообщение → " + key + ":", e.message))
 }

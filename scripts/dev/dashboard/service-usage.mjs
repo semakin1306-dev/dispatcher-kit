@@ -1,6 +1,38 @@
 import { randomUUID } from "node:crypto";
-import { logEvent } from "./config.mjs";
+import path from "node:path";
+import { DATA, DRY, logEvent } from "./config.mjs";
+import { epicOfKey } from "./trees.mjs";
+import { createBudget } from "./token-budget.mjs";
 
-export const meter = (key, purpose, wave, jobId, meta = {}) => ({ runtime, model, usage, ok }) => {
-    logEvent("agent.service", { key, purpose, wave, jobId, runtime, model, ok, callId: randomUUID(), ...meta, measured: !!usage, ...usage });
+export const budget = !DRY && process.env.DASH_TOKEN_BUDGET
+    ? createBudget(path.join(DATA,"token-budget.json"),JSON.parse(process.env.DASH_TOKEN_BUDGET),logEvent) : null;
+
+export function reserveBudget(key,wave,kind,chars,context=0,delta=false) {
+    if (!budget) return null;
+    const epic = epicOfKey(key);
+    try {
+        return budget.reserve({epic,key,wave:wave || "",kind,chars,context,delta});
+    } catch (e) {
+        logEvent("budget.refused",{epic,key,wave,kind,why:e.message});
+        throw e;
+    }
+}
+
+export const meter = (key, purpose, wave, jobId, meta = {}) => ({ runtime, model, usage, ok, accounting }) => {
+    logEvent("agent.service", { key, purpose, wave, jobId, runtime, model, ok, callId: randomUUID(), ...meta, accounting, measured: !!usage, ...usage });
 };
+
+// Раздельное резервирование каждой попытки, включая резервную модель и каждый фрагмент.
+export async function paidCall(run, opts, key, wave, kind="service", admitted) {
+    const hold=reserveBudget(key,wave,kind,opts.prompt?.length || 0,0,kind==="review" && !!opts.resume && opts.rt?.name==="codex");
+    try {
+        admitted?.(hold?.id);
+        return await run({...opts,onUsage:data=>{
+            hold?.finish(data.runtime,data.usage,data.accounting);
+            opts.onUsage?.(data);
+        }});
+    } finally {
+        // Нет показаний — не выдаём те же токены другому вызову.
+        hold?.finish("",null);
+    }
+}

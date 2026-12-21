@@ -250,3 +250,27 @@ test("после раздельного аудита небольшой дифф
     assert.ok(calls.slice(n).every(c => !c.id && !c.isolated))
   }
 })
+
+test("после чистого пакета продолжаем общую сессию даже для большого исходного снимка",async()=>{
+  const {expensiveResume}=await import("./review-session.mjs")
+  const who={tree:"p1",wave:"wv-0002",role:"A",model:"m",jobId:"fix"}
+  const base={type:"agent.service",runtime:"codex",key:who.tree,wave:who.wave,purpose:"review-A",model:"m",
+    ok:true,measured:true,continued:false,clean:true,jobId:"initial",in:120,cr:20}
+  const fix={...base,jobId:"fix",continued:true,clean:false,in:300,cr:250}
+  assert.equal(expensiveResume([base,fix],who),false)
+  assert.equal(expensiveResume([base,{...fix,cr:160}],who),true)
+  const sent=[]
+  const opts={data,identity:"resume-A",snapshot:"fix",runtime:"codex",risky:true,
+    parts:[{file:"large",block:"a".repeat(197000)}],render:s=>s,progress:()=>{},cancelled:()=>false,
+    previous:{id:"fresh",clean:true},delta:async()=>"Только исправления",
+    run:async(s,id)=>{sent.push({s,id});return {...answer(s),sessionId:id}}}
+  assert.equal((await audit(opts)).ok,true)
+  assert.equal(sent.length,1)
+  assert.equal(sent[0].id,"fresh")
+  assert.match(sent[0].s,/^Только исправления/)
+  assert.match(sent[0].s,/ОЦЕНКИ \w+ \+{12}/)
+  let attempts=0
+  const lost=await audit({...opts,snapshot:"lost-thread",run:async()=>{attempts++;return {ok:false,err:"thread missing"}}})
+  assert.equal(lost.ok,false)
+  assert.equal(attempts,1)
+})

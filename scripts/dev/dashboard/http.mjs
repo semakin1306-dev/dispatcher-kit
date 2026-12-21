@@ -1,3 +1,5 @@
+import { deferRegression } from "./review-scope.mjs";
+import { budget as tokenBudget } from "./service-usage.mjs";
 import {epicStateChanged} from "./orch-start.mjs";
 import {reports,scenarioCards} from "./efficiency-store.mjs";
 import {slowJobs} from "./efficiency.mjs";
@@ -127,7 +129,7 @@ import {
     slotFacts,
     testReqsPublic,
 } from "./relay.mjs";
-import { recentNotes, startReview } from "./review.mjs";
+import { recentNotes, reviewStop, startReview } from "./review.mjs";
 import { catalog as agentSettingsCatalog, save as saveAgentSettings, setEpicAgent as setAgentEpicAgent, setSlotModel as setAgentSlotModel } from "./agent-settings.mjs";
 import { annotGet, annotPost, ownerAnswer } from "./annot.mjs";
 import { backlogHttp, retroTriageBrief } from "./backlog.mjs";
@@ -943,8 +945,17 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         const jobsNow = jobsForState(), ctx = { inbox: inboxPublic(), reqs: testReqsPublic() };
         const tokens = await tokenStatsCached();
         ctx.usage = tokens.byKey;
+        let balances;
+        try { balances = tokenBudget?.snapshot(); }
+        catch { balances = () => ({error:true}); }
         const views = trees.map((t) => ({ ...t, ...treeView(t, ctx), running: running.has(t.key),
-            presets: t.presets || PRESETS[t.key] || [], defaultWave: t.wave, tokens: tokens.byKey[t.key] || null }));
+            budget: t.epic && balances ? balances(t.epic,t.wagon || t.wave) : undefined, presets: t.presets || PRESETS[t.key] || [], defaultWave: t.wave, tokens: tokens.byKey[t.key] || null }));
+        for (const t of views) {
+            t.stagingRoute = !!settings.stagingSlots?.includes(t.key);
+            if (!t.stagingRoute || running.has(t.key) || t.next?.act === "slotsync" || t.after?.some(k => !t.deps?.find(d => d.key === k)?.present)) continue;
+            const stop = reviewStop(t,t.budget);
+            if (stop) t.next = {kind:"warn",text:stop};
+        }
         return send(res, 200, {
             ...projectPublic(),
             now: Date.now(),
@@ -1319,6 +1330,11 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
             return send(res, 400, { error: "неизвестный слот или задача" });
         if (task.input && !INPUT_RE.test(String(b.input || "")))
             return send(res, 400, { error: `нужен ввод: ${task.input.label}` });
+        if (!b.force && factory("proof") && tree.kind === "slot") {
+            const current = snapNow()?.trees.find(t => t.key === tree.key);
+            if (deferRegression(current,b.task,task.input ? String(b.input || "") : ""))
+                return send(res,409,{ error:"Регрессия ждёт успешных проверок плана. Для диагностики доступен принудительный запуск." });
+        }
         let steps;
         if (task.dynamic) {
             steps = await task.dynamic(tree.path);
@@ -1729,6 +1745,8 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
             if (k.startsWith(key + "|chain|"))
                 autoRan.delete(k);
         startManualChain(key, "кнопка владельца").catch((e) => console.error("автопоезд:", e.message));
+        if (settings.stagingSlots?.includes(key))
+            return send(res,200,{ok:true,message:"Автопоезд проверит станции и при полном допуске вольёт ветку в локальный staging."});
         return send(res, 200, { ok: true, message: "Автопоезд пошёл с первой непройденной станции; доедет до коммита (если автокоммит включён), влив — за вами" });
     }
     if (url.pathname === "/api/train-wagon") {

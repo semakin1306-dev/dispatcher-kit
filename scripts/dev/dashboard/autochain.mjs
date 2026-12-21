@@ -1,8 +1,15 @@
-import { dependencyWait } from "./sync-rules.mjs";
-import { checksReady } from "./review-scope.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { guardedPath } from "./audit-tree.mjs";
+import { manualOrch, conflictOnly, verifiedConflict } from "./settings.mjs";
+import { budget as tokenBudget } from "./service-usage.mjs";
+import { stagingSlot } from "./settings.mjs";
+import { conflictPairs, dependencyRoute, followingSlots, dependencyWait } from "./sync-rules.mjs";
+import { planReady, checksReady } from "./review-scope.mjs";
 import {buildDecision,recentFailure} from "./efficiency.mjs";
 import {buildStampOf} from "./fingerprint.mjs";
-import { factory } from "../factory.mjs";
+import { factory, mask } from "../factory.mjs";
 // autochain.mjs — автопоезд: после прогона ставит следующую станцию слота, толкает застрявших, замораживает слот после
 // коммита, сужает набор спек до упавших.
 //
@@ -20,27 +27,27 @@ import { factory } from "../factory.mjs";
 //
 // Ворота перед прогоном (runTaskNow): красные спеки прошлых прогонов дописываются к набору, затем «волна закоммичена —
 // дальше проверяет поезд влива», затем runGate из loops.mjs (то же уже прошло или упало на этом коде).
-import { presetSig, reviewStep, reviewAnswered, mergedBranches, stuckMark, stuckSteps, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
+import { presetSig, reviewStep, reviewAnswered, mergedBranches, stuckMark, stuckSteps, untriedSteps, idleRoute, waitStuckText } from "./idle.mjs";
 import { NO_GATE, canonInput, carryRedSpecs, runGate, twoRedGateAct } from "./loops.mjs";
 import { drainState } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { jobList } from "./jobs.mjs";
-import { agents, agentSession, push, sendWhenFree } from "./agents.mjs";
+import { agents, agentSession, push, sendWhenFree, ensureAgent, deliver } from "./agents.mjs";
 import { issueWagon } from "./trains.mjs";
 import { trainNext } from "./train-rules.mjs";
-import { DRY, FINAL, logEvent, settings } from "./config.mjs";
+import { DATA, DRY, FINAL, logEvent, settings } from "./config.mjs";
 import { PRESETS, TREES, epicSlots, openEpics, orchOfKey, treeByKey } from "./trees.mjs";
 import { DIST_TASKS, codeFp, jobFresh } from "./fingerprint.mjs";
-import { exists } from "./git.mjs";
+import { exists, git, conflictingText } from "./git.mjs";
 import { late } from "./late.mjs";
 import { REGRESS_CHUNK, SUITE_FAM, curSnapOf, jobCovers, narrowRedRun, onlyStagingRed, realFail, redCarryOf, regexCovers, specsPlan, suiteRunArgs } from "./regress.mjs";
 import { PROJECT } from "../slots.mjs";
 import { specInput } from "./parsers.mjs";
 import { isSyncing, rebuildOne, snapNow } from "./snapshot.mjs";
-import { TASKS, stepOfTask } from "./tasks.mjs";
+import { PROJECT_HOOKS, TASKS, stepOfTask } from "./tasks.mjs";
 import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { selfCommitOn } from "./commit-rules.mjs";
-import { autoMerge, autoMergeReady, syncBeforeRun } from "./auto-merge.mjs";
+import { autoMerge, autoMergeReady, syncBeforeRun, syncDependency } from "./auto-merge.mjs";
 import { prompt } from "../prompts.mjs";
 import { waitsForOwner, inboxCards } from "./inbox.mjs";
 
@@ -53,7 +60,7 @@ const { agentCommit, gateFeedback, gateHint, deadlockClear, gateScope, testReqsO
     "testReqsOf",
     "reqItemStatus",
 ]);
-const { reviewCapped, reviewEscalate, startReview } = late("review.mjs", ["reviewCapped", "reviewEscalate", "startReview"]);
+const { reviewCapped, reviewEscalate, reviewStop, startReview } = late("review.mjs", ["reviewCapped", "reviewEscalate", "reviewStop", "startReview"]);
 const { enqueue } = late("runner.mjs", ["enqueue"]);
 export const runInflight = new Set();
 
@@ -92,6 +99,7 @@ export async function runTask(key, taskId, input, by = "решение слот�
 
 // Слот → отпечаток кода, на котором ворота последний раз отказали: автопоезд по нему отличает «отказано воротами»
 // от «не поставилось по сбою» (во втором случае отметки станций снимаются, чтобы попробовать снова).
+const previews = new Set(), previewLive = new Set();
 const gateRefused = new Map();
 export const refusedOnCode = (key, fp) => !!fp && gateRefused.get(key) === fp;
 // «слот|задача|ввод» → отпечаток кода, на котором ворота не пустили прогон, потому что тот же уже зелёный.
@@ -415,7 +423,7 @@ export const autoTrainOffFor = (key) => !!(settings.autoTrainOff && settings.aut
 export const manualChain = new Set();
 
 /** Автопоезд разрешён для слота: глобально включён или запущен вручную для этой волны (если на слоте не выключен). */
-export const autoTrainActive = (key) => (!!settings.autoTrain || manualChain.has(key)) && !autoTrainOffFor(key);
+export const autoTrainActive = (key) => (!!settings.autoTrain || stagingSlot(settings,key) || manualChain.has(key)) && !autoTrainOffFor(key);
 
 /** Разовый запуск автопоезда по кнопке владельца для одного слота без изменения глобальной settings.autoTrain. */
 export function startManualChain(key, why = "кнопка владельца") {
@@ -475,6 +483,29 @@ async function autoChainStep(key, why, tries, keep) {
         return trainStep(t, (st) => chainOnce(key, t, st, why), (x, step) => chainNote(key, t, x, step, why));
     if (!t.hasCode)
         return;
+    if (dependencyWait(t) && stagingSlot(settings,key)) {
+        const route = dependencyRoute(t,tr);
+        if (route === "ff") return syncDependency(t);
+        if (route === "preview" && PROJECT_HOOKS.previewDependencies && !DRY) {
+            const deps = t.after.map(k => snapNow()?.trees.find(x => x.key === k));
+            if (deps.every(d => d?.fp && d.epic === t.epic && !agents.get(d.key)?.busy && !epicPaused(d.epic) && !autoTrainOffFor(d.key))) {
+                const sig = JSON.stringify([key,t.fp,...deps.map(d => [d.key,d.fp])]);
+                if (previews.has(sig) || previewLive.has(key)) return;
+                previewLive.add(key);
+                try {
+                    const result = await PROJECT_HOOKS.previewDependencies({slot:t, deps});
+                    if (result?.ok) {
+                        previews.add(sig);
+                        logEvent("dependency.preview",{tree:key,epic:t.epic,fp:t.fp,ok:true,cached:!!result.cached});
+                    }
+                } catch (e) {
+                    previews.add(sig);
+                    logEvent("dependency.preview",{tree:key,epic:t.epic,fp:t.fp,ok:false,why:e.message.slice(0,200)});
+                } finally { previewLive.delete(key); }
+            }
+        }
+        if (route !== "wait") return;
+    }
     if (await syncBeforeRun(t)) return;
     const tag = t.tag || key;
     // Тупик вместо тишины: шаг на этом же коде уже ставили, прогона нет, станция не закрылась. Один честный
@@ -547,6 +578,13 @@ async function autoChainStep(key, why, tries, keep) {
         return run(task, input);
     };
     if (t.planError) return noteStuck("tests", t.planError);
+    if (stagingSlot(settings,key)) {
+        const stop = reviewStop(t,tokenBudget?.status(t.epic,t.wagon || t.wave));
+        if (stop) {
+            if (once("budget-stop")) note(stop,"budget-stop");
+            return;
+        }
+    }
     for (const task of PROJECT.stations.beforeBuild) {
         if (t.stages?.some(s => s.id === task && s.done)) continue;
         if (!once(task)) return;
@@ -556,7 +594,7 @@ async function autoChainStep(key, why, tries, keep) {
     const rv = (t.stages || []).find((x) => x.id === "review");
     const runReview = async () => {
         // Свежее ревью на этом коде уже есть (вопросы ушли агенту) — новое не ставим, ждём правок.
-        if (reviewAnswered(t))
+        if (reviewAnswered(t) || t.review?.preflightBlock)
             return;
         // Сверх лимита повторяем только проверку правок по конкретным замечаниям.
         if (reviewCapped(key, undefined, t)) {
@@ -685,10 +723,8 @@ async function autoChainStep(key, why, tries, keep) {
     const tst = (t.stages || []).find((x) => x.id === "tests");
     if (tst && !tst.done)
         noteStuck("tests", v.tests === "green" ? "тесты на этом коде зелёные, но станция не отметилась" : "ставить нечего: пресетов нет или просьба без пунктов");
-    if (rv && !rv.done) {
-        if (factory("proof") && !strictReviewDue(v,rv,true,t.proofChecks)) return;
-        return runReview();
-    }
+    // Сначала регресс. Его исправления меняют снимок и обесценивают платное ревью.
+    if (factory("proof") && rv && !rv.done && !planReady(t)) return;
     if (!["green", "notneeded"].includes(v.regress) && (t.regress || []).length) {
         if (!once("regress"))
             return;
@@ -722,13 +758,17 @@ async function autoChainStep(key, why, tries, keep) {
         }
         return;
     }
+    if (rv && !rv.done) {
+        if (factory("proof") && !strictReviewDue(v,rv,true,t.proofChecks)) return;
+        return runReview();
+    }
     // Коммит силами агента — один раз на этом коде: если после него в папке всё ещё есть правки, повтор не поможет.
     const commitTried = jobList().some((j) => j.tree === key && j.task === "commit" && FINAL.includes(j.status) && j.fpStart && j.fpStart === t.fp);
     if (
         rv &&
         rv.done &&
         !t.stages.some(s => TRAIN_NEEDS.includes(s.id) && !s.done) &&
-        settings.autoCommit !== false &&
+        (settings.autoCommit !== false || stagingSlot(settings,t.key)) &&
         !commitTried &&
         (t.dirtyTracked || t.dirtyUntracked) &&
         !(t.verdict && t.verdict.merged) &&
@@ -853,7 +893,7 @@ export const kickWhy = (why, stage) => why + ": поезд стоял на «" +
  * шаг, который автопоезд на этом коде ещё не пробовал. Толчки разнесены по 20 с, чтобы не поднять все прогоны разом.
  */
 export function kickStalled(why, epic = "") {
-    if (DRY || !settings.autoTrain || !snapNow() || !openEpics().length)
+    if (DRY || (!settings.autoTrain && !settings.stagingSlots?.length) || !snapNow() || !openEpics().length)
         return;
     autoMergeReady(why, epic).catch((e) => console.error("автовлив:", e.message));
     let i = 0;
@@ -895,7 +935,7 @@ export function kickStalled(why, epic = "") {
 // Замороженную после коммита станцию забирает поезд влива. Готовая ветка может ждать разрешения сколько угодно.
 function pendingStations(t) {
     const need = (t.stages || []).filter(s => TRAIN_NEEDS.includes(s.id) && !s.done);
-    if (!need.length && settings.autoCommit !== false && (t.dirtyTracked || t.dirtyUntracked) && t.stages?.some(s => s.id === "review" && s.done))
+    if (!need.length && (settings.autoCommit !== false || stagingSlot(settings,t.key)) && (t.dirtyTracked || t.dirtyUntracked) && t.stages?.some(s => s.id === "review" && s.done))
         need.push({ id: "commit", label: "Коммит" });
     return need.filter(s => !frozenAfterCommit(t.key, t.fp, STAGE_TASK[s.id] || s.id, null, s.id));
 }
@@ -907,6 +947,18 @@ const waitTried = new Map();
  * не идёт. Первый шаг — снять отметки автопоезда «станция на этом коде уже ставилась» (её задачи давно кончились) и толкнуть
  * автопоезд: он поставит недостающие станции. Второй, если и после него тихо, — письмо оркестратору с причиной.
  */
+export function automaticHold(t) {
+    if (!t) return "";
+    if (t.review?.preflightBlock) return t.review.preflightBlock;
+    const wait = dependencyWait(t);
+    if (wait) return wait;
+    try {
+        return reviewStop(t,tokenBudget?.status(t.epic,t.wagon || t.wave));
+    } catch (e) {
+        return "Не удалось сверить допуск к ревью: "+e.message;
+    }
+}
+
 export function waitWatch(now = Date.now()) {
     if (DRY || !snapNow() || drainState())
         return [];
@@ -927,7 +979,7 @@ export function waitWatch(now = Date.now()) {
         const scope = JSON.stringify([t.wagon || t.wave, t.fp, open.map(s => s.id), t.conflict]);
         const prev = waitTried.get(x.slot);
         const attempt = prev?.scope === scope ? prev : null;
-        const d = waitStuckAct({
+        const d = idleRoute({
             t, dec: slotDecisionOf(x.slot), now,
             busy: !!(a && !a.dead && (a.busy || (a.pending && a.pending.size))),
             live: mine.some((j) => LIVE_ST.includes(j.status)) || runInflight.size > 0 && [...runInflight].some((k) => k.startsWith(x.slot + "|")),
@@ -938,7 +990,7 @@ export function waitWatch(now = Date.now()) {
             orchBusy: !!agents.get(orchOfKey(x.slot))?.busy || inboxCards().some(c => waitsForOwner(c, orchOfKey(x.slot))),
             // Молчащего агента (без объявленного «ЖДУ») тоже считаем тупиком: иначе обрыв хода никто не заметит.
             silentOk: true,
-        });
+        }, {blocked:!!automaticHold(t)});
         if (!d.act)
             continue;
         waitTried.set(x.slot, { scope, mark: t.fp + "|" + d.act, at: now });
@@ -953,7 +1005,7 @@ export function waitWatch(now = Date.now()) {
         }
         else {
             const orch = orchOfKey(x.slot);
-            if (orch)
+            if (orch && !manualOrch())
                 sendWhenFree(orch, waitStuckText({ tag: t.tag || x.tag, key: x.slot, why: d.why, open, conflict: Array.isArray(t.conflict) ? t.conflict : [] }));
         }
         out.push({ key: x.slot, act: d.act });
@@ -980,10 +1032,11 @@ export async function autoTrain(done) {
             const keys = ((snapNow() && snapNow().trees) || []).filter((t) => branches.has(t.branch)).map((t) => t.key);
             for (const k of keys)
                 manualChain.delete(k);
-            if (!settings.autoTrain)
+            if (!settings.autoTrain && !settings.stagingSlots?.length)
                 return;
+            const following = followingSlots(snapNow()?.trees || [], branches);
             setTimeout(() => {
-                for (const k of keys)
+                for (const k of following)
                     autoChain(k, "после влива " + done.id).catch((e) => console.error("автопоезд после влива:", e.message));
                 autoMergeReady("после влива " + done.id).catch(() => { });
             }, 10000);
@@ -1052,5 +1105,104 @@ export function nextHint(t) {
     if (factory("sandbox")) return prompt("factory-commit");
     if (selfCommitOn(settings))
         return prompt("station-commit-self", { wave: t.wagon || (t.wave ? String(t.wave).toUpperCase() : "WV-NNNN") });
-    return prompt("station-commit", { auto: auto && settings.autoCommit !== false ? " — автопоезд поставит его сам" : "" });
+    return prompt("station-commit", { auto: auto && (settings.autoCommit !== false || stagingSlot(settings,t.key)) ? " — автопоезд поставит его сам" : "" });
+}
+
+// Автоматический запрос оркестратору допускается только по воспроизводимому конфликту.
+// Отпечаток спорного содержимого переживает рестарт и не зависит от посторонних правок.
+const collisionDigest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+async function fileVersion(dir,file) {
+    const name=path.resolve(dir,file);
+    if (!name.startsWith(path.resolve(dir)+path.sep)) return;
+    try {
+        if (await fs.promises.realpath(name)!==name) return;
+        const st=await fs.promises.stat(name);
+        if (st.isFile() && st.size<=512000) return await fs.promises.readFile(name,"utf8");
+    } catch (e) { if (e.code==="ENOENT") return null; }
+}
+export async function inspectCollision(a,b,files) {
+    const other=b?.branch || "staging";
+    const base=await git(a.path,["merge-base","HEAD",other]);
+    if (!base.ok || !/^[a-f0-9]{40,64}$/.test(base.out)) return [];
+    const result=[];
+    for (const file of [...new Set(files)].sort()) {
+        if (!file || guardedPath(file) || /[\0-\x1f]|^\/|(^|\/)\.\.(\/|$)/.test(file)) continue;
+        const original=await git(a.path,["show",base.out+":"+file],15000,true);
+        if (!original.ok) {
+            const exists=await git(a.path,["--literal-pathspecs","ls-tree",base.out,"--",file]);
+            if (!exists.ok || exists.out) continue;
+        }
+        const before=original.ok ? original.out : null;
+        const left=await fileVersion(a.path,file);
+        const remote=b ? null : await git(a.path,["show","staging:"+file],15000,true);
+        if (remote && !remote.ok) {
+            const exists=await git(a.path,["--literal-pathspecs","ls-tree","staging","--",file]);
+            if (!exists.ok || exists.out) continue;
+        }
+        const right=b ? await fileVersion(b.path,file) : remote.ok ? remote.out : null;
+        if ([left,right].includes(undefined) || left===right || left===before || right===before) continue;
+        if ([before,left,right].some(v=>v && (v.includes("\0") || v.includes("\ufffd") || v.length>512000))) continue;
+        if (left!==null && right!==null && before!==null && !await conflictingText(before,left,right)) continue;
+        const lines=String(before || "").split("\n");
+        const excerpt = text => {
+            if (text===null) return "(удалён)";
+            const next=text.split("\n"), i=Math.max(0,next.findIndex((line,n)=>lines[n]!==line));
+            return next.slice(Math.max(0,i-1),i+4).join("\n").slice(0,480);
+        };
+        result.push({file,digest:collisionDigest([file,before,left,right]),left:excerpt(left),right:excerpt(right)});
+    }
+    return result;
+}
+
+let checkingConflicts=false;
+export async function watchConflicts() {
+    if (!conflictOnly() || checkingConflicts || DRY || !tokenBudget || !snapNow() || drainState()) return;
+    checkingConflicts=true;
+    try {
+        const ready = t => autoTrainActive(t.key) && !epicPaused(t.epic) && !automaticHold(t) && !agents.get(t.key)?.busy &&
+            !isSyncing(t.key) && !jobList().some(j=>j.tree===t.key && LIVE_ST.includes(j.status));
+        const active=snapNow().trees.filter(t=>t.kind==="slot" && t.hasCode && !t.readOnly && t.exists && !t.archived &&
+            !t.verdict?.merged && t.branch && t.branch===t.plannedBranch && ready(t));
+        const pairs=conflictPairs(active);
+        for (const a of active) {
+            const files=[...(a.conflict || []).filter(f=>!f.startsWith("(")),...(a.staleRisk || [])];
+            if (files.length) pairs.push({a,files});
+        }
+        for (const {a,b,files} of pairs) {
+            const key=orchOfKey(a.key), group=b ? [a,b] : [a];
+            const valid=()=>!drainState() && group.every(t=>ready(t) && snapNow()?.trees.find(x=>x.key===t.key)?.fp===t.fp);
+            if (!key || !valid() || agents.get(key)?.busy || agents.get(key)?.pending?.size) continue;
+            const problems=await inspectCollision(a,b,files);
+            if (!problems.length) continue;
+            const identity=[a.epic,a.branch,b?.branch || "staging"];
+            const dir=path.join(DATA,"branch-conflicts");
+            const fresh=problems.filter(p=>!fs.existsSync(path.join(dir,collisionDigest([...identity,p.digest]))));
+            if (!fresh.length) continue;
+            const balance=tokenBudget.status(a.epic), config=tokenBudget.config(a.epic);
+            if (balance.orch.remaining<config.orch || balance.epic.remaining<config.orch || balance.epic.unknown) continue;
+            const agent=await ensureAgent(key,"",false,true);
+            await agent.rt?.sessionReady?.();
+            if (!valid() || agent.busy || agent.dead || agent.pending?.size || agent.stopping || agent.ctxTok>config.orch) continue;
+            if (collisionDigest(problems)!==collisionDigest(await inspectCollision(a,b,files))) continue;
+            if (!valid() || agent.busy || agent.dead || agent.pending?.size || agent.stopping) continue;
+            const details=mask(JSON.stringify({left:[a.tag,a.branch],right:b ? [b.tag,b.branch] : "staging",
+                files:fresh.slice(0,5).map(({file,left,right})=>({file,left,right})),other:fresh.slice(5,25).map(x=>x.file)}));
+            fs.mkdirSync(dir,{recursive:true,mode:0o700});
+            const receipts=[];
+            try {
+                for (const p of fresh.slice(0,25)) {
+                    const file=path.join(dir,collisionDigest([...identity,p.digest]));
+                    const fd=fs.openSync(file,"wx",0o600);
+                    receipts.push(file);
+                    fs.closeSync(fd);
+                }
+                agent.conflictSlots=group.map(t=>t.key);
+                deliver(agent,prompt("branch-conflict",{details}),"conflict",{proof:verifiedConflict,reason:"conflict"});
+                logEvent("orch.conflict",{key,epic:a.epic,slots:group.map(t=>t.key),files:receipts.length});
+            } catch (e) {
+                for (const file of receipts) fs.unlinkSync(file);
+                throw e;
+            }
+        }
+    } finally { checkingConflicts=false; }
 }

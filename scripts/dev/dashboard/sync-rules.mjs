@@ -139,3 +139,39 @@ export function dependencyWait(t) {
     return "Зависимости слота — " + pending.map(d => (d.tag || d.key) +
         (d.merged ? " уже в staging, нужна синхронизация слота" : " пока нет в этой ветке")).join(", ");
 }
+
+export function dependencyRoute(t, slot) {
+    if (!dependencyWait(t) || !slot?.plannedBranch || t.branch !== slot.plannedBranch ||
+        t.kind !== "slot" || t.readOnly || t.archived || t.verdict?.merged || !t.exists) return "wait";
+    const deps = t.after.map(key => t.deps?.find(d => d.key === key));
+    if (deps.some(d => !d)) return "wait";
+    if (deps.some(d => !d.merged)) return "preview";
+    return t.ahead === 0 && t.behind > 0 ? "ff" : "wait";
+}
+
+export function followingSlots(trees, branches) {
+    const keys = new Set(trees.filter(t => branches.has(t.branch)).map(t => t.key));
+    return trees.filter(t => keys.has(t.key) || t.after?.some(k => keys.has(k))).map(t => t.key);
+}
+
+// Одинаковый путь — повод проверить совместимость через Git, но сам по себе не конфликт.
+export function conflictPairs(trees) {
+    const byPath = new Map(), pairs = new Map();
+    for (const t of trees) {
+        if (t.kind !== "slot" || !t.epic || !t.exists || !t.fp || t.archived || t.readOnly || !t.hasCode ||
+            !t.branch || t.branch !== t.plannedBranch || t.verdict?.merged || ["HEAD","staging","main"].includes(t.branch)) continue;
+        for (const file of new Set(t.changedForMerge || t.touched || [])) {
+            const id = JSON.stringify([t.epic,file]), owners = byPath.get(id) || [];
+            for (const other of owners) {
+                if (other.branch === t.branch) continue;
+                const [a,b] = [other,t].sort((x,y) => x.key.localeCompare(y.key));
+                const key = JSON.stringify([a.key,b.key]);
+                if (!pairs.has(key)) pairs.set(key,{a,b,files:[]});
+                pairs.get(key).files.push(file);
+            }
+            owners.push(t);
+            byPath.set(id,owners);
+        }
+    }
+    return [...pairs.values()];
+}

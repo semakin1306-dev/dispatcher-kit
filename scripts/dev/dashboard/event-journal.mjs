@@ -87,6 +87,18 @@ function decode(main, extra) {
         } catch { bad++; }
     }
     if (extra.length) rows.sort((a, b) => Number(a.at || 0) - Number(b.at || 0));
+    // Первичные показания остаются в журнале. Поправка связана с одним вызовом и его исходными счётчиками.
+    const fixes = new Map(rows.filter(r=>r.type==="review.usage.corrected" && r.callId).map(r=>[r.callId,r]));
+    if (fixes.size) for (const e of rows) {
+        const f=fixes.get(e.callId);
+        if (!f || e.type!=="agent.service" || e.runtime!=="codex" || !e.continued || (e.accounting && e.accounting.basis!=="unverified") ||
+            e.jobId!==f.jobId || e.key!==f.key || e.purpose!==f.purpose || !f.turnId || e.cw) continue;
+        const fields=["in","cr","out"];
+        if (!fields.every(k=>e[k]===f.total?.[k] && Number.isSafeInteger(f.base?.[k]) && f.base[k]>=0 && f.base[k]<=e[k]) ||
+            f.base.cr>f.base.in || e.cr-f.base.cr>e.in-f.base.in) continue;
+        for (const k of fields) e[k]-=f.base[k];
+        e.accounting={basis:"turn",turnId:f.turnId,calls:f.calls,base:f.base,total:f.total};
+    }
     return { rows, bad };
 }
 

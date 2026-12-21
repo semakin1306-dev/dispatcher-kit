@@ -38,7 +38,7 @@ export function untriedSteps(t, need, ran, { presets = 0, commitTried = false } 
     };
     return need.filter((id) => {
         if (id === "review")
-            return !was(reviewStep(t)) && !was("review-cap") && !reviewAnswered(t);
+            return !t.review?.preflightBlock && !was(reviewStep(t)) && !was("review-cap") && !reviewAnswered(t);
         if (id === "tests" && !presets)
             return false;
         if (id === "regress" && !(t.regress || []).length)
@@ -126,4 +126,13 @@ export function waitStuckText({ tag, key, why, open = [], conflict = [] }) {
         (open.length ? "не пройдены " + open.map((s) => "«" + (s.label || s.id) + "»" + (s.hint ? " (" + String(s.hint).slice(0, 160) + ")" : "")).join(", ") : "станции проверок пройдены") +
         (conflict.length ? "; ветка конфликтует со staging: " + conflict.slice(0, 5).join(", ") : "") +
         ". Реши: строка «ПРОГНАТЬ " + tag + ": …», «ВЛИТЬ " + tag + "», ответ агенту, чего ждать, — или вопрос владельцу.";
+}
+
+// Таймер умеет повторно вызвать диспетчерскую. Для разговора нужен содержательный конфликт.
+export function idleRoute(input, {blocked = false, dependency = false} = {}) {
+    if (blocked || dependency) return {act:"",why:"ожидается изменение условий"};
+    const d = waitStuckAct(input);
+    if (!d.act || d.act === "chain") return d;
+    if (d.act === "orch" && input.t.conflict?.length) return d;
+    return {act:"",why:"повторный вызов модели по таймеру не нужен"};
 }

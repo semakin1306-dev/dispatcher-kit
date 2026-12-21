@@ -1,3 +1,4 @@
+import { stagingSlot } from "./settings.mjs";
 // auto-merge.mjs — исполнитель автовлива ветки в staging и автоподтягивания staging при конфликте. Работает только при
 // включённом settings.autoMerge; проверки перед вливом — те же, что у кнопки «Влить».
 import { DRY, logEvent, settings } from "./config.mjs";
@@ -68,7 +69,8 @@ export async function autoMerge(key, why = "автопоезд") {
         const bad = (p.checks || []).filter((c) => c.ok === false);
         if (bad.some(c => c.id === "base") && !bad.some(c => ["dep", "branch", "clean"].includes(c.id))) {
             const slot = treeByKey(key);
-            if (!slot || !autoSyncOn() || settings.autoTrainOff?.[key] || slot.plannedBranch !== t.branch || t.dirtyUntracked || busyOf(key) || !autoMergeOn(key))
+            if (!slot || !(autoSyncOn() || stagingSlot(settings,key)) || settings.autoTrainOff?.[key] || slot.plannedBranch !== t.branch ||
+                t.dirtyUntracked || busyOf(key) || !autoMergeOn(key))
                 return { ok: false, why: "сначала синхронизация свободного слота" };
             const r = await syncSlot({ ...slot, ...t }, { ffOnly: false, why: "проверка совместимости перед автовливом" });
             syncReport(t, r);
@@ -128,7 +130,7 @@ export async function autoMerge(key, why = "автопоезд") {
 }
 
 export async function autoMergeReady(why = "проверка простоя", epic = "") {
-    if (DRY || !autoMergeOn() || !snapNow() || mergeLive())
+    if (DRY || (!autoMergeOn() && !settings.stagingSlots?.length) || !snapNow() || mergeLive())
         return;
     // 04.12: эпик на паузе — его ветки не вливаются сами (влив — работа эпика, а не общий фон)
     const keys = new Set(epicSlots().filter((x) => !x.archived && (!epic || x.__epic === epic) && autoMergeOn(x.slot) && !epicPaused(x.__epic)).map((x) => x.slot));
@@ -248,7 +250,7 @@ export async function autoSyncConflicts() {
 
 export async function syncBeforeRun(t) {
     const key = t.key, slot = treeByKey(key);
-    if (!t.behind || DRY || !autoSyncOn() || !autoMergeOn(key) ||
+    if (!t.behind || DRY || !(autoSyncOn() || stagingSlot(settings,key)) || !autoMergeOn(key) ||
         holdReason(slotDecisionOf(key), t.fp) || !waveFinalOf(t)) return false;
     if (t.conflict == null && syncBeforeChecks({ ...t, conflict: [] }, slot)) {
         // Пробное слияние рассчитывается в фоне. Не запускаем дорогую проверку на старой базе.
@@ -261,7 +263,7 @@ export async function syncBeforeRun(t) {
     try {
         const [branch, st] = await Promise.all([git(t.path, ["branch", "--show-current"]), git(t.path, ["status", "--porcelain"])]);
         if (!branch.ok || branch.out !== slot.plannedBranch || !st.ok || st.out || busyOf(key) ||
-            !autoSyncOn() || !autoMergeOn(key) || drainState()) return true;
+            !(autoSyncOn() || stagingSlot(settings,key)) || !autoMergeOn(key) || drainState()) return true;
         const r = await syncSlot({ ...slot, ...t }, { ffOnly: false, why: "актуальный staging перед проверками" });
         syncReport(t, r);
         if (r.ok) {
@@ -269,5 +271,24 @@ export async function syncBeforeRun(t) {
             setTimeout(() => autoChain(key, "проверки после синхронизации staging").catch(e => console.error(e.message)), 1000).unref();
         }
         return true;
+    } finally { inflight = false; }
+}
+
+// Только перемотка. Git сохраняет непересекающиеся локальные правки, отказ оставляет их в слоте.
+export async function syncDependency(t) {
+    const key = t.key, slot = treeByKey(key);
+    if (DRY || inflight || drainState() || busyOf(key) || mergeLive() || epicPaused(t.epic) || !stagingSlot(settings,key)) return;
+    inflight = true;
+    try {
+        const branch = await git(t.path,["branch","--show-current"]);
+        const staged = await git(t.path,["diff","--cached","--quiet"]);
+        if (!branch.ok || !staged.ok || !slot?.plannedBranch || branch.out !== slot.plannedBranch ||
+            !stagingSlot(settings,key) || drainState() || busyOf(key) || holdReason(slotDecisionOf(key),t.fp)) return;
+        const result = await syncSlot(t,{ffOnly:true,why:"готова зависимая волна"});
+        syncReport(t,result);
+        if (result.ok) {
+            await rebuildOne(key);
+            setTimeout(() => autoChain(key,"после перемотки зависимости").catch(e => console.error(e.message)),1000).unref();
+        }
     } finally { inflight = false; }
 }

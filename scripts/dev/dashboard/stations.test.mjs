@@ -470,3 +470,29 @@ test("для строгого ревью доступен повтор без р
     t.review.fresh = true;
     assert.ok(!(await stationInfo(t,"review")).actions.some(a => a.id === "run-review"));
 });
+
+test("пульт показывает регресс до платного ревью, в том числе в строгом режиме",()=>{
+    const order=STATIONS.map(s=>s.id)
+    assert.ok(order.indexOf("build")<order.indexOf("tests"))
+    assert.ok(order.indexOf("tests")<order.indexOf("regress"))
+    assert.ok(order.indexOf("regress")<order.indexOf("review"))
+    assert.ok(order.indexOf("review")<order.indexOf("commit"))
+})
+test("постоянный отказ до вызова модели не зацикливает автопоезд на том же снимке",async()=>{
+    const {preflightSession,preflightBlock}=await import("./review-scope.mjs")
+    const {untriedSteps}=await import("./idle.mjs")
+    const {automaticHold}=await import("./autochain.mjs")
+    const t={fp:"v1",reviewDocs:"d",reviewScope:"p"}
+    const j={status:"fail",fpStart:"v1",fpEnd:"v1",reviewDocs:"d",preflightScope:"p",preflightSession,
+        summary:"✗ В правках найдены заглушки или возможные секреты — demo.ts:4"}
+    const reason=preflightBlock(j,t)
+    assert.match(reason,/demo.ts:4/)
+    const blocked={...t,review:{jobId:"j7",preflightBlock:reason}}
+    assert.equal(automaticHold(blocked),reason)
+    assert.deepEqual(untriedSteps(blocked,["review"],new Set()),[])
+    for(const delta of [{fp:"v2"},{reviewDocs:"d2"},{reviewScope:"p2"}])
+        assert.equal(preflightBlock(j,{...t,...delta}),"")
+    for(const delta of [{preflightSession:"old"},{reviewInvoked:true},{summary:"✗ Сетевой сбой"},{fpStart:"old"}])
+        assert.equal(preflightBlock({...j,...delta},t),"")
+    assert.match(preflightBlock({...j,summary:"✗ За границами волны: lib.ts"},t),/lib.ts/)
+})

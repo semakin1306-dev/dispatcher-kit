@@ -98,6 +98,7 @@ function confirmedRefusal(turn, t) {
 }
 
 export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
+  let baseline = opts.resume ? opts.usageTotal : null
   let model = opts.model, resultModel, thread, active, dead = false, stopped = false
   const queue = [], permissions = new Map(), prefix = randomUUID() + ":"
   const emit = e => {
@@ -113,6 +114,7 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     const u = t.usage, last = t.tokens?.last || {}
     const usage = { in: u.inputTokens || 0, out: u.outputTokens || 0, cacheRead: u.cachedInputTokens || 0, cacheWrite: u.cacheWriteInputTokens || 0 }
     emit({ type: "turn.end", ok, why, ...(refused ? {refusedBeforeStart:true} : {}), ms: Date.now() - t.at,
+      ...(t.tokens?.total ? {usageTotal:t.tokens.total} : {}),
       usage:t.tokens || refused ? usage : null, cost: 0, ctxTokens: last.totalTokens || 0 })
     if (queue.length && !active && !t.cancel && !dead && !stopped) {
       emit({ type: "turn.start", queued: queue.length })
@@ -194,6 +196,11 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
       return
     }
     if (m.method === "serverRequest/resolved" && permissions.delete(prefix + p.requestId)) emit({ type: "permission.closed", id: prefix + p.requestId })
+    // При resume сервер может повторить последний счётчик ещё до начала нового хода.
+    if (m.method === "thread/tokenUsage/updated" && p.tokenUsage?.total && (!active || !active.submitted)) {
+      if (p.threadId && p.threadId === (thread || opts.resume)) baseline = p.tokenUsage.total
+      return
+    }
     if (!active || (p.threadId && p.threadId !== thread)) return
     const tid = p.turnId || p.turn?.id
     if (tid && active.id && tid !== active.id) return
@@ -214,13 +221,22 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
       }
     }
     if (m.method === "thread/tokenUsage/updated" && p.tokenUsage?.last) {
-      // total накоплен за беседу. Первый вызов после resume считаем по last.
+      // Повторная доставка прежней суммы не оплачивает ход и не служит доказательством отказа.
       const { last, total } = p.tokenUsage
-      for (const key of ["inputTokens", "outputTokens", "cachedInputTokens", "cacheWriteInputTokens"]) {
-        const delta = total?.[key] - active.tokens?.total?.[key]
-        active.usage[key] = (active.usage[key] || 0) + (delta >= 0 ? delta : last[key] || 0)
+      const keys = ["inputTokens","outputTokens","cachedInputTokens","cacheWriteInputTokens"]
+      const previous = active.tokens?.total || baseline
+      const comparable = previous && total && keys.every(k => (total[k] ?? 0) >= (previous[k] ?? 0))
+      if (comparable && keys.every(k => (total[k] ?? 0) === (previous[k] ?? 0))) return
+      for (const key of keys) {
+        const delta = comparable ? (total[key] ?? 0) - (previous[key] ?? 0) : last[key] || 0
+        active.usage[key] = (active.usage[key] || 0) + delta
       }
+      baseline = total
       active.tokens = p.tokenUsage
+      if (opts.monitorBudget && !active.cancel) {
+        const u = active.usage
+        emit({type:"budget.usage",usage:{in:u.inputTokens,out:u.outputTokens,cacheRead:u.cachedInputTokens,cacheWrite:u.cacheWriteInputTokens}})
+      }
     }
     if (m.method === "turn/completed") {
       const t = active
@@ -306,6 +322,7 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
       throw Error("Codex вернул другую модель "+result.model+" вместо "+model)
     resultModel = result.model
     thread = result.thread.id
+    if (replaced || thread !== opts.resume) baseline = null
     if (!model) model = result.model
     history.setId(thread)
     emit({ type: "session", id: thread, model: result.model || model, ...(replaced ? { replaced: true } : {}) })
@@ -347,6 +364,7 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
           { type: opts.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" }
       const override = plan || restoreSandbox ? { sandboxPolicy: policy } : {}
       restoreSandbox = plan
+      t.submitted = true
       const r = await rpc.request("turn/start", { ...override, threadId: thread, model: t.model || null, input: [{ type: "text", text: prompt, text_elements: [] }] })
       if (active !== t) return
       if (!t.interruptSent && t.cancel) await rpc.request("turn/interrupt", { threadId: thread, turnId: r.turn.id })

@@ -1,5 +1,8 @@
 import { childEnv } from "./child-env.mjs"
-import { fenced } from "../dashboard/sandbox.mjs"
+import { resumedUsage } from "./codex-usage.mjs"
+import { factory } from "../factory.mjs"
+import os from "node:os"
+import { fenced, sandboxHome } from "../dashboard/sandbox.mjs"
 import { DATA, logEvent } from "../dashboard/config.mjs"
 import { codexEnv, feature } from "../runtime-guards.mjs"
 import { onceUsage } from "./once-usage.mjs"
@@ -145,7 +148,7 @@ export function runOnce({
     killFn = killTree,
 } = {}) {
     return new Promise((resolve) => {
-        let child, c
+        let child, c, home
         try {
             if (readOnly && onceWritePolicy(rt) !== "cli-read-only")
                 throw Error("Рантайм " + (rt.name || "не указан") + " не обеспечивает разовое ревью только для чтения; выберите Codex")
@@ -165,7 +168,13 @@ export function runOnce({
             if (feature("routes") && rt.name === "codex" && model && !c.args.some((v,i) => v === "-m" && c.args[i+1] === model))
                 throw Error("Команда Codex не подтверждает выбранную модель")
             const launch = rt.name === "codex" && readOnly ? fenced(spawnFn,{cwd,data:DATA,key:"once:"+model,readOnly,agent:true,reviewIdentity},logEvent) : spawnFn
-            child = launch(c.cmd, c.args, { cwd, windowsHide: true, env: onceEnv(rt, c.env) })
+            const env=onceEnv(rt,c.env)
+            if (resume && rt.name==="codex") {
+                home=readOnly && factory("sandbox")
+                    ? sandboxHome(DATA,"once:"+model,cwd,/^[a-f0-9]{64}$/.test(reviewIdentity) ? reviewIdentity : "")
+                    : env.CODEX_HOME || path.join(env.HOME || os.homedir(),".codex")
+            }
+            child = launch(c.cmd, c.args, { cwd, windowsHide: true, env })
         } catch (e) {
             resolve({ ok: false, text: "", code: null, err: e.message })
             return
@@ -188,18 +197,25 @@ export function runOnce({
             clearTimeout(lim)
             resolve({ ok: false, text: "", code: null, err: e.message })
         })
-        child.on("close", (code) => {
+        child.on("close", async (code) => {
             clearTimeout(lim)
             const raw = Buffer.concat(out).toString("utf8"),
                 e =
                     Buffer.concat(err).toString("utf8") +
                     (timedOut ? "\nснят по времени: " + Math.round(timeoutMs / 60e3) + " мин" : "")
             const text = rt.onceText ? rt.onceText(raw) : raw // ok — по ответу, а не по служебному выводу (у Codex stdout — JSONL)
+            const thread = (captureSession || resume) && onceSession(rt.name, raw)
+            const sessionId = captureSession && thread
             if (onUsage) {
-                try { onUsage({ runtime: rt.name, model, ok:code === 0 && !timedOut && !!text.trim(), usage: onceUsage(rt.name, raw) }) }
-                catch { console.error("Не удалось записать расход разового вызова") }
+                try {
+                    const usage=onceUsage(rt.name,raw)
+                    const continued=home && resume===thread
+                    const proof=continued && await resumedUsage(home,{session:thread,usage,prompt,at:Date.now()})
+                    const accounting=proof ? {basis:"turn",calls:proof.calls,turnId:proof.turnId,total:usage,base:proof.base}
+                        : continued ? {basis:"unverified",total:usage} : undefined
+                    onUsage({runtime:rt.name,model,ok:code===0 && !timedOut && !!text.trim(),usage:proof?.usage || usage,...(accounting ? {accounting} : {})})
+                } catch { console.error("Не удалось записать расход разового вызова") }
             }
-            const sessionId = captureSession && onceSession(rt.name, raw)
             resolve({ ok: code === 0 && !timedOut && !!text.trim(), text, code, err: e.trim(), ...(sessionId ? { sessionId } : {}) })
         })
         child.stdin.on("error", () => {})

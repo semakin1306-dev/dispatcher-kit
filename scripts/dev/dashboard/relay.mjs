@@ -1,3 +1,8 @@
+import { manualOrch } from "./settings.mjs";
+import { budget as tokenBudget } from "./service-usage.mjs";
+import { attest } from "./evidence.mjs";
+import { reviewScope } from "./review-scope.mjs";
+import { stagingSlot } from "./settings.mjs";
 import { limitUntil } from "./balancer.mjs";
 import { factory } from "../factory.mjs";
 import { protect, guardedPath } from "./audit-tree.mjs";
@@ -65,7 +70,7 @@ import {
     agentSession,
     agents,
     deliver,
-    ensureAgent, slotFileTask,
+    ensureAgent, rotateSlotIfDue, slotFileTask,
     genSlotPrompt,
     holdForOrch,
     holdSlotNotice,
@@ -82,7 +87,7 @@ import {
 import { shardApi } from "./shard.mjs";
 import { distinctReruns, slotAlreadyStarted, firstSlotWait, relayToSlot, rerunByChain, slotIdleNudge, slotIdleText, startHeldByStub } from "./slot-rules.mjs";
 import { slotLimitError } from "./agent-places.mjs";
-import { autoChain, autoTrainActive, autoTrainOffFor, nextHint, runTask } from "./autochain.mjs";
+import { automaticHold, autoChain, autoTrainActive, autoTrainOffFor, nextHint, runTask } from "./autochain.mjs";
 import { commitPlan, fileStamp, writeSlotCommit } from "./native-commit.mjs";
 import { workChanges } from "./changes.mjs";
 import { testFailureAdvice } from "./parsers.mjs";
@@ -101,11 +106,11 @@ import { cmdBegin, cmdEnd, cmdKey, lastTurnSeen, orchLogSince, ownerWord, takeIn
 import { wordGrants } from "./owner-word.mjs";
 import { quarantine,
     SUITE_FAM, requestedRun, curSnapOf, failingSpecs, inheritedRed, jobCovers, knownRed, onStagingRed, onlyStagingRed, realFail, redCarryOf, specHistMap, stgRedMap, stgRedText } from "./regress.mjs";
-import { dropSnap, isSyncing, kick, rebuild, rebuildFresh, snapNow } from "./snapshot.mjs";
+import { dropSnap, isSyncing, kick, rebuild, rebuildFresh, rebuildOne, snapNow } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
 import { digestSession } from "./digest-ledger.mjs";
 import { DECISION_HELP, FACTS_RULES_FULL, FACTS_RULES_SHORT, RESULTS_BAD_MAX, VERDICT_WORDS, reportMessage, resultsMessage, slotStateLine } from "./prompt.mjs";
-import { STAGES_FILE, SUMMARY_FILE, afterSlotTurn, ownerQuestions, markStage, planExists, planFileOf, planIsStubOf, setSummary } from "./stations.mjs";
+import { STAGES_FILE, SUMMARY_FILE, afterSlotTurn, ownerQuestions, markStage, planExists, planFileOf, wagonPlanFile, planIsStubOf, setSummary } from "./stations.mjs";
 import { TASKS, matchAny } from "./tasks.mjs";
 import { enabled } from "./modules.mjs";
 const reviewEnabled = () => enabled("review");
@@ -451,6 +456,26 @@ export async function commitStep(t, write, job = {}, proof = null) {
         write("в слоте нет изменений: коммитить нечего\n");
         return;
     }
+    if (proof && stagingSlot(settings,t.key)) {
+        const wave = t.train ? trainWaveOf(t.key) : (br.match(/wv-\d+/i)?.[0] || "").toUpperCase();
+        const allowed = () => !DRY && factory("proof") && stagingSlot(settings,t.key) && !job.cancelled &&
+            !agents.get(t.key)?.busy && !pauseRefusalFor(t.key,"коммит") && (!t.train || proof.wagon === trainWaveOf(t.key));
+        if (!allowed() || !proof.fp || br !== t.plannedBranch || work.length >= 600 || work.some(f => f.staged || guardedPath(f.path)))
+            throw Error("Нет допуска к автоматическому коммиту");
+        const stamp = await fileStamp(t.path,work);
+        const state = await rebuildOne(t.key);
+        if (!state?.review?.fresh || state.review.verdict !== "ЗА" || state.reviewProofIssue || state.fp !== proof.fp ||
+            !["build","tests","guards","regress","review"].every(id => state.stages?.some(s => s.id === id && s.done)))
+            throw Error("Станции или ревью устарели перед коммитом");
+        const file = state.train ? wagonPlanFile(state,state.wagon) : planFileOf(state);
+        const review = jobList().find(j => j.tree === t.key && j.id === state.review.jobId);
+        const scope = await reviewScope(state,file);
+        await attest({data:DATA,t:state,file,review,jobs:jobList(),read:readLog,scope});
+        const plan = commitPlan(JSON.stringify({files:work.map((_,i)=>i+1),message:wave+" "+String(state.title || t.title || "Изменения волны").split(/[\r\n]/)[0].slice(0,120)}),work,wave);
+        await writeSlotCommit({cwd:t.path,branch:br,before,stamp,plan,allowed});
+        write("Коммит проверенного снимка без вызова модели, файлов "+work.length+"\n");
+        return;
+    }
     let a = agents.get(t.key);
     if (!a || a.dead)
         a = await ensureAgent(t.key);
@@ -463,7 +488,7 @@ export async function commitStep(t, write, job = {}, proof = null) {
     if (a.busy && !a.pinging)
         throw new Error("агент " + t.tag + " занят своим ходом дольше " + Math.round(COMMIT_WAIT.ms / 60000) + " мин — просьба о коммите не отправлена;"
             + " повторите коммит, когда агент допишет ответ");
-    const ready = () => !proof || (settings.autoCommit !== false && autoTrainActive(t.key) && (!t.train || proof.wagon === trainWaveOf(t.key)));
+    const ready = () => !proof || ((settings.autoCommit !== false || stagingSlot(settings,t.key)) && autoTrainActive(t.key) && (!t.train || proof.wagon === trainWaveOf(t.key)));
     if (proof && (!ready() || !proof.fp || br !== t.plannedBranch || proof.fp !== await codeFp(t.path, true)))
         throw new Error("автокоммит остановлен, изменились настройки, ветка, вагон или проверенный код");
     if (a.protecting) await a.protecting;
@@ -629,7 +654,7 @@ const hhmmOf = (at) => new Date(at).toLocaleTimeString("ru-RU", { hour: "2-digit
  * именно эти проверки в обход автопоезда (решение шага, когда автопоезд их не ставит).
  */
 export async function mergeQueueChecks(key, need, direct = false) {
-    if (!direct && settings.autoTrain && !autoTrainOffFor(key))
+    if ((!direct && autoTrainActive(key)) || stagingSlot(settings,key))
         return autoChain(key, MW_BY);
     const t = snapNow() && snapNow().trees.find((x) => x.key === key);
     for (const id of need) {
@@ -1149,6 +1174,7 @@ export async function orchAfterBoot({ readSession = readSessionTail, lastAnswer 
                 "\n" +
                 RESTART_CUT_HINT,
         );
+    if (manualOrch()) return;
     for (const t of TREES.filter((x) => x.kind === "orch" && !x.archived)) {
         let fin = null;
         try {
@@ -1204,7 +1230,7 @@ export function inboxAfterTurn(a) {
         if (isOrch(key)) {
             const ep = epicOfKey(key);
             const tt = blockTargetTag(lang, TREES.filter((x) => !isOrch(x.key) && x.epic === ep));
-            if (tt && body.length > 3)
+            if (tt && body.length > 3 && (a.turnKind !== "conflict" || a.conflictSlots?.includes(tt.key)))
                 to = tt;
         }
         // Доклад слота — первый блок ```text: одна передача на ход. Нужна ли она оркестратору (есть ли для него дело, новое ли
@@ -1244,7 +1270,7 @@ export function inboxAfterTurn(a) {
         if (to) {
             const card = { id: ibId(), kind: "relay", tree: key, to: to.key, toTag: to.tag, text: body, at: Date.now() };
             addCard(card);
-            if (settings.autoTrain)
+            if ((settings.autoTrain || a.turnKind === "conflict" && stagingSlot(settings,to.key)) && !(manualOrch() && isOrch(to.key)))
                 setTimeout(() => autoRelay(card.id), 1500);
         }
     }
@@ -1258,6 +1284,7 @@ export function inboxAfterTurn(a) {
     }
     if (isOrch(key)) {
         turnSeen(key);
+        if (a.turnKind === "conflict") { saveInbox(); return; }
         orchRunCommands(a, text, turn);
         orchGitCommands(a, text, turn).catch((e) => console.error("ВЛИТЬ/КОММИТ:", e.message));
         orchAcceptReview(a, text).catch((e) => console.error("ПРИНЯТЬ РЕВЬЮ:", e.message));
@@ -1301,9 +1328,9 @@ export function inboxAfterTurn(a) {
     // решением — тогда ведёт решение), без автопоезда — карточка «проверить».
     if (edits > 0 && agentCwd(key)) {
         keepCards((x) => !(x.kind === "verify" && x.tree === key));
-        if (settings.autoTrain && !hasDecision(text))
+        if (autoTrainActive(key) && !hasDecision(text))
             setTimeout(() => autoChain(key, "агент поправил код"), 5000);
-        else if (!settings.autoTrain)
+        else if (!autoTrainActive(key))
             addCard({ id: ibId(), kind: "verify", tree: key, edits, at: Date.now() });
     }
     saveInbox();
@@ -1662,7 +1689,7 @@ export async function applyDecision(a, text, turnId = a.turnId) {
         });
         if (!todo.length)
             return note("код не менялся с прошлого перезапуска по решению — второй раз то же самое не гоню. Поправь код или передай оркестратору.");
-        if (rerunByChain({ autoTrain: settings.autoTrain, off: autoTrainOffFor(key), todo: todo.length })) {
+        if (rerunByChain({ autoTrain: autoTrainActive(key), off: autoTrainOffFor(key), todo: todo.length })) {
             autoChain(key, "решение «перепрогон» после правок");
             return note("перепрогон после правок: автопоезд перегонит только красные и задетые правкой сьюты (" + todo.map((j) => j.label).join(", ") + "), а не упавшие прогоны целиком");
         }
@@ -1765,6 +1792,8 @@ export async function doRelay(from, to, text, force, now = !!force, via = "auto"
     text = String(text || "").trim();
     if (to === "orchestrator")
         to = orchOfKey(from) || to;
+    if (manualOrch() && isOrch(to) && via !== "owner")
+        return {code:409,body:{held:true,error:"Доклад доступен в слоте. Передача оркестратору только вручную."}};
     const rh = relayHash(from, to, text);
     if (!force && S.relaySent.includes(rh)) {
         keepCards((x) => !(x.kind === "relay" && x.tree === from && x.to === to && relayHash(from, to, x.text) === rh));
@@ -1991,7 +2020,7 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
         }
         catch { return queueIt(); }
         try {
-            facts = await slotFacts(from, true, text);
+            facts = manualOrch() ? "" : await slotFacts(from, true, text);
         }
         catch (e) {
             facts = "── Справку диспетчерской собрать не удалось: " + e.message + " ──";
@@ -2007,7 +2036,7 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
     if (a.dead || a.stopping || (a.busy && !a.pinging) || pauseRefusalFor(to, "передача работы") || (drainState() && !now))
         return queueIt();
     const reason = isOrch(to) ? (/Координация:/i.test(text) ? "conflict" : "slot-report") : "assignment";
-    deliver(a, relayMessage({ via, from: tf, to: tt, body: text, facts }), "msg", { relay: true, reason });
+    deliver(a, relayMessage({ via, from: tf, to: tt, body: text, facts }), "msg", { relay: true, reason, interactive:via === "owner" });
     if (!isOrch(to)) {
         try {
             const rq = parseRunRequests(text);
@@ -2236,7 +2265,13 @@ export function failAdvice(j) {
 // сообщением, а не ходом на каждый.
 export const resultQ = new Map();
 
+// Замечания ревью доставляет только autoSendReview. Общая очередь не повторяет эту работу.
+export function dedicatedReview(job,automatic) {
+    return automatic && job.task === "review" && job.status === "fail" && !!job.review?.verdict;
+}
+
 export function queueResult(job) {
+    if (dedicatedReview(job,settings.autoTrain || stagingSlot(settings,job.tree))) return;
     if (job.status === "ok" && PROJECT.stations.beforeBuild.includes(job.task) && job.auto) {
         markReported([job.id], "автопоезд");
         return;
@@ -2313,9 +2348,18 @@ export function flushResults(key, tries) {
     const curFp = ((snapNow() && snapNow().trees.find((x) => x.key === key)) || {}).fp || "";
     const fails = q.ids.map((id) => jobList().find((x) => x.id === id)).filter((j) => j && j.status === "fail");
     const redNow = fails.some((j) => actionableFail(j, curFp));
+    if (redNow && autoTrainActive(key)) {
+        const why = automaticHold(snapNow()?.trees.find(t => t.key === key));
+        if (why) {
+            resultQ.delete(key);
+            resultCard(key,q.ids);
+            logEvent("results.held",{tree:key,why,n:q.ids.length});
+            return;
+        }
+    }
     // Красное только в staging, на устаревшем коде или уже неактуальное (код поезда целиком в staging) не считается:
     // агенту чинить нечего. Раньше такой отчёт всё равно уходил и просил «поправь каждое» — это была ложная работа.
-    if (settings.autoTrain && fails.length && !redNow) {
+    if (autoTrainActive(key) && fails.length && !redNow) {
         resultQ.delete(key);
         markReported(q.ids, "stale-auto");
         logEvent("results.stale", { tree: key, n: q.ids.length });
@@ -2329,7 +2373,7 @@ export function flushResults(key, tries) {
         return;
     }
     // Зелёное при автопоезде агенту не шлём — автопоезд едет сам.
-    if (settings.autoTrain && !fails.length) {
+    if (autoTrainActive(key) && !fails.length) {
         resultQ.delete(key);
         markReported(q.ids, "green-auto");
         logEvent("results.green", { tree: key, n: q.ids.length });
@@ -2342,9 +2386,9 @@ export function flushResults(key, tries) {
             push(a, { id: "grn-" + a.rev, t: "status", text: "Итог прогонов зелёный (" + q.ids.length + "): агенту не отправляю — автопоезд едет дальше сам." });
         return;
     }
-    if (settings.autoTrain && redNow && (!a || a.dead)) {
+    if (autoTrainActive(key) && redNow && (!a || a.dead || !a.busy && (settings.autoResults || stagingSlot(settings,key)))) {
         resultQ.delete(key);
-        sendBatch(key, q.ids).then((r) => {
+        sendBatch(key, q.ids, {automatic:true}).then((r) => {
             if (r.code !== 200)
                 resultCard(key, q.ids);
             else
@@ -2352,7 +2396,7 @@ export function flushResults(key, tries) {
         }).catch(() => resultCard(key, q.ids));
         return;
     }
-    if (!settings.autoResults || !a || a.dead) {
+    if ((!settings.autoResults && !stagingSlot(settings,key)) || !a || a.dead) {
         resultCard(key, q.ids);
         resultQ.delete(key);
         return;
@@ -2366,8 +2410,9 @@ export function flushResults(key, tries) {
         }
         return;
     }
-    const old = inboxCards().find((x) => x.kind === "result" && x.tree === key), ids = [...new Set([...(old ? old.jobs : []), ...q.ids])];
-    if (old) {
+    const old = inboxCards().find((x) => x.kind === "result" && x.tree === key);
+    const ids = autoTrainActive(key) ? fails.filter(j => actionableFail(j,curFp)).map(j => j.id) : [...new Set([...(old ? old.jobs : []), ...q.ids])];
+    if (old && !autoTrainActive(key)) {
         keepCards((x) => x !== old);
         saveInbox();
     }
@@ -2492,34 +2537,68 @@ export function inboxPublic() {
 }
 
 /** Отдать агенту слота все итоги из карточки и очереди одним сообщением (кнопка или пробуждение агента автопоездом). */
-export async function sendBatch(tree, extraIds = []) {
+export async function sendBatch(tree, extraIds = [], {automatic=false} = {}) {
     const card = inboxCards().find((x) => x.kind === "result" && x.tree === tree), q = resultQ.get(tree);
-    const ids = [...new Set([...(card ? card.jobs : []), ...(q ? q.ids : []), ...extraIds])];
+    const check = () => {
+        if (!automatic) return "";
+        const t = snapNow()?.trees.find(x => x.key === tree);
+        if (!t || !autoTrainActive(tree) || drainState() || pauseRefusalFor(tree,"результаты")) return "Маршрут приостановлен";
+        const reason = automaticHold(t);
+        if (reason || !tokenBudget) return reason;
+        const wave = t.wagon || t.wave || waveOfAgent(tree);
+        const b = tokenBudget.status(t.epic,wave), p = tokenBudget.config(t.epic);
+        const need = p.turn + (t.stages?.some(s => s.id === "review" && !s.done) ? b.review?.need || p.review : 0);
+        if (b.epic.unknown || !b.wave || b.turns >= b.maxTurns || (b.review?.available ?? 0) < need)
+            return "Не хватает резерва на исправление и проверку";
+        return "";
+    };
+    const hold = why => {
+        resultCard(tree,extraIds);
+        logEvent("results.held",{tree,why,n:extraIds.length});
+        return {code:409,body:{error:why,held:true}};
+    };
+    const reason = check();
+    if (reason) return hold(reason);
+    const fp = snapNow()?.trees.find(t => t.key === tree)?.fp;
+    const ids = automatic ? [...new Set(extraIds)].filter(id => {
+        const j = jobList().find(x => x.id === id && x.tree === tree);
+        return j && !j.reported && (j.task === "review" ? j.status === "fail" && !!j.review?.verdict && !staleRed(j,fp) : actionableFail(j,fp));
+    }) : [...new Set([...(card ? card.jobs : []), ...(q ? q.ids : []), ...extraIds])];
     if (!ids.length)
         return { code: 404, body: { error: "нечего отправлять" } };
     let a = agents.get(tree);
+    const saved = a && !a.dead ? a : agentSession(tree);
+    const clean = !!(automatic && tokenBudget && (!saved?.ctxTok || saved.ctxTok > tokenBudget.config(epicOfKey(tree)).turn));
     if (!a || a.dead)
-        a = await ensureAgent(tree);
+        a = await ensureAgent(tree,"",false,clean);
+    else if (clean && !a.busy && !a.pending?.size && a.ctxTok)
+        a = await rotateSlotIfDue(a,true);
     if (a.busy && !a.pinging)
         return { code: 409, body: { error: "агент сейчас отвечает: дождитесь конца ответа" } };
-    if (q) {
+    const changed = check();
+    if (changed) return hold(changed);
+    if (automatic && (fp !== snapNow()?.trees.find(t => t.key === tree)?.fp || ids.some(id => jobList().find(j => j.id === id)?.reported)))
+        return {code:409,body:{error:"Итог уже передан или код изменился",held:true}};
+    if (q && !automatic) {
         clearTimeout(q.timer);
         resultQ.delete(tree);
     }
-    if (card) {
+    if (card && !automatic) {
         keepCards((x) => x !== card);
         saveInbox();
     }
     try { deliverResults(a,ids); }
     catch (e) {
         resultCard(tree,ids);
-        return {code:409,body:{error:e.message}};
+        return {code:409,body:{error:e.message,held:automatic}};
     }
     markReported(ids);
     return { code: 200, body: { ok: true, key: tree, batched: ids.length } };
 }
 
-export async function sendToAgent(key, text, ready = null) {
+export async function sendToAgent(key, text, ready = null, interactive = false) {
+    if (manualOrch() && isOrch(key) && !interactive)
+        return {code:409,body:{held:true,error:"Вызов оркестратора доступен вручную"}};
     if (!agentCwd(key))
         return { code: 404, body: { error: "нет такого агента" } };
     let a = agents.get(key);
@@ -2532,7 +2611,7 @@ export async function sendToAgent(key, text, ready = null) {
     catch (e) { return { code: 409, body: { opening:true, error:"Не удалось открыть сессию. " + String(e.message).slice(0,150) } }; }
     if (a.dead || a.stopping || a.busy || (ready && !ready()))
         return { code: 409, body: { error: "Слот или задание изменились за время запуска" } };
-    deliver(a, text);
+    deliver(a, text,"msg",{interactive});
     return { code: 200, body: { ok: true, to: agentPublic(key) } };
 }
 
@@ -2548,7 +2627,7 @@ const NUDGES_FILE = path.join(DATA, "slot-nudges.json");
 let slotNudges = null;
 
 export function nudgeIdleSlots(now = Date.now(), send = sendWhenFree) {
-    if (DRY || drainState() || !snapNow())
+    if (manualOrch() || DRY || drainState() || !snapNow())
         return [];
     if (!slotNudges)
         slotNudges = readJson(NUDGES_FILE, {}) || {};
@@ -2570,7 +2649,7 @@ export function nudgeIdleSlots(now = Date.now(), send = sendWhenFree) {
         if (!n)
             continue;
         // Очередь старта, ожидание зависимости и подтверждение владельца уже имеют свой механизм продолжения.
-        if (!autoTrainActive(x.slot) || pauseRefusalFor(x.slot, "старт слота") || firstSlotWait(t)) continue;
+        if (!autoTrainActive(x.slot) || pauseRefusalFor(x.slot, "старт слота") || firstSlotWait(t) || automaticHold(t)) continue;
         const okey = orchOfKey(x.slot);
         if (inboxCards().some(c => (c.kind === "slotstart" && c.tree === x.slot && c.waitingStart) ||
             (waitsForOwner(c, x.slot) || waitsForOwner(c, okey)))) continue;
@@ -2609,10 +2688,9 @@ export function noteAutoRelay(pk, at = Date.now()) {
  * (зациклился слот). 409 «уже передаётся» — повтор через 20 с, до 30 минут.
  */
 export function autoRelay(id, tries = 0) {
-    if (!settings.autoTrain)
-        return;
     const card = inboxCards().find((x) => x.id === id && x.kind === "relay");
-    if (!card)
+    if (!settings.autoTrain && !(card && isOrch(card.tree) && stagingSlot(settings,card.to))) return;
+    if (!card || manualOrch() && isOrch(card.to))
         return;
     const pk = card.tree + ">" + card.to, now = Date.now(), log = (autoRelayLog.get(pk) || []).filter((t) => now - t < AUTO_RELAY_WINDOW_MS);
     const back = (autoRelayLog.get(card.to + ">" + card.tree) || []).filter((t) => now - t < AUTO_RELAY_WINDOW_MS);
@@ -2639,6 +2717,12 @@ export const draining = new Set();
 
 /** Отдать очередь передач освободившемуся агенту: оркестратору — всё пачкой (после окна сбора), слоту — по одной. */
 export function drainQueued(to) {
+    if (manualOrch() && isOrch(to)) {
+        const queued = inboxCards().filter(c => c.kind === "relay" && c.to === to && c.queued);
+        for (const c of queued) { c.queued=0; c.gather=false; c.note="Передача оркестратору доступна кнопкой"; }
+        if (queued.length) saveInbox();
+        return;
+    }
     const a = agents.get(to);
     if (drainState() || draining.has(to) || (a && !a.dead && a.busy && !a.pinging))
         return;
@@ -2682,6 +2766,7 @@ export function drainQueued(to) {
  * перед отправкой «занят ли адресат» проверяется ещё раз: за это время он мог начать ход.
  */
 export async function deliverOrchBatch(to, cards) {
+    if (manualOrch()) return;
     if (pauseRefusalFor(to, "передача работы") || drainState()) return;
     const tt = treeByKey(to);
     // Пока пачка собиралась, карточку могли отправить кнопкой или снять: такие не дублируем.
@@ -2795,7 +2880,7 @@ async function sendCard(id, now, via) {
         if (!rows.length) return { code: 409, body: { error: "карточка уже неактуальна" } };
         const target = isOrch(it.to) ? it.to : orchKey(viewEpic()?.id);
         const r = await sendToAgent(target, "Карантин: разберите затянувшиеся проверки и повторные падения без назначенного поезда. Определите ответственного и причину. " +
-            "Не повторяйте фоновые проверки и не снимайте тесты вручную.\n" + rows.join("\n"));
+            "Не повторяйте фоновые проверки и не снимайте тесты вручную.\n" + rows.join("\n"),null,via === "owner");
         if (r.code === 200) {
             keepCards(x => x.id !== id);
             saveInbox();
@@ -2803,7 +2888,7 @@ async function sendCard(id, now, via) {
         return r;
     }
     if (it.kind === "stgred") {
-        const r = await sendToAgent(isOrch(it.to) ? it.to : orchKey((viewEpic() || {}).id), stgRedText(it));
+        const r = await sendToAgent(isOrch(it.to) ? it.to : orchKey((viewEpic() || {}).id), stgRedText(it),null,via === "owner");
         if (r.code === 200) {
             keepCards((x) => x.id !== id);
             saveInbox();
@@ -3148,7 +3233,7 @@ export const testReqsOf = (key) => (S.testReqs || {})[key];
 export function setTestReqs(tree, reqs, by = "просьба агента") {
     logEvent("agent.asks", { tree, n: reqs.length, tasks: reqs.map((r) => r.task + (r.input ? "=" + r.input : "")).join(", ").slice(0, 200) });
     const pending = S.testReqs[tree] = reqs.map((r) => ({ ...r, id: "tr" + Math.random().toString(36).slice(2, 7), at: Date.now() }));
-    if (settings.autoTrain)
+    if (autoTrainActive(tree))
         setTimeout(async () => {
             const t = snapNow()?.trees.find(x => x.key === tree);
             // В строгом плане просьба из чата проходит тот же порядок станций,
@@ -3161,7 +3246,7 @@ export function setTestReqs(tree, reqs, by = "просьба агента") {
             const fp = t?.fp && pending.some(r => SUITE_FAM[r.task] && r.input && !r.targetMachine)
                 ? await codeFp(t.path, true).catch(() => null) : null;
             for (const req of pending) {
-                if (!settings.autoTrain || testReqsOf(tree) !== pending) return;
+                if (!autoTrainActive(tree) || testReqsOf(tree) !== pending) return;
                 const r = requestedRun(fp && fp === t.fp ? t : null, req);
                 if (r)
                     await runTask(tree, r.task, r.input || "", by, r.targetMachine ? { targetMachine: r.targetMachine } : {}).catch((e) => console.error("автопоезд, просьба:", e.message));

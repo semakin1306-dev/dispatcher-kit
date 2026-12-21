@@ -1,16 +1,17 @@
+import { manualOrch } from "./settings.mjs";
 import { changeRisk, riskLabel } from "./change-risk.mjs";
 import { factory } from "../factory.mjs";
 import { inspectWave, proofChecks, proofNeeds, reviewProof } from "./evidence.mjs";
 import { specsForWave } from "./accept-rules.mjs";
 import { feature, waveAudit } from "./reliability.mjs";
 import { waveChecks } from "./wave-manifest.mjs";
-import { belongsToWave, reviewScope } from "./review-scope.mjs";
+import { preflightBlock, belongsToWave, reviewScope } from "./review-scope.mjs";
 import { reviewDocs, sameDocs } from "./review-docs.mjs";
 // stations.mjs — станции волны: авто-отметки по git и истории прогонов, содержимое станции по клику, улики красного
 // теста. Набор тестов и гардов — из PROJECT.stations; гард нужен только при правке продуктового кода (пути областей
 // конфига).
 //
-// Станции волны по порядку — STATIONS: план → красный тест → код → сборка → гарды → тесты → ревью → регресс → коммит →
+// Станции волны по порядку — STATIONS: план → красный тест → код → сборка → гарды → тесты → регресс → ревью → коммит →
 // staging → стенд → приёмка → прод → сайт. Станции модулей (ревью, выкат, приёмка) есть, только когда модуль включён.
 //
 // Кто зовёт: снимок (snapshot.mjs) на каждое дерево — withStages: вердикт проверок t.verdict и отметки t.stages; страница —
@@ -107,16 +108,16 @@ export const STATIONS = [
     },
     { id: "tests", label: "Тесты", how: "все тесты волны из карточки зелёные в дашборде на нынешнем коде" },
     {
+        id: "regress",
+        label: "Регресс",
+        how: "соседи по тронутым путям зелёные на нынешнем коде: спеки тронутых областей, где упомянуты изменённые файлы, или задача области целиком",
+    },
+    {
         id: "review",
         label: "Ревью",
         how:
             "независимый ревьюер (отдельная сессия, только чтение) сказал «ЗА» на нынешнем коде; «ВОПРОСЫ» — " +
             "замечания ушли агенту, после правок автопоезд ставит новое ревью; принять без него — кликом",
-    },
-    {
-        id: "regress",
-        label: "Регресс",
-        how: "соседи по тронутым путям зелёные на нынешнем коде: спеки тронутых областей, где упомянуты изменённые файлы, или задача области целиком",
     },
     { id: "secrets", soft: true, label: "Секреты", how: "в правке нет файлов с ключами и токенами (.env, credentials, *.pem, id_rsa); отметка вручную, если файлы затронуты" },
     { id: "copy", soft: true, label: "Тексты", how: "тексты для читателя вычитаны: без запрещённых проектом слов, кодов джоб и TODO; станция включается, если правка трогает контент" },
@@ -337,6 +338,7 @@ export function afterSlotTurn(key, text, sourceId = "") {
         logEvent("owner.question", { tree: key, safe, n: (q.match(/^\s*\d+[.)]\s/gm) || []).length || 1, chars: q.length, brief: brief(q) });
     };
     const respond = (message, kind, delay, partial = false) => {
+        if (manualOrch() && isOrch(key)) return ask();
         setTimeout(async () => {
             if (!current()) return;
             try {
@@ -600,7 +602,8 @@ export async function withStages(t, merges) {
     let tv = states.includes("fail") ? "fail" : !states.length ? "notneeded" : states.every((x) => x === "ok") ? "green"
         : states.includes("none") ? "none" : states.includes("nobuild") ? "nobuild" : "stale";
     // Зелёное при уже идущем прогоне той же задачи — ещё не итог: ждём новый результат.
-    if (tv === "green" && jobList().some((j) => j.tree === t.key && ["running", "queued", "waiting"].includes(j.status) && entries.some((p) => p.task === j.task)))
+    const pendingTest = tv === "green" && jobList().find((j) => j.tree === t.key && ["running", "queued", "waiting"].includes(j.status) && entries.some((p) => p.task === j.task));
+    if (pendingTest)
         tv = "stale";
     t.verdict = {
         tests: tv,
@@ -613,7 +616,9 @@ export async function withStages(t, merges) {
                 : bj.status === "fail"
                   ? "fail"
                   : "stale",
-        note:
+        note: pendingTest
+            ? `Ждём результат ${pendingTest.task} (${pendingTest.id}). Повторный запуск не нужен.`
+            :
             tv === "nobuild"
                 ? "тесты зелёные, но без сборки на этом коде: dist мог быть от старого кода. Соберите и прогоните заново."
                 : tv === "stale"
@@ -646,6 +651,7 @@ export async function withStages(t, merges) {
     const base = t.readOnly ? null : await git(t.path, ["merge-base", "staging", "HEAD"]);
     if (base && (!base.ok || !base.out)) throw Error("Не определена база регресса");
     const touched = t.readOnly ? [] : await touchedFiles(t.path, base.out);
+    Object.defineProperty(t,"changedForMerge",{value:touched,configurable:true});
     t.touched = touched.filter((f) => !/__tests__\//.test(f));
     {
         // Станции-проверки по характеру правки: включаются, только когда файлы этого рода затронуты.
@@ -819,6 +825,7 @@ export async function withStages(t, merges) {
                   verdict: (rv && rv.verdict) || null,
                   fresh: rf,
                   jobId: rj.id,
+                  preflightBlock: preflightBlock(rj,t),
                   reported: !!rj.reported,
                   reportedAt: rj.reportedAt || null,
                   text: rv ? String(rv.text || "").slice(0, 1500) : "",
@@ -1068,12 +1075,7 @@ export function deriveStationResults(t, auto, mk, landed = false) {
         const hint = t.reviewProofIssue + (mk.review === true ? ". Ручная отметка сохранена, для влива нужен отчёт ревьюера" : "");
         auto = { ...auto, review: { outcome: "failed", hint } };
     }
-    const order = [...STATIONS];
-    if (factory("proof")) {
-        const [review] = order.splice(order.findIndex(s => s.id === "review"),1);
-        order.splice(order.findIndex(s => s.id === "build"),0,review);
-    }
-    return order.map((s) => {
+    return STATIONS.map((s) => {
         if (!stationOn(s.id))
             return { id: s.id, label: s.label, done: true, optional: true, source: "none", ...notRequired("модуль отключён") };
         if (PROJECT.stations.beforeBuild.includes(s.id)) {

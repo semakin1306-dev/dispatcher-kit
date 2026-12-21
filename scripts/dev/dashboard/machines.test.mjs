@@ -271,3 +271,14 @@ test("Три эпика делят одну машину с двумя мест�
     api.slotRelease(list[0].id);
     assert.equal(api.slotReserve(list[2].id,"main",opts),0);
 });
+
+test("изолированный запуск не использует общую подготовку и обычную команду удалённой машины", {skip:!BASH}, async()=>{
+    const api=fakeApi(box({prepare:["exit 91"]}));
+    const task={jobId:"j72",key:"slot-1",cwd:TMP,cmd:"exit 92",isolated:async()=>"echo isolated-ok; exit 7"};
+    let log="";
+    const exec=x=>api.slotRun(x,s=>{log+=s},()=>{},"box");
+    assert.equal(await exec(task),7);
+    assert.match(log,/isolated-ok/);
+    assert.equal(await exec({...task,cancelled:()=>true}),130);
+    await assert.rejects(exec({...task,isolated:async()=>""}),/Нет команды/);
+});

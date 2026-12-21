@@ -57,3 +57,13 @@ test("удаляются только целые старые сегменты �
     trimJsonl(file, 18 * day, { epicCut: 9 * day });
     assert.deepEqual(fs.readdirSync(dir).sort(), [epic, fresh].sort());
 });
+
+test("поправка ревью учитывается один раз и только для точного вызова",async t=>{
+    const file=fixture(t)
+    const event={type:"agent.service",key:"p",jobId:"j2",purpose:"review-A",runtime:"codex",continued:true,callId:"c",in:30,out:4,cr:18}
+    const fix={...event,type:"review.usage.corrected",turnId:"turn",base:{in:20,out:2,cr:11},total:{in:30,out:4,cr:18}}
+    for(const entry of [event,{...event,jobId:"j3"},{...event,in:80},fix,fix]) appendEvent(file,entry)
+    for(const journal of [readEventJournal(file),await readEventJournalAsync(file)]){
+        assert.deepEqual(journal.rows.slice(0,3).map(e=>[e.in,e.cr,e.out]),[[10,7,2],[30,18,4],[80,18,4]])
+    }
+})

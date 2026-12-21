@@ -219,7 +219,7 @@ function regressBtn(t) {
     const items = t.regress || [], busy = PENDING.has("runregress|" + t.key), st = t.verdict && t.verdict.regress;
     if (!items.length)
         return "";
-    const autoTrain = !!(S.settings && S.settings.autoTrain) && !(S.settings.autoTrainOff && S.settings.autoTrainOff[t.key]);
+    const autoTrain = !!(S.settings && (S.settings.autoTrain || t.stagingRoute)) && !(S.settings.autoTrainOff && S.settings.autoTrainOff[t.key]);
     const fix = regressButtonState({ hasItems: true, verdict: st === "run" ? "" : st, agentBusy: !!t.agentBusy, autoTrain });
     if (fix.disabled)
         return `<button class="sm" disabled title="${esc(fix.tip)}">${esc(fix.label)}</button>`;
@@ -537,8 +537,8 @@ export function jobCarsHtml(t, w) {
 }
 
 function autoTrainSwitch(t) {
-    const all = !!(S.settings && S.settings.autoTrain), off = !!(S.settings && S.settings.autoTrainOff && S.settings.autoTrainOff[t.key]), on = all && !off;
-    const tip = !all ? "Автопоезд выключен для всех веток в панели настроек" : on ? "Автопоезд этой ветки едет сам: сборка → гарды → тесты → ревью → регресс → коммит" + (t.train ? "; у поезда — и следующий вагон после влива" : "") + ". Клик — выключить" : "Автопоезд этой ветки выключен: станции, коммит, влив" + (t.train ? " и следующий вагон" : "") + " — вручную. Клик — включить и поехать с первой непройденной станции";
+    const all = !!(S.settings && (S.settings.autoTrain || t.stagingRoute)), off = !!(S.settings && S.settings.autoTrainOff && S.settings.autoTrainOff[t.key]), on = all && !off;
+    const tip = !all ? "Автопоезд выключен для всех веток в панели настроек" : on ? "Автопоезд этой ветки едет сам: сборка → гарды → тесты → регресс → ревью → коммит" + (t.train ? "; у поезда — и следующий вагон после влива" : "") + ". Клик — выключить" : "Автопоезд этой ветки выключен: станции, коммит, влив" + (t.train ? " и следующий вагон" : "") + " — вручную. Клик — включить и поехать с первой непройденной станции";
     return `<button aria-label="${esc(tip)}" class="sm atsw ${on ? "on" : ""} ${PENDING.has("autochain|" + t.key) ? "busy" : ""}" data-act="autochain" data-tree="${esc(t.key)}" data-on="${on ? 0 : 1}" ${all ? "" : "disabled"} title="${esc(tip)}"><span class="knob"></span>Автопоезд ${on ? "вкл" : "выкл"}</button>`;
 }
 
@@ -689,6 +689,7 @@ function line(t) {
             title="${esc(failedGate.summary || "Открыть лог")}">✗ ${esc(reason || "Ошибка гардов")} · ${esc(failedGate.id)}</button>` : ""}
         ${offerGuards ? `<button class="sm launch-guards" data-act="rungards" data-tree="${esc(t.key)}" ${PENDING.has("rungards|" + t.key) ? "disabled" : ""}
             title="Запустить гарды" aria-label="Запустить гарды">▶ <span>Запустить </span>гарды</button>` : ""}
+        ${t.budget?.error ? '<span class="chip bad">Бюджет недоступен</span>' : t.budget ? [t.budget.wave,t.budget.epic,orch && t.budget.orch].map((b,i) => b ? `<span class="chip ${b.unknown || !b.remaining ? "bad" : b.warn ? "warn" : ""}" title="Потрачено ${b.spent}, резерв ${b.reserved}, осталось ${b.remaining} из ${b.limit}. Новый вход и выход без чтения кеша">${b.unknown ? "Расход неизвестен · " : b.warn ? "⚠ " : ""}${["Волна","Эпик","Оркестратор"][i]} · осталось ${tokShort(b.remaining)}</span>` : "").join("") : ""}
         ${t.tokens && t.tokens.turns ? `<span class="chip" title="${esc("Токены агента за " + (S.tokens && S.tokens.days || 7) + " дн: ходов " + t.tokens.turns + ", вход " + tokShort(t.tokens.in + t.tokens.cr + t.tokens.cw) + ", чтение кеша " + tokShort(t.tokens.cr) + ", запись " + tokShort(t.tokens.cw) + ", ответ " + tokShort(t.tokens.out) + ", контекст на ход в среднем " + tokShort(t.tokens.ctxAvg) + ", максимум " + tokShort(t.tokens.ctxMax))}">Σ ${tokShort(t.tokens.tokens)}</span>` : ""}
         ${!orch && !t.readOnly && !t.verdict?.merged ? autoTrainSwitch(t) : ""}
         <button class="sm ghost" data-act="toggle" aria-expanded="${open}" data-tree="${esc(t.key)}">${open ? "Свернуть ▲" : "Подробнее ▼"}</button>

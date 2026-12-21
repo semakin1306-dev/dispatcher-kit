@@ -103,3 +103,11 @@ test("расход выше среднего без тупика не запус
     await scan();
     assert.equal(starts,0);
 });
+
+test("фоновая диагностика отмечает проблему локально без сессии и запроса модели",async()=>{
+    const seen=[];
+    const scan=trizWatch({localOnly:true,now:()=>now,checks,state:()=>[{epic:"x",trees,jobs:pair}],readEvents:async()=>[],
+        ensure:()=>assert.fail("запуск сессии"),send:()=>assert.fail("отправка модели"),save:()=>{},record:name=>seen.push(name)});
+    await scan(); await scan();
+    assert.deepEqual(seen,["triz.local"]);
+});

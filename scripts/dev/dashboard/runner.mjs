@@ -3,7 +3,7 @@ import { proofState } from "./evidence.mjs";
 import { childEnv, prepHelperEnv } from "../runtimes/child-env.mjs";
 import { createHash } from "node:crypto";
 import { fenced } from "./sandbox.mjs";
-import { protectedPaths } from "./audit-tree.mjs";
+import { protectedPaths, filesOf, privateFile } from "./audit-tree.mjs";
 import { protect } from "./audit-tree.mjs";
 import { factory, diskGate, safeLines, scrub } from "../factory.mjs";
 import { reviewDocs } from "./review-docs.mjs";
@@ -174,10 +174,16 @@ import { launchLimits } from "./launch-limits.mjs";
 const LOCAL = PROJECT.machines.local;
 const limits = launchLimits(PROJECT.machines, { freeGB: () => availMem() / 2 ** 30 });
 const budgetMachines = Object.keys(PROJECT.machines);
+// Для строгого слота только доверенный адаптер установки. Обычная удалённая команда сюда не попадает.
+export function isolatedRunner(j,machine,hook=PROJECT_HOOKS.remoteSandbox) {
+    if (!machine || machine==="local" || j.remoteCmd || j.splitParent || j.pipeline || j.runDir || !hook) return null;
+    const run=hook({machine,task:j.task});
+    return typeof run==="function" ? run : null;
+}
 function allowedMachines(j) {
     if (factory("sandbox") && treeByKey(j.tree)?.kind === "slot") {
-        if (j.only?.length && !j.only.includes("local")) return [];
-        return limits.available("local", j.lane) ? ["local"] : [];
+        return budgetMachines.filter(mk=>(!j.only?.length || j.only.includes(mk)) &&
+            (mk==="local" || factory("proof") && isolatedRunner(j,mk)) && limits.available(mk,j.lane)>0);
     }
     const only = Array.isArray(j.only) && j.only.length ? j.only : null;
     const pool = only || budgetMachines;
@@ -947,9 +953,11 @@ export async function runJob(job) {
             job.stepsTotal = steps.length;
         }
     }
-    if (remoteRun && factory("sandbox") && trJob?.kind === "slot") {
+    const isolated = remoteRun && factory("sandbox") && trJob?.kind === "slot";
+    const adapter = isolated && job.factoryStart && factory("proof") && isolatedRunner(job,job.runOn);
+    if (isolated && !adapter) {
         code = 1;
-        write("Изолированные проверки слота требуют локальной машины с Bubblewrap\n");
+        write("Нет проверенного способа изолировать задачу на этой машине\n");
     } else if (remoteRun) {
         // прогон на удалённой машине: снимок кода слота → машина → проверка; вывод идёт в тот же лог и разбор
         job.step = 1;
@@ -960,7 +968,9 @@ export async function runJob(job) {
                     jobId: job.id,
                     key: job.tree,
                     cwd: trPath,
-                    cmd: envPrefix(runEnv) + remoteCmdFor(job.task, job.input, job.remoteCmd),
+                    cmd: isolated ? null : envPrefix(runEnv) + remoteCmdFor(job.task, job.input, job.remoteCmd),
+                    isolated: isolated ? run => adapter({run,cwd:trPath,fp:job.factoryStart,input:job.input,write,filesOf,privateFile}) : null,
+                    cancelled: () => job.cancelled || job.timedOut,
                     lane: job.lane,
                     heavy: !!REMOTE_TASKS[job.task].heavy,
                 },

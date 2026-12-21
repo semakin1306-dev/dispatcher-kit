@@ -270,13 +270,13 @@ test("тест переносится только при совпадении �
   assert.throws(() => check(j,changed),/успешного прогона/)
 })
 
-test("в строгом режиме ревью предшествует дорогим станциям", async t => {
+test("в строгом режиме ревью ждёт сборку, гарды, тесты и регресс", async t => {
   setup(t)
   const { deriveStationResults } = await import("./stations.mjs")
   const slot = {key:"a",kind:"slot",hasCode:true,fp:"a",verdict:{}}
   const ids = deriveStationResults(slot,{},{}).map(s => s.id)
   for (const id of ["build","guards","tests","regress"])
-    assert.ok(ids.indexOf("review") < ids.indexOf(id), id)
+    assert.ok(ids.indexOf("review") > ids.indexOf(id) && ids.includes(id), id)
   for (const id of PROJECT.stations.beforeBuild)
     assert.ok(ids.indexOf(id) < ids.indexOf("review"), id)
 })
@@ -310,8 +310,11 @@ test("чтение снимка скрывает секреты, отклоня�
   fs.writeFileSync(path.join(root,"binary"),"hidden\0")
   assert.equal(readSnapshot(root,{file:"test.js",start:2,count:1}),"2 secret = ***")
   assert.equal(readSnapshot(root,{file:"test.js",match:"three"}),"3 three")
-  for(const file of ["../test.js","/etc/passwd","binary",".git/config"])assert.throws(()=>readSnapshot(root,{file}))
+  for(const file of ["../test.js","/etc/passwd","binary",".git/config",".GIT/config","test.js:stream"])assert.throws(()=>readSnapshot(root,{file}))
   if(process.platform!=="win32"){
+    const alias=path.join(dir,"parent-alias")
+    fs.symlinkSync(dir,alias,"dir")
+    assert.equal(readSnapshot(path.join(alias,path.basename(root)),{file:"test.js",count:1}),"1 one")
     fs.symlinkSync(path.join(root,"test.js"),path.join(root,"link"))
     assert.throws(()=>readSnapshot(root,{file:"link"}))
   }

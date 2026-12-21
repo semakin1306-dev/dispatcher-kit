@@ -4,7 +4,7 @@ import { enabledSaving } from "./economy-switches.mjs";
 import { visualAttachments, loginRecording, frameNames, recordingBusy, recordingKey } from "./recording-view.mjs";
 import { compareFrames, routes, addUsage, visualComplete, visualCriteria } from "./accept-automation.mjs";
 import { pauseRefusalFor } from "./epic-pause.mjs";
-import { meter } from "./service-usage.mjs";
+import { meter, paidCall } from "./service-usage.mjs";
 // accept.mjs — приёмка волн, влитых в staging (модуль `accept`).
 //
 // Путь волны: влита в staging → выкачена на стенд → диспетчерская просит у агента её слота чек-лист в строгом формате
@@ -904,8 +904,8 @@ export function uiAuditWave(key, wave) {
         role: "visual",
         primary,
         epic,
-        run: (m) => runVisual({ runtimeName, onUsage, model: m, cwd: MAIN,
-            prompt, shots: diff.changed.map((f) => ({ file: f })) })
+        run: (m) => paidCall(runVisual,{ runtimeName, onUsage, model: m, cwd: MAIN,
+            prompt, shots: diff.changed.map((f) => ({ file: f })) },slot,wave)
                         .catch((e) => ({ ok: false, text: "", err: e.message })),
     }) : Promise.resolve({ model: primary, result: { ok: true, text: "ВЕРДИКТ: ЗА\nКадры совпадают с проверенными." } });
     audit.then((picked) => {

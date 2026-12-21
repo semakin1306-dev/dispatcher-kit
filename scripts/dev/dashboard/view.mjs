@@ -193,7 +193,7 @@ export function nextStep(t, st, ag, far) {
             const r = t.review;
             if (r && !r.verdict) {
                 const job = jobList().find(j => j.id === r.jobId && j.tree === t.key && j.task === "review");
-                const reason = job?.summary?.match(/^✗ За границами волны: [^\r\n]+/m)?.[0];
+                const reason = job?.summary?.match(/^✗ (?:За границами волны: |В правках найдены заглушки или возможные секреты)[^\r\n]*/m)?.[0];
                 const hint = reason ? reason.slice(2, 242) : "Проверьте журнал ревью перед повтором.";
                 return { kind: "warn", text: "Ревью " + r.jobId + " без вердикта. " + hint, act: "review", jobId: r.jobId };
             }

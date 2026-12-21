@@ -226,3 +226,18 @@ test("строгое ревью ждёт сборку и гарды, пропу�
     assert.equal(strictReviewDue(ready, undefined, true), false)
     assert.equal(strictReviewDue(ready, rv, false), false)
 })
+
+test("отрицательное ревью не ставится второй раз через общую очередь и не будит автора",async()=>{
+    const {queueResult,dedicatedReview}=await import("./relay.mjs")
+    const job={id:"j88",tree:"slot-red",task:"review",status:"fail",review:{verdict:"ВОПРОСЫ"}}
+    const previous=settings.stagingSlots
+    settings.stagingSlots=[job.tree]
+    try {
+        assert.equal(dedicatedReview(job,true),true)
+        assert.equal(dedicatedReview(job,false),false)
+        assert.equal(dedicatedReview({...job,status:"ok"},true),false)
+        assert.equal(dedicatedReview({...job,task:"tests"},true),false)
+        queueResult(job)
+        assert.equal(resultQ.has(job.tree),false)
+    } finally { settings.stagingSlots=previous }
+})

@@ -19,6 +19,7 @@ const types = new Map([
     ...["digestBudget", "digestDiffBudget", "digestReviewBudget", "digestHoldout"].map((k) => [k, digestNumber]),
     ["autoOwnerUntil", number],
     // Имена папок слотов; потерять список означает потерять ручные исключения из уборки.
+    ["stagingSlots", v => Array.isArray(v) && v.every(k => typeof k === "string" && /^[a-z0-9][a-z0-9_-]*$/i.test(k))],
     ["keepWorktrees", (v) => Array.isArray(v) && v.every(string)],
     ["selfCommit", (v) => ["word", "station", "free"].includes(v)],
     ["autoTrainOff", (v) => object(v) && Object.values(v).every(number)],
@@ -50,3 +51,16 @@ export function readSettings(file) {
     const checked = validateSettings(raw);
     return { status: checked.issues.length ? "invalid" : "ok", ...checked };
 }
+
+// Локальный маршрут конкретных слотов. Ручная остановка слота всегда приоритетнее.
+export function stagingSlot(settings, key) {
+    return !!key && Array.isArray(settings.stagingSlots) && settings.stagingSlots.includes(key) && !settings.autoTrainOff?.[key];
+}
+
+// Политика установки, общая для всех эпиков. Источник задаёт вызывающий код, текст его не меняет.
+export const manualOrch = () => process.env.DASH_ORCH_MODE === "manual" || conflictOnly();
+export const orchRequest = (kind,opt = {}) => opt.interactive === true || opt.by === "button" ||
+    (conflictOnly() && kind === "conflict" && opt.proof === verifiedConflict) ||
+    (opt.owner === true && ["owner","discussion"].includes(kind));
+export const conflictOnly = () => process.env.DASH_ORCH_MODE === "conflicts";
+export const verifiedConflict = Symbol("проверенный конфликт Git");

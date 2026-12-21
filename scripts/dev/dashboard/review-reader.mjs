@@ -13,10 +13,12 @@ const tool = {
 }
 
 export function readSnapshot(root,{file,start=1,count=80,match=""}) {
-  if(typeof file!=="string"||file.split("/").some(f=>!f||f==="."||f===".."||f===".git")||file.includes("\\")) throw Error()
+  if(typeof file!=="string"||file.split("/").some(f=>!f||f==="."||f===".."||f.toLowerCase()===".git"||f.includes(":"))||file.includes("\\")) throw Error()
   if(!Number.isSafeInteger(start)||start<1||!Number.isSafeInteger(count)||count<1||count>160||typeof match!=="string") throw Error()
-  const src=path.resolve(root,file)
-  if(!src.startsWith(root+"/")||fs.realpathSync(src)!==src) throw Error()
+  // Временный каталог ОС может иметь псевдоним. Внутри снимка ссылки запрещены.
+  if(fs.lstatSync(root).isSymbolicLink()) throw Error()
+  const real=fs.realpathSync(root), src=path.resolve(real,file)
+  if(path.relative(real,src).split(path.sep).join("/")!==file||fs.realpathSync(src)!==src) throw Error()
   const st=fs.lstatSync(src)
   if(!st.isFile()||st.size>2**20) throw Error()
   const text=fs.readFileSync(src,"utf8")

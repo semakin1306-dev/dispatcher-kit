@@ -1,10 +1,11 @@
+import { stagingSlot } from "./settings.mjs";
 // auto-merge-rules.mjs — чистые правила автовлива: когда ветку можно влить в staging без слова человека (станции зелёные
 // на нынешнем коде, ревью «ЗА», конфликта нет, агент свободен и не держит влив «ЖДУ <причина>»; у вагона поезда — ещё
 // «ГОТОВО» вагона) и когда подтянуть staging в ветку при конфликте.
 export const MERGE_STATIONS = ["build", "tests", "guards", "review", "regress"];
 
 export function mergeEnabled(settings, key) {
-    return settings.autoMerge === true && !(key && settings.autoTrainOff?.[key]);
+    return stagingSlot(settings,key) || settings.autoMerge === true && !(key && settings.autoTrainOff?.[key]);
 }
 
 export function mergePin({ head = "", snapSha = "" } = {}) {

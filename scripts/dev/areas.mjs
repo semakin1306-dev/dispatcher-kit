@@ -60,17 +60,35 @@ export const slotAreaFields = (area) => ({ area: area.id, ...(area.build ? { bui
 export function slotPolicy(rec = {}, project = PROJECT, list = listDir) {
   const allow = new Set((rec.allowEdit || []).map(String))
   const area = areaOf(rec.area, project)
-  let editDeny = rec.readOnly ? ["/**"] : [...new Set([...areaDenyEdit(area), ...(rec.deny || []).map(String)])].filter((p) => !allow.has(p))
+  const explicit = (rec.deny || []).map(String)
+  let editDeny = rec.readOnly ? ["/**"] : areaDenyEdit(area).filter(p => !allow.has(p))
   // Приёмка: тест приёмки своей волны слот пишет и вне своей области (accept.specGlob). Запрет «/<папка>/**», накрывающий
   // каталог спек, заменяется запретами соседей по пути к нему — остальное в этой папке слоту по-прежнему закрыто.
   // dropEdit — раскрытые запреты: их надо убрать из уже записанных настроек слота (иначе общий запрет остаётся).
-  let dropEdit = []
+  const original = editDeny
+  const children = rel => list(project.repo && project.repo.main, rel)
+  // Точечное разрешение файла в другой области. Раскрываем запрет только
+  // при существующем пути. Не снимаем запреты проекта и записи слота.
+  if (!rec.readOnly) for (const file of allow) {
+    if (!/^\/[\w./-]+$/.test(file) || file.split("/").slice(1).some(s => !s || s === "." || s === "..")) continue
+    const rel = file.slice(1)
+    if (!editDeny.some(g => g.endsWith("/**") && file.startsWith(g.slice(0,-2)))) continue
+    const parts = rel.split("/")
+    const entries = new Map()
+    const found = parts.every((name,i) => {
+      const dir = parts.slice(0,i).join("/")
+      const items = children(dir)
+      entries.set(dir,items)
+      return items.some(e => e.name === name && e.dir === (i < parts.length - 1))
+    })
+    if (found) editDeny = carveSpecDir(editDeny,rel,dir => entries.get(dir))
+  }
+  if (!rec.readOnly) editDeny = [...new Set([...editDeny,...explicit.filter(g => !allow.has(g))])]
   const sg = project.accept && project.accept.run && project.accept.specGlob
   if (sg && !rec.readOnly) {
-    const carved = carveSpecDir(editDeny, specDirOf(sg), (rel) => list(project.repo && project.repo.main, rel))
-    dropEdit = editDeny.filter((g) => !carved.includes(g))
-    editDeny = carved
+    editDeny = carveSpecDir(editDeny, specDirOf(sg), children)
   }
+  const dropEdit = [...new Set([...original,...explicit])].filter(g => !rec.readOnly && !editDeny.includes(g) && !allow.has(g))
   return { deny: { ...project.deny, edit: project.deny.edit.filter((p) => !allow.has(p)) }, editDeny, allowEdit: [...allow], dropEdit }
 }
 

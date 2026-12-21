@@ -141,6 +141,13 @@ test("общий файл — проверка Git, вызов нужен тол
     const hit=await inspectCollision(a,b,a.touched);
     assert.equal(hit.length,1);
     assert.deepEqual(await inspectCollision(a,b,a.touched),hit);
+    if (process.platform!=="win32") {
+        const alias=root+"-alias";
+        fs.symlinkSync(root,alias,"dir");
+        assert.deepEqual(await inspectCollision({...a,path:alias},b,a.touched),hit);
+        fs.symlinkSync(path.join(root,"api.js"),path.join(root,"link.js"));
+        assert.deepEqual(await inspectCollision(a,b,["link.js"]),[]);
+    }
     assert.equal(fs.readFileSync(path.join(a.path,"api.js"),"utf8"),"A\nb\nc\nd\n");
 });
 

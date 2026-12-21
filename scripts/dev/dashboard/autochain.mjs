@@ -1112,8 +1112,11 @@ export function nextHint(t) {
 // Отпечаток спорного содержимого переживает рестарт и не зависит от посторонних правок.
 const collisionDigest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 async function fileVersion(dir,file) {
-    const name=path.resolve(dir,file);
-    if (!name.startsWith(path.resolve(dir)+path.sep)) return;
+    // В macOS временный каталог может быть ссылкой. Сравниваем пути внутри реального корня.
+    const root=await fs.promises.realpath(dir).catch(()=>null);
+    if (!root || /[\\:]/.test(file)) return;
+    const name=path.resolve(root,file);
+    if (path.relative(root,name).split(path.sep).join("/")!==file) return;
     try {
         if (await fs.promises.realpath(name)!==name) return;
         const st=await fs.promises.stat(name);

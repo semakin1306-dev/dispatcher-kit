@@ -1,3 +1,4 @@
+import { syncedReview } from "./synced-review.mjs";
 import fs from "node:fs"
 import path from "node:path"
 import { protect, liveId, changedFiles, scopeCheck, guardedPath, proofSnapshot } from "./audit-tree.mjs"
@@ -184,9 +185,11 @@ export function reviewProof(review,scope) {
 
 export async function attest({data,t,file,review,jobs,read,scope,expected}) {
   if (!file || t.planError || !t.wave && !t.wagon) throw Error("Нужен корректный план волны")
-  const reason = reviewProof(review,scope)
+  const sync = review?.reviewScope!==scope && t.syncedReview?.review===review?.id
+    ? await syncedReview({data,t,file,review,jobs}) : null
+  const reason = reviewProof(review,sync ? sync.originalScope : scope)
   if (reason) throw Error(reason)
-  const a = review.audit
+  const a = sync || review.audit
   const plan = fs.readFileSync(file,"utf8")
   const {scan,links,manual} = await inspectWave(data,t,plan,a.base)
   if (links.some(x => !Object.hasOwn(TASKS,x.task) && x.task !== "build")) throw Error("Неизвестная задача в dispatcher-proof")
@@ -202,7 +205,7 @@ export async function attest({data,t,file,review,jobs,read,scope,expected}) {
   if (!head.ok || await liveId(t.path) !== a.content || plan !== fs.readFileSync(file,"utf8")) throw Error("Изменился код или план")
   await protect(data,t.path)
   if (expected && (await git(t.path,["rev-parse","HEAD"])).out !== expected) throw Error("Сменился коммит")
-  const report = {key:t.key,wave:t.wagon || t.wave,head:head.out,scope,content:a.content,review:review.id,votes:a.votes,records,manual,scan}
+  const report = {key:t.key,wave:t.wagon || t.wave,head:head.out,scope,content:a.content,...(sync ? {sync} : {}),review:review.id,votes:a.votes,records,manual,scan}
   const dir = path.join(data,"proofs"), id = digest(JSON.stringify(report))
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
   writeAtomicSync(path.join(dir,id+".json"),JSON.stringify(report),{mode:0o600})

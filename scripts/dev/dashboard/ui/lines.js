@@ -440,7 +440,9 @@ function track(t) {
     // Номер волны: у поездов он в wagon, у обычных слотов — в wave (wv-1224 → WV-1224); тег слота (П1) — запасной.
     const tag = lineWagon(t) || t.tag || "";
     const active = stationActivity(t, S.jobs, marks, gateTasks(), testTasks(), tag, S.tasks, S.stations?.beforeBuild);
-    if (S.agents?.[t.key]?.busy && marks[cur]?.id === "impl") active.set("impl", { status: "running", label: "Агент работает" });
+    const author = S.agents?.[t.key];
+    if (author?.busy && !author.pending && (marks[cur]?.id === "impl" || author.fixingReview && !active.size) && marks.some(m => m.id === "impl"))
+        active.set("impl", { status: "running", count: 1, label: "Агент работает" });
     const st = liveStations(marks, active, S.stations?.beforeBuild, S.tasks), current = st.indexOf(marks[cur]);
     const position = wagonPosition(st, current, active);
     return `<div class="track" data-k="${esc(t.key)}" style="--c:${t.color}">${st.map((x, k) => {
@@ -685,6 +687,7 @@ function line(t) {
     <div class="top">
       <div class="lhead compact-slot">
         <div class="ttl n" title="${esc(t.title)}">${agentIcon(t.color, agentState(t.key), 20)}<span>${esc(t.tag)} · ${esc(t.title)}</span></div>
+        ${S.agents?.[t.key]?.fixingReview && !S.agents[t.key].pending ? '<span class="chip">Автор разбирает замечания ревью</span>' : ""}
         ${failedGate?.status === "fail" ? `<button class="sm ghost guard-reason" data-act="log" data-id="${esc(failedGate.id)}"
             title="${esc(failedGate.summary || "Открыть лог")}">✗ ${esc(reason || "Ошибка гардов")} · ${esc(failedGate.id)}</button>` : ""}
         ${offerGuards ? `<button class="sm launch-guards" data-act="rungards" data-tree="${esc(t.key)}" ${PENDING.has("rungards|" + t.key) ? "disabled" : ""}

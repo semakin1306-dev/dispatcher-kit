@@ -388,3 +388,17 @@ test("разведке не нужны права записи и системн
         assert.equal(AG.roleOpts(B).acceptEdits, true);
     } finally { slot.readOnly = prev; }
 });
+
+test("одиночное ревью передаёт автору ID, причины, сценарии и фильтры без дубля сводки",()=>{
+    const findings=Array.from({length:5},(_,i)=>({id:"rc-j5-"+i,severity:"blocking",status:"open",file:"app.ts",line:i+1,
+        defect:"ошибка "+i+"!".repeat(190),reproduce:"пример "+i,check:"задача=test=scope"+i}))
+    const text=findings.map(f=>"- app.ts:"+f.line+" — "+f.defect+" ¦ "+f.reproduce+" ¦ "+f.check).join("\n")
+    loadJobs([{id:"j5",tree:A,task:"review",auto:true,status:"fail",label:"Ревью",summary:"Дубликат",review:{verdict:"ВОПРОСЫ",text,findings}}])
+    const msg=R.resultsText(["j5"],{to:A,record:false})
+    for(const f of findings) {
+        assert.ok(msg.includes(f.id) && msg.includes(f.reproduce) && msg.includes(f.check.slice(7)))
+        assert.equal(msg.split(f.defect).length,2)
+    }
+    assert.doesNotMatch(msg,/Дубликат/)
+    assert.ok(msg.length<=P.RESULTS_MAX)
+})

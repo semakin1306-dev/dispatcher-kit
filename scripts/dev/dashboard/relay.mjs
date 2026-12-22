@@ -1,4 +1,4 @@
-import { automaticResults } from "./automatic-results.mjs";
+import { automaticResults, deferredFailures, deferredReview } from "./automatic-results.mjs";
 import { manualOrch } from "./settings.mjs";
 import { budget as tokenBudget } from "./service-usage.mjs";
 import { attest } from "./evidence.mjs";
@@ -109,6 +109,7 @@ import { quarantine,
     SUITE_FAM, requestedRun, curSnapOf, failingSpecs, inheritedRed, jobCovers, knownRed, onStagingRed, onlyStagingRed, realFail, redCarryOf, specHistMap, stgRedMap, stgRedText } from "./regress.mjs";
 import { dropSnap, isSyncing, kick, rebuild, rebuildFresh, rebuildOne, snapNow } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
+import { guardReason } from "./digest.mjs";
 import { digestSession } from "./digest-ledger.mjs";
 import { DECISION_HELP, FACTS_RULES_FULL, FACTS_RULES_SHORT, RESULTS_BAD_MAX, VERDICT_WORDS, reportMessage, resultsMessage, slotStateLine } from "./prompt.mjs";
 import { STAGES_FILE, SUMMARY_FILE, afterSlotTurn, ownerQuestions, markStage, planExists, planFileOf, wagonPlanFile, planIsStubOf, setSummary } from "./stations.mjs";
@@ -2069,20 +2070,29 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
 function resultCards(ids) {
     const selected = new Set(ids);
     return jobList().filter(j => selected.has(j.id) && j.review?.verdict && j.review.verdict !== "ЗА")
-        .flatMap(j => (j.review.findings || []).filter(f => f.severity === "blocking" && f.status === "open").map(f => f.id)).filter(Boolean);
+        .flatMap(j => reviewThreads(j.review.findings || []).filter(f => f.severity === "blocking" && f.status === "open").map(f => f.id)).filter(Boolean);
 }
 
-import { compactBlockers } from "./review-findings.mjs";
+import { cycleHint } from "./review-cycle.mjs";
+import { compactBlockers, reviewThreads } from "./review-findings.mjs";
 
-function reviewReport(j, ses, legacy) {
+function reviewReport(j, ses, legacy, limit) {
     if (!j.review?.text) return ses.log(j.id, legacy);
     const text = ses.review(j.id, j.review.text, j.review.text);
-    const rows = (j.review.findings || []).filter(f => f.severity === "blocking" && f.status === "open" && f.defect)
+    const rows = reviewThreads(j.review.findings || []).filter(f => f.severity === "blocking" && f.status === "open" && f.defect)
         .map(f => f.id + " " + f.file + ":" + f.line + (text.includes(f.defect) ? "" : " — " + f.body));
     const full = [text, ...rows].join("\n");
-    const budget = RESULTS_BAD_MAX - 240;
+    const budget = limit - 300;
+    // Одна строка на замечание вместо текста с повторным перечислением адресов.
+    // Неструктурированный ответ оставляем в прежнем виде.
+    const points=j.review.text.split("\n").filter(l=>/^\s*[-*]\s+/.test(l));
+    const cards=j.review.findings || [];
+    if (points.length && points.every(line=>cards.some(f=>f.defect && line.replaceAll("`","").includes(f.defect)))) {
+        const brief=compactBlockers(reviewThreads(cards),budget);
+        if (brief) return "Ревью "+j.id+" · "+j.review.verdict+" · причина ¦ сценарий ¦ проверка\n"+brief;
+    }
     if (full.length <= budget) return full;
-    const short = compactBlockers(j.review.findings || [], budget);
+    const short = compactBlockers(reviewThreads(j.review.findings || []), budget);
     return short ? "Ревью " + j.id + " · " + j.review.verdict + "\n" + short : full;
 }
 
@@ -2091,6 +2101,8 @@ export function resultsText(ids, { to = "", record = true } = {}) {
     const ses = digestSession({ to: key, kind: "results", seed: js.map((j) => j.id).join(","), settings, record });
     const legacy = (raw) => failureExcerpt(raw, 3500);
     const word = { ok: "ЗЕЛЁНЫЙ", fail: "УПАЛ", skipped: "НЕТ ТЕСТОВ (шаблон не совпал ни с одним сьютом)" };
+    const singleReview=js.length===1 && js[0].task==="review" && js[0].status==="fail";
+    const limit=singleReview ? 3500 : RESULTS_BAD_MAX;
     const lines = js.map(
         (j) =>
             "- " +
@@ -2102,14 +2114,15 @@ export function resultsText(ids, { to = "", record = true } = {}) {
             ", " +
             Math.round(((j.endedAt || Date.now()) - (j.startedAt || Date.now())) / 1000) +
             " с" +
-            (j.summary ? ". " + j.summary : ""),
+            (!singleReview && j.summary ? ". " + j.summary : ""),
     );
     const bad = js.filter((j) => j.status === "fail").map((j) => {
         if (j.task === "review")
             return (
                 "── Ревью: замечания независимого ревьюера (сессия без твоего контекста, только чтение) ──\n" +
-                reviewReport(j, ses, legacy) +
-                "\nРазбери по пунктам: согласен — поправь; не согласен — коротко почему (это уйдёт владельцу)."
+                [cycleHint(j.reviewCycle), j.reviewCollection && prompt("review-collection"),
+                    reviewReport(j, ses, legacy, limit)].filter(Boolean).join("\n") +
+                (singleReview ? "" : "\nВ докладе укажи для каждого ID исправление и проверку либо обоснованное возражение.")
             );
         const sp = failingSpecs(j.id),
             known = sp.filter((f) => onStagingRed(f) && inheritedRed(j, f)),
@@ -2136,17 +2149,20 @@ export function resultsText(ids, { to = "", record = true } = {}) {
             });
         }
         catch { }
-        return "── " + j.label + ": причина ──\n" + (note ? note + "\n" : "") + (grp ? grp + "\n" : "") + ses.log(j.id, legacy);
+        const excerpt=ses.log(j.id,legacy);
+        const reason=guardReason(readLog(j.id).replace(ANSI,"").split(/\r?\n/));
+        const detail=reason && !excerpt.includes(reason) ? reason+"\n" : "";
+        return "── " + j.label + ": причина ──\n" + detail + (note ? note + "\n" : "") + (grp ? grp + "\n" : "") + excerpt;
     });
     for (const j of js)
         if (j.na)
             bad.push(naAdvice(j.label, j.input || "", { line: j.na, list: j.naList || [] }));
     // Блок причины — в пределах потолка: агент всё равно пойдёт в полный лог по ссылке, а контекст не забьётся.
     for (let i = 0; i < bad.length; i++)
-        if (bad[i].length > RESULTS_BAD_MAX)
-            bad[i] = bad[i].slice(0, RESULTS_BAD_MAX) + "\n… (сокращено; полный лог — `node ~/scripts/dev/dash-log.mjs jNNNN`)";
+        if (bad[i].length > limit)
+            bad[i] = bad[i].slice(0, limit) + "\n… (сокращено; полный лог — `node ~/scripts/dev/dash-log.mjs jNNNN`)";
     const msg = resultsMessage({
-      lines,
+      singleReview, hasReview:js.some(j=>j.task==="review" && j.status==="fail"), lines,
       bad,
       // Рамку отчёта выбираем по тому, кто поставил прогоны: «владелец» на автопрогонах — неправда. Флаг auto
       // надёжнее текста by: он есть у автопоезда, после влива и у просьбы оркестратора.
@@ -2305,7 +2321,7 @@ function deliverResults(a, ids) {
     const wave = waveOfAgent(a.key);
     const operationId = digestKey("results",wave,[...ids].sort());
     if (wave && feature("attempts") && lookup(DATA,a.key,operationId)?.state === "returned") return;
-    deliver(a,resultsText(ids,{to:a.key}),"results",{operationId,findingIds:resultCards(ids)});
+    deliver(a,resultsText(ids,{to:a.key}),"results",{operationId,findingIds:resultCards(ids),resultJobs:ids});
 }
 
 export function resultCard(key, ids) {
@@ -2546,6 +2562,33 @@ export function inboxPublic() {
     }));
 }
 
+const retryingResults = new Set();
+const lastRetry = new Map();
+export async function retryDeferredResults() {
+    if (DRY || !tokenBudget || !snapNow() || drainState()) return;
+    const cards = new Map(inboxCards().filter(c=>c.kind==="result").map(c=>[c.tree,c.jobs]));
+    for (const t of snapNow().trees) {
+        const key=t.key;
+        if (!stagingSlot(settings,key) || !autoTrainActive(key)) continue;
+        const checkpoint=tokenBudget.config(t.epic).reviewAfter?.[(t.wagon || t.wave || "").toUpperCase()];
+        if (!checkpoint && !cards.has(key)) continue;
+        if (!t || retryingResults.has(key) || resultQ.has(key) || slotStarting(key) || agents.get(key)?.busy ||
+            pauseRefusalFor(key,"результаты") || automaticHold(t) ||
+            jobList().some(j=>j.tree===key && ["running","waiting","queued"].includes(j.status))) continue;
+        const ids=checkpoint && (t.review?.fresh || t.review?.pendingFeedback) ? deferredReview(t,checkpoint,jobList()) : deferredFailures(t,cards.get(key) || [],jobList());
+        if (!ids.length) continue;
+        const b=tokenBudget.status(t.epic,t.wagon || t.wave);
+        const mark=JSON.stringify([t.fp,ids,b.review?.available,b.review?.need,b.turns]);
+        if (lastRetry.get(key)===mark) continue;
+        retryingResults.add(key);
+        try {
+            const r=await sendBatch(key,ids,{automatic:true});
+            if (r.code===200) logEvent("results.sent",{tree:key,n:r.body.batched,via:"deferred"});
+            else if (r.body.held) lastRetry.set(key,mark);
+        } finally { retryingResults.delete(key); }
+    }
+}
+
 /** Отдать агенту слота все итоги из карточки и очереди одним сообщением (кнопка или пробуждение агента автопоездом). */
 export async function sendBatch(tree, extraIds = [], {automatic=false} = {}) {
     const card = inboxCards().find((x) => x.kind === "result" && x.tree === tree), q = resultQ.get(tree);
@@ -2603,6 +2646,7 @@ export async function sendBatch(tree, extraIds = [], {automatic=false} = {}) {
         return {code:409,body:{error:e.message,held:automatic}};
     }
     markReported(ids);
+    if (automatic) clearDeliveredResults(tree,ids);
     return { code: 200, body: { ok: true, key: tree, batched: ids.length } };
 }
 

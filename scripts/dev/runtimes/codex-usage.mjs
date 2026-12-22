@@ -9,7 +9,7 @@ const equal = (a,b) => a && b && fields.every(k=>a[k]===b[k])
 const counts = u => u && {in:u.input_tokens, cr:u.cached_input_tokens, out:u.output_tokens}
 const safe = v => v && fields.every(k=>valid(v[k])) && v.cr<=v.in
 
-export function verifiedTurn(lines, {session, usage, prompt, at}) {
+export function verifiedTurn(lines, {session, usage, prompt, at, fresh=false}) {
     if (!session || !safe(usage) || usage.cw || !Number.isFinite(at)) return null
     let meta=false, total, turn, match
     for (const line of lines) {
@@ -25,7 +25,7 @@ export function verifiedTurn(lines, {session, usage, prompt, at}) {
         }
         if (type!=="event_msg") continue
         if (p.type==="task_started") {
-            turn={base:total, sum:{in:0,cr:0,out:0},calls:0, id:p.turn_id}
+            turn={base:total ?? (fresh ? {in:0,cr:0,out:0} : undefined), sum:{in:0,cr:0,out:0},calls:0, id:p.turn_id}
         }
         if (p.type==="token_count" && p.info) {
             const next=counts(p.info.total_token_usage)
@@ -34,6 +34,7 @@ export function verifiedTurn(lines, {session, usage, prompt, at}) {
                 const last=counts(p.info.last_token_usage)
                 if (!safe(last)) return null
                 for (const k of fields) turn.sum[k]+=last[k]
+                turn.context=last.in+last.out
                 turn.calls++
             }
             total=next
@@ -45,7 +46,7 @@ export function verifiedTurn(lines, {session, usage, prompt, at}) {
                 (prompt===undefined || turn.prompt) && equal(total,usage) &&
                 fields.every(k=>total[k]-base[k]===sum[k])) {
                 if (match) return null
-                match={usage:{...sum,cw:0}, calls, base, turnId:id}
+                match={usage:{...sum,cw:0}, calls, base, turnId:id, context:turn.context}
             }
             turn=null
         }

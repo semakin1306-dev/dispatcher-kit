@@ -1,3 +1,5 @@
+import { factory } from "../factory.mjs";
+import { independentMerge } from "./peer-merge.mjs";
 import { stagingSlot } from "./settings.mjs";
 // auto-merge.mjs — исполнитель автовлива ветки в staging и автоподтягивания staging при конфликте. Работает только при
 // включённом settings.autoMerge; проверки перед вливом — те же, что у кнопки «Влить».
@@ -258,6 +260,7 @@ export async function syncBeforeRun(t) {
         return true;
     }
     if (!syncBeforeChecks(t, slot)) return false;
+    if (factory("proof") && await independentMerge(t.path,jobList())) return false;
     if (inflight || mergeLive() || busyOf(key) || drainState() || epicPaused(t.epic)) return true;
     inflight = true;
     try {

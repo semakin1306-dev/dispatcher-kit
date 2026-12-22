@@ -49,3 +49,10 @@ test("разовый CLI передаёт в бюджет только прод�
     assert.deepEqual(measured.accounting.total,opts.usage)
     assert.equal(measured.accounting.calls,3)
 })
+test("размер истории — вход и выход последнего шага, включая первый запуск",()=>{
+    assert.equal(verifiedTurn(log,opts).context,145071)
+    const start=[log[0],log[2],log[3],count(base,base),log.at(-1)]
+    const fresh={...opts,fresh:true,usage:{in:2933051,cr:2817532,out:5451}}
+    assert.equal(verifiedTurn(start,fresh).context,2938502)
+    assert.equal(verifiedTurn(start,{...fresh,fresh:false}),null)
+})

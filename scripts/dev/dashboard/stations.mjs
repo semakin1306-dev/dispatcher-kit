@@ -1,3 +1,4 @@
+import { syncedReview } from "./synced-review.mjs";
 import { scopeCheck } from "./audit-tree.mjs";
 import { manualOrch } from "./settings.mjs";
 import { changeRisk, riskLabel } from "./change-risk.mjs";
@@ -6,7 +7,8 @@ import { inspectWave, proofChecks, proofNeeds, reviewProof } from "./evidence.mj
 import { specsForWave } from "./accept-rules.mjs";
 import { feature, waveAudit } from "./reliability.mjs";
 import { waveChecks } from "./wave-manifest.mjs";
-import { preflightBlock, belongsToWave, reviewScope } from "./review-scope.mjs";
+import { regressionReuse } from "./regression-delta.mjs";
+import { preflightBlock, belongsToWave, reviewScope, planReady } from "./review-scope.mjs";
 import { reviewDocs, sameDocs } from "./review-docs.mjs";
 // stations.mjs — станции волны: авто-отметки по git и истории прогонов, содержимое станции по клику, улики красного
 // теста. Набор тестов и гардов — из PROJECT.stations; гард нужен только при правке продуктового кода (пути областей
@@ -562,6 +564,7 @@ export async function withStages(t, merges) {
     delete t.planError;
     const planFile = t.train ? wagonPlanFile(t, t.wagon) : planFileOf(t);
     t.reviewDocs = hasCode && !t.readOnly ? await reviewDocs(t.path) : "";
+    delete t.syncedReview;
     t.proofChecks = [];
     t.presets = PRESETS[t.key] || [];
     if (!t.readOnly && t.kind === "slot" && planFile) {
@@ -573,6 +576,8 @@ export async function withStages(t, merges) {
             if (factory("proof")) {
                 if (!t.train && hasCode) scopePlan = plan;
                 const last = jobList().findLast(j => belongsToWave(j,t) && j.audit?.complete && j.status === "ok");
+                if (last && last.fpEnd!==t.fp && !reviewProof(last,last.reviewScope) && !t.dirtyTracked && !t.dirtyUntracked)
+                    t.syncedReview = await syncedReview({data:DATA,t,file:planFile,review:last,jobs:jobList(),preview:true});
                 const audited = t.fp && last && last.fpEnd === t.fp && last.fpStart === last.fpEnd && sameDocs(last,t.reviewDocs) ? last.audit : null;
                 t.proofChecks = proofChecks(plan,t,jobList(),proofNeeds(plan,t),audited);
             }
@@ -727,6 +732,10 @@ export async function withStages(t, merges) {
         // Регресс — соседи по тронутым путям. Красное, которое есть и на самом staging (сверка прогоном staging), унаследовано и
         // ветке не вменяется; упавшие спеки, прошедшие позже на этом же коде, — зелёные.
         const plan = t.readOnly || t.risk.kind === "docs" || (!t.risk.elevated && specOnlyOf(touched, hasCode)) ? [] : await regressForTree(touched, t.path, t.fp, t.risk.elevated);
+        // Идущий пакет задерживает ревью, но не отменяет доказательства других пакетов.
+        const readyForReuse = pendingTest ? planReady({...t, verdict: {...t.verdict, tests: "green"}}) : planReady(t);
+        const byTask = new Map();
+        const reuse = factory("proof") && readyForReuse ? await regressionReuse(t,base?.out,plan,jobList(),byTask) : new Map();
         const stgSets = plan.some((it) => BASE_TASKS.has(it.task)) ? await stagingSpecSets().catch(() => null) : null;
         const calc = (it) => {
             const j = [...jobList()].reverse().find((k) => k.tree === t.key && jobCovers(k, it) && ["ok", "fail", "running", "queued", "waiting"].includes(k.status));
@@ -771,8 +780,12 @@ export async function withStages(t, merges) {
         };
         t.regress = plan.map((it) => {
             let { j, st, base, inh } = calc(it);
+            const prior = reuse.get(it);
+            if (prior && st !== "run" && st !== "fail" && !(j?.fpEnd === t.fp && j.fpStart === t.fp))
+                return {...it,label:(TASKS[it.task] || {}).label || it.task,status:"ok",jobId:prior[0],reused:prior.join(", "),
+                    base:"Тесты прошли на снимке ревью ("+prior+"). Правка их не затрагивает."};
             if (SUITE_FAM[it.task]) {
-                const es = entrySuites(t, it, L, cur);
+                const es = entrySuites(t, it, L, cur, byTask.get(it.task));
                 if (es) {
                     t.suites.push({ kind: "regress", task: it.task, input: it.input || "", state: es.state, fam: es.fam, ...suitesPublic(es) });
                     if (!["ok", "inherited", "run"].includes(st) && es.state === "ok")
@@ -814,7 +827,9 @@ export async function withStages(t, merges) {
         if (hasCode && t.kind === "slot" && !t.readOnly && (!t.train || t.wagon))
             t.reviewScope = await reviewScope(t, planFile);
         const sameSubject = !t.reviewScope || rj?.reviewScope === t.reviewScope;
-        let rf = sameSubject && !!rv?.verdict && sameDocs(rj, t.reviewDocs) && !!t.fp && rj.fpStart === rj.fpEnd && rj.fpEnd === t.fp;
+        const sameSnapshot = !!rv?.verdict && sameDocs(rj, t.reviewDocs) && !!t.fp && rj.fpStart === rj.fpEnd && rj.fpEnd === t.fp;
+        const synced = !!t.syncedReview && t.syncedReview.review===rj?.id;
+        let rf = synced || (sameSubject && sameSnapshot);
         let carried = [];
         // «ЗА» переживает правки только тестов и документов: смысл кода, который смотрел ревьюер, не менялся.
         if (!rj?.audit && sameSubject && !rf && rv && rv.verdict === "ЗА" && sameDocs(rj, t.reviewDocs) && rj.fpStart === rj.fpEnd && rj.snap && cur) {
@@ -826,13 +841,16 @@ export async function withStages(t, merges) {
         }
         t.reviewProofIssue = "";
         if (factory("proof") && hasCode && !t.readOnly && t.kind === "slot" && (!t.train || t.wagon)) {
-            t.reviewProofIssue = reviewProof(rj,t.reviewScope) || (rf ? "" : "После ревью изменился код или документация");
+            t.reviewProofIssue = reviewProof(rj,synced ? rj.reviewScope : t.reviewScope) || (rf ? "" : "После ревью изменился код или документация");
             if (t.reviewProofIssue && rv?.verdict === "ЗА") rf = false;
         }
         t.review = rj
             ? {
                   verdict: (rv && rv.verdict) || null,
                   fresh: rf,
+                  // При уточнении плана передаём автору замечания к неизменному коду.
+                  // Зачёт ревью по-прежнему требует совпадения плана и базы.
+                  pendingFeedback: !sameSubject && sameSnapshot && !rj.reported && rj.status === "fail" && rv.verdict !== "ЗА",
                   jobId: rj.id,
                   preflightBlock: preflightBlock(rj,t),
                   reported: !!rj.reported,
@@ -843,7 +861,7 @@ export async function withStages(t, merges) {
         if (t.readOnly)
             auto.review = notRequired("разведке ревью не нужно");
         else if (rf && rv && rv.verdict === "ЗА")
-            auto.review = carried.length
+            auto.review = synced ? "Правки волны совпадают с ревью «ЗА» после синхронизации staging" : carried.length
                 ? "независимый ревьюер «ЗА» (" +
                   rj.id +
                   "); после него менялись только тесты и документы: " +

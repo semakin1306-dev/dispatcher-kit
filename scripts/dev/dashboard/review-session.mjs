@@ -1,4 +1,5 @@
 // В журнале храним идентификаторы сеансов и хеши фрагментов, без копий кода и подсказок.
+import { prompt } from "../prompts.mjs";
 import { createHash } from "node:crypto";
 
 export const digest = s => createHash("sha256").update(s).digest("hex");
@@ -30,7 +31,7 @@ export function followup(previous, parts, report, prev, max, loose = "") {
     }).join("");
     return [
         "Продолжи своё ревью. Сохрани прежние правила и формат ВЕРДИКТ. Проверь исправления и новые риски. Не перечитывай неизменённые файлы без необходимости.",
-        prev, loose,
+        prompt("review-class"), prompt("review-group"), prev, loose,
         report ? "Доклад автора (сверь с кодом)\n" + report : "",
         gone.length ? "Из диффа исчезли\n" + gone.join("\n") : "",
         patch ? "Новые и изменённые участки диффа (прежние неизменённые участки могут быть опущены)\n" + patch.slice(0, max) : "Изменений в отслеживаемом диффе нет.",

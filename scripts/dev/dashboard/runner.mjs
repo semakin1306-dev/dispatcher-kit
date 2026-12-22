@@ -49,7 +49,8 @@ import { agents, push, recordRelay, slotOf } from "./agents.mjs";
 import { kickStalled, autoChain, autoTrain, autoTrainActive, manualChain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
 import { SPLIT_LANE, coordinatorStep, envPrefix, planSplit, procsEnv, recordTimes, splitCfg } from "./split.mjs";
-import { ANSI, DATA, DRY, FINAL, HERE, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
+import { singleFailedCase } from "./case-retry.mjs";
+import { readLog, ANSI, DATA, DRY, FINAL, HERE, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
 import { infraFailure, infraRequeueDue } from "./host-health.mjs";
 import { NEED_PKGS, drainState, orchFollow } from "./epics.mjs";
 import { cleanStaging } from "./quarantine.mjs";
@@ -177,7 +178,7 @@ const budgetMachines = Object.keys(PROJECT.machines);
 // Для строгого слота только доверенный адаптер установки. Обычная удалённая команда сюда не попадает.
 export function isolatedRunner(j,machine,hook=PROJECT_HOOKS.remoteSandbox) {
     if (!machine || machine==="local" || j.remoteCmd || j.splitParent || j.pipeline || j.runDir || !hook) return null;
-    const run=hook({machine,task:j.task});
+    const run=hook({machine,task:j.task,input:j.input || ""});
     return typeof run==="function" ? run : null;
 }
 function allowedMachines(j) {
@@ -953,6 +954,17 @@ export async function runJob(job) {
             job.stepsTotal = steps.length;
         }
     }
+    let probe=null;
+    if (factory("sandbox") && trJob?.kind==="slot" && job.factoryStart && PROJECT_HOOKS.retryCase &&
+        PROJECT.tasks[job.task]?.parser==="jest" && !job.runDir && steps?.length===1 && steps[0].cmd==="node") {
+        try {
+            probe=singleFailedCase(job,jobList(),parseTaskLog,readLog,PROJECT_HOOKS.retryCase);
+            if (probe) {
+                if (!remoteRun) steps=[{...steps[0],args:[probe.command,job.input,probe.encoded]}];
+                write("Адресная проверка по "+probe.from+" перед подтверждением файла\n");
+            }
+        } catch { probe=null; }
+    }
     const isolated = remoteRun && factory("sandbox") && trJob?.kind === "slot";
     const adapter = isolated && job.factoryStart && factory("proof") && isolatedRunner(job,job.runOn);
     if (isolated && !adapter) {
@@ -969,7 +981,7 @@ export async function runJob(job) {
                     key: job.tree,
                     cwd: trPath,
                     cmd: isolated ? null : envPrefix(runEnv) + remoteCmdFor(job.task, job.input, job.remoteCmd),
-                    isolated: isolated ? run => adapter({run,cwd:trPath,fp:job.factoryStart,input:job.input,write,filesOf,privateFile}) : null,
+                    isolated: isolated ? run => adapter({run,cwd:trPath,fp:job.factoryStart,input:job.input,write,filesOf,privateFile,probe}) : null,
                     cancelled: () => job.cancelled || job.timedOut,
                     lane: job.lane,
                     heavy: !!REMOTE_TASKS[job.task].heavy,
@@ -1009,7 +1021,7 @@ export async function runJob(job) {
         if (step.requireBase) {
             const branch = await git(step.cwd, ["branch", "--show-current"]);
             const base = await git(step.cwd, ["merge-base", "--is-ancestor", "staging", step.requireBase]);
-            if (branch.out !== "staging" || !base.ok) {
+            if (branch.out !== "staging" || (!base.ok && !(await step.independentBase?.()))) {
                 write("\nСостав staging изменился. Сначала синхронизируйте слот и повторите проверки.\n");
                 code = 1;
                 break;
@@ -1713,7 +1725,7 @@ export const liveTail = new Map();
 
 // Списки сьютов и текст ревью уходят только для идущих прогонов и по отдельному запросу (full): ответ /api/state лёгкий.
 export const publicJob = (j, full = false) => {
-    const { steps, snap, suiteDone, suiteExp, review, reviewSessions, ...rest } = j;
+    const { steps, snap, suiteDone, suiteExp, review, reviewSessions, reviewReply, ...rest } = j;
     const hold = drainWait(j);
     if (hold) Object.assign(rest, { waitReason: hold, drainBlocked: true });
     if (j.task === "slot-up" && !j.prog && ["queued", "waiting"].includes(j.status)) rest.prog = preparation(j);

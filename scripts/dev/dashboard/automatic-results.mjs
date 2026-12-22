@@ -25,3 +25,24 @@ export function automaticResults(tree, ids, jobs, fp) {
     }
     return {ready:ready.reverse(),held:held.reverse()}
 }
+
+// После освобождения резерва пересматриваем только непрочитанные автоматические
+// ошибки с доказанным совпадением волны и снимка. Ручные прогоны остаются в пульте.
+export function deferredFailures(t,ids,jobs) {
+    const wave=(t.wagon || t.wave || "").toUpperCase()
+    if (!wave || !t.fp || t.readOnly || t.archived || t.verdict?.merged || !t.exists || t.planError) return []
+    const selected=new Set(ids)
+    const matching=jobs.filter(j=>selected.has(j.id) && j.tree===t.key && j.auto===true &&
+        j.fpStart===t.fp && j.fpEnd===t.fp && (j.factoryWave || j.reviewWave || "").toUpperCase()===wave)
+    return automaticResults(t.key,matching.map(j=>j.id),jobs,t.fp).ready
+}
+
+// Вердикт хранится отдельно от карточки тестов. При выдаче ещё одного
+// ревью автор должен получить ровно замечания разрешённого снимка.
+export function deferredReview(t,checkpoint,jobs) {
+    if (!checkpoint || !(t.review?.fresh || t.review?.pendingFeedback) || t.review.jobId!==checkpoint ||
+        !t.review.verdict || t.review.verdict==="ЗА") return [];
+    const j=jobs.findLast(x=>x.tree===t.key && x.task==="review");
+    if (j?.id!==checkpoint || j.review?.verdict!==t.review.verdict) return [];
+    return deferredFailures(t,[checkpoint],jobs);
+}

@@ -1,3 +1,4 @@
+import { independentMerge } from "./peer-merge.mjs";
 import { fullRunGate, releaseRisk, riskLabel } from "./change-risk.mjs";
 import { factory } from "../factory.mjs";
 import { attest } from "./evidence.mjs";
@@ -366,7 +367,9 @@ async function preflightRun(action, slotKey, opt = {}) {
             c.push(chk("branch", t.branch && t.branch !== "staging" && t.branch !== "main" && t.branch !== "HEAD", `ветка слота — ${t.branch}`, "вливать можно только ветку волны"));
             c.push(chk("clean", t.dirtyTracked === 0, "в слоте нет незакоммиченных изменений", t.dirtyTracked ? `изменённых файлов: ${t.dirtyTracked} — сначала коммит` : ""));
             const base = await git(t.path, ["merge-base", "--is-ancestor", "staging", "HEAD"]);
-            c.push(chk("base", base.ok, "ветка проверена поверх актуального staging", "подтяните staging в слот и повторите затронутые проверки"));
+            const peers = !base.ok && factory("proof") && await independentMerge(t.path,jobList());
+            c.push(chk("base", base.ok || peers,
+                peers ? "Проверенная правка без пересечений со staging" : "ветка проверена поверх актуального staging", "подтяните staging в слот и повторите затронутые проверки"));
             c.push(chk("ahead", t.ahead > 0, `в ветке есть что вливать (впереди staging: ${t.ahead})`));
             // Отпечаток кода берётся заново, а не из снимка: снимок мог отстать от последней правки агента.
             const fp = await codeFp(t.path, true), sn = snapNow() && snapNow().trees.find((x) => x.key === t.key);
@@ -433,8 +436,10 @@ async function preflightRun(action, slotKey, opt = {}) {
             const reviewed = st?.review?.jobId && jobList().find(j => j.id === st.review.jobId);
             if (rwDone && reviewed?.audit) {
                 const file = st.train ? wagonPlanFile(st,st.wagon) : planFileOf(st);
-                rwDone = reviewed.audit.complete && reviewed.reviewScope === await reviewScope(st,file) &&
-                    !(await auditChanges(t.path,reviewed.audit.base)).some(privateFile) && reviewed.audit.content === await liveId(t.path);
+                const sync = factory("proof") && st.syncedReview?.review===reviewed.id ? st.syncedReview : null;
+                rwDone = reviewed.audit.complete && (sync || reviewed.reviewScope === await reviewScope(st,file)) &&
+                    !(await auditChanges(t.path,sync?.base || reviewed.audit.base)).some(privateFile) &&
+                    (sync?.content || reviewed.audit.content) === await liveId(t.path);
             }
             if (factory("proof")) {
                 let proof = "", why = "";
@@ -591,6 +596,8 @@ export function recipe(action, { slotKey, branch, sha = "", pin = null }) {
                     cmd: "git",
                     args: ["merge", "--no-ff", what, "-m", msg],
                     requireBase: what,
+                    independentBase: async () => !!pin && factory("proof") && what===pin.source &&
+                        independentMerge(treeByKey(slotKey).path,jobList(),pin).catch(()=>false),
                     verifyPin: async () => {
                         await assertActionPin(action, slotKey, pin);
                         const slot = treeByKey(slotKey);

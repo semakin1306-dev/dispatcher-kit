@@ -76,6 +76,7 @@ import {
     mergeExtraPresets,
     mergeWaitTick,
     nudgeIdleSlots,
+    retryDeferredResults,
     orchAfterBoot,
     relayAfterPrep,
     slotPromptText,
@@ -542,6 +543,7 @@ setInterval(() => {
     }
   } catch (e) { console.error("карточка запуска слота:", e.message) }
   try { relayAfterPrep() } catch (e) { console.error("передачи после подготовки:", e.message) }
+  retryDeferredResults().catch(e=>console.error("возврат отложенных результатов:",e.message))
   try { nudgeIdleSlots() } catch (e) { console.error("толчок по готовому слоту без агента:", e.message) }
 }, 30000).unref()
 // очередь старта слотов: карточки «слот готов», которым не хватило места агента. Предел отпускает по одному ходу,

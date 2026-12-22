@@ -4,6 +4,9 @@
 //   node scripts/dev/review-status.mjs [--epic <id>] [--since 7] [--json]
 //       since — дней истории (по умолчанию 7)
 import "./select-project.mjs";
+import { readEventJournalAsync } from "./dashboard/event-journal.mjs";
+import { reviewReturns } from "./dashboard/review-cycle.mjs";
+import { reviewCosts } from "./dashboard/review-costs.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { DATA, PORT } from "./dashboard/config.mjs";
@@ -40,7 +43,12 @@ try {
         } catch { /* битая строка */ }
     }
 } catch { /* журнала нет */ }
-for (const j of state && state.jobs || []) if (j.task === "review" && j.id) by.set(j.id, { ...(by.get(j.id) || {}), ...j });
+// Пульт отдаёт сокращённую карточку. У завершённого задания сохраняем
+// полный протокол из журнала, включая подтверждения каждого ID.
+for (const j of state && state.jobs || []) if (j.task === "review" && j.id) {
+    const saved = by.get(j.id);
+    by.set(j.id,{...saved,...j,review:saved?.endedAt && saved.review ? saved.review : j.review});
+}
 
 const cutAt = Date.now() - Math.max(1, DAYS) * 86400e3;
 const rows = [...by.values()].filter((j) => (!EPIC || j.epic === EPIC) && (j.startedAt || j.queuedAt) >= cutAt).map((j) => {
@@ -62,7 +70,10 @@ const vVotes = done.flatMap((x) => x.votes.filter((v) => v.name === "V"));
 const perTree = new Map();
 for (const x of done) perTree.set(x.j.tree, (perTree.get(x.j.tree) || 0) + 1);
 const findings = done.reduce((n, x) => n + (((x.j.review || {}).findings || []).length), 0);
+const journal = await readEventJournalAsync(path.join(DATA,"events.jsonl"),32e6).catch(() => null);
+const costs = journal && reviewCosts(journal.rows,cutAt,EPIC);
 const report = {
+    costs, returns:reviewReturns(done.map(x=>x.j)),
     at: Date.now(), epic: EPIC || null, sinceDays: DAYS,
     current: running.map((x) => ({
         id: x.j.id, tree: x.j.tree, elapsedMin: mins(Date.now() - x.st), etaMin: mins(x.j.etaMs || 0), size: x.j.size,
@@ -98,6 +109,13 @@ if (running.length) {
 }
 P("\nИтог: " + done.length + " завершено · медиана " + report.summary.medianMin + " мин · p90 " + report.summary.p90Min + " · максимум " + report.summary.maxMin + " · без вердикта " + noV.length);
 
+for (const item of report.returns) {
+    P(item.wave+" · ревью "+item.rounds+" · все прежние закрыты при отказе "+item.replaced+" · остались прежние "+item.pending);
+}
+if (costs?.calls) {
+    P(`По доступным событиям · вызовов ${costs.calls}, повторных ${costs.repeats}, продолжений ${costs.continued}, в чистом контексте ${costs.clean}`);
+    P(`Токены без чтения кэша · ${costs.tokens}, из них на повторы ${costs.repeatTokens}, без измерения ${costs.unknown}`);
+}
 P("Кворум: B голосов " + report.summary.bVotes + "/" + report.summary.bTotal +
     (report.summary.bSkipped ? " · не понадобился " + report.summary.bSkipped : "") +
     (report.summary.bAbstain ? " · воздержался " + report.summary.bAbstain : "") +

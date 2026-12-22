@@ -93,3 +93,13 @@ describe("из конфига проекта", () => {
     assert.ok(FACTS_RULES_FULL.includes(h)); assert.ok(FACTS_RULES_FULL.includes(EPIC_CLI + " presets"))
   })
 })
+
+test("при адресной перепроверке остаются договорённости, обязательные риски и формат",()=>{
+    const args = {br:"slot",phase:"повтор",prev:"rc-j5-2",plan:"актуальный план",references:"эталон",diff:{patch:"+field"}};
+    const full=reviewPrompt(args), short=reviewPrompt({...args,correction:true});
+    assert.ok(short.length<full.length);
+    for(const word of ["эталон","актуальный план","rc-j5-2","+field","ПРОВЕРЕНО","ВЕРДИКТ","права","Миграции","Секреты"])
+        assert.ok(short.includes(word),word);
+    for(const opt of [{prev:""},{phase:""},{diff:null}])
+        assert.ok(reviewPrompt({...args,correction:true,...opt}).startsWith(REVIEW_RULES));
+});

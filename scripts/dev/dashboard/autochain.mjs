@@ -1,3 +1,4 @@
+import { suiteBatches } from "./case-retry.mjs";
 import { dependencyPreviews } from "./dependency-preview.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -372,12 +373,9 @@ export function narrowBySuites(treeKey, task, input, fpNow) {
 
 /** Прогоны «только эти спеки» задачи частями по REGRESS_CHUNK; задача без ввода из спек — целиком или ничего. */
 function chunkRuns(fam, names) {
-    if (!specInput(fam) || names.length <= REGRESS_CHUNK)
-        return [suiteRunArgs(fam, names)].filter(Boolean);
-    const parts = Math.ceil(names.length / REGRESS_CHUNK), size = Math.ceil(names.length / parts), runs = [];
-    for (let i = 0; i < parts; i++)
-        runs.push(suiteRunArgs(fam, names.slice(i * size, (i + 1) * size)));
-    return runs.filter(Boolean);
+    if (!specInput(fam)) return [suiteRunArgs(fam,names)].filter(Boolean);
+    return suiteBatches(fam,names,REGRESS_CHUNK,PROJECT_HOOKS.separateSpec)
+        .map(batch=>suiteRunArgs(fam,batch)).filter(Boolean);
 }
 
 /** Только красные, устаревшие и непрогнанные спеки сьютов вида kind ("tests" | "regress") → { runs, n } или null. */
@@ -589,7 +587,7 @@ async function autoChainStep(key, why, tries, keep) {
     const rv = (t.stages || []).find((x) => x.id === "review");
     const runReview = async () => {
         // Свежее ревью на этом коде уже есть (вопросы ушли агенту) — новое не ставим, ждём правок.
-        if (reviewAnswered(t) || t.review?.preflightBlock)
+        if (reviewAnswered(t) || t.review?.pendingFeedback || t.review?.preflightBlock)
             return;
         // Исчерпание квоты оставляет карточку без платного вызова.
         if (reviewCapped(key, undefined, t)) {
@@ -613,7 +611,7 @@ async function autoChainStep(key, why, tries, keep) {
             keep();
         return r;
     };
-    if (factory("proof") && rv && !rv.done && reviewAnswered(t)) return;
+    if (factory("proof") && rv && !rv.done && (reviewAnswered(t) || t.review?.pendingFeedback)) return;
     // Отдельное доказательство сборки нужно и при устаревшем dist с зелёной старой сборкой.
     // Дожидаемся его до любых тестов, включая просьбы оркестратора.
     const buildProof = t.proofChecks?.find(p => p.task === "build" && !p.input);
@@ -926,6 +924,8 @@ export function kickStalled(why, epic = "") {
         const commitTried = jobList().some((j) => j.tree === x.slot && j.task === 'commit' && FINAL.includes(j.status) && j.fpStart && j.fpStart === t.fp);
         if (!untriedSteps({ ...t, key: x.slot }, need.map((s) => s.id), autoRan, { presets: (t.presets || PRESETS[x.slot] || []).length, commitTried }).length)
             continue;
+        // Те же ограничения, что в autoChain. Синхронизация уже проверена выше.
+        if (stagingSlot(settings,x.slot) && automaticHold(t)) continue;
         const w = kickWhy(why, need[0]);
         logEvent("chain.kick", { tree: x.slot, why: w });
         setTimeout(() => autoChain(x.slot, w).catch((e) => console.error('толчок поезда:', e.message)), (i++) * 20000);

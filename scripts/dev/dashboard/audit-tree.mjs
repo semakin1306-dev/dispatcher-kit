@@ -48,7 +48,7 @@ async function listCopy(root,dir="") {
   return result
 }
 
-async function manifest(root,files,dest,scopes = []) {
+async function manifest(root,files,dest,scopes = [],index) {
   const sum = createHash("sha256")
   const real = await fs.realpath(root)
   for (const f of [...new Set(files)].sort()) {
@@ -71,6 +71,7 @@ async function manifest(root,files,dest,scopes = []) {
       } finally { await out?.close() }
     } finally { await stream.close() }
     const line = JSON.stringify([f,!!(st.mode & 0o111),hash.digest("hex")])
+    index?.set(f,line)
     sum.update(line)
     for (const scope of scopes) if (!matchAny(f,scope.exclude)) scope.sum.update(line)
   }
@@ -170,4 +171,21 @@ export async function protect(data,root,init=false) {
   })
   if (saved !== value) throw Error("Изменились защищённые файлы слота. Проверьте и восстановите их до продолжения")
   return files
+}
+
+// Сравнение двух полных манифестов учитывает новые файлы, удаления и смену режима.
+// Вызывается в рабочем потоке, не блокирует пульт.
+export async function verifiedChanges(previous,root,current) {
+  const before=new Map(), after=new Map()
+  const [a,b]=await Promise.all([
+    manifest(previous.dir,await listCopy(previous.dir),undefined,[],before),
+    manifest(root,(await filesOf(root)).filter(f=>!privateFile(f)),undefined,[],after),
+  ])
+  if (a!==previous.content || b!==current) throw Error("Снимок регресса изменился")
+  return [...new Set([...before.keys(),...after.keys()])].filter(f=>before.get(f)!==after.get(f)).map(file=>({
+    file, added:!before.has(file), removed:!after.has(file),
+    beforeHash:before.has(file) ? JSON.parse(before.get(file))[2] : null,
+    afterHash:after.has(file) ? JSON.parse(after.get(file))[2] : null,
+    executable:[before.get(file),after.get(file)].some(line=>line && JSON.parse(line)[1]),
+  }))
 }

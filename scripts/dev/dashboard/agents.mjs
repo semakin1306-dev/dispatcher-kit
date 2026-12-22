@@ -11,7 +11,8 @@ import { quarantine, protect, protectedPaths } from "./audit-tree.mjs"
 import { claim, progress, outcome, reserve, pending } from "./attempts.mjs"
 import { feature, readBudget, remember, recall, route } from "./reliability.mjs"
 import { codeFp } from "./fingerprint.mjs"
-import { decisionOf } from "./protocol.mjs";
+import { recordReviewReply } from "./review-findings.mjs"
+import { decisionOf, reportBlockOf } from "./protocol.mjs";
 // agents.mjs — агенты диспетчерской: оркестраторы эпиков, исполнители слотов и агент бэклога. Запуск и остановка процесса агента
 // через адаптер рантайма, лента событий для страницы, решения по запросам разрешений, системная подсказка роли, сессии и их
 // продолжение, возобновление после перезапуска, копилка сведений оркестратору, ротация его контекста. Протокол конкретного
@@ -71,6 +72,7 @@ import { guardEpic, pauseRefusalFor } from "./epic-pause.mjs"
 
 // Агенты — нижний слой: их импортируют почти все модули. Что агент зовёт наверх (перехват ответа, разбор хода, заметки ревью,
 // память машины, снимок) — поздней привязкой: те модули сами импортируют этот.
+const { save: saveReviewReply } = late("runner.mjs", ["save"])
 const { captureReply } = late("accept.mjs", ["captureReply"])
 /** «ключ|задача» → когда агенту уже говорили, что он гоняет задачу диспетчерской сам. */
 const selfRunSeen = new Map()
@@ -179,7 +181,7 @@ export function genSlotPrompt(key, { standalone = true } = {}) {
     } catch { scenario = "Проверь блок accept-playwright в плане и подготовь исполняемые тесты до ревью." }
   }
   const task = [
-    prompt("slot-task"), scenario,
+    prompt("slot-task"), prompt("review-class"), scenario,
     ...(standalone ? [factory("sandbox") ? prompt("factory-commit") : selfCommitRule(selfCommitMode(settings))] : []),
     "Общие правила сессий: `" + fwd(path.join(waves, "agent-briefs", "SESSIONS-common-rules.md")) + "` — прочитай.",
     "Ты — исполнитель слота `" +
@@ -1008,6 +1010,12 @@ function turnEnded(a, ev) {
       a.savingMemory = codeFp(a.cwd,true).then(fp => remember(DATA,{...scope,fp},factory("redact") ? mask(text) : text)).catch(e => console.error("Память слота:",e.message))
     }
     const u = ev.usage || {}
+    if (ev.ok && a.turnKind === "results" && a.turnFindingIds?.length && !DRY) {
+      const report = reportBlockOf(text)
+      const matched = recordReviewReply(jobList().filter(j => a.turnResultJobs?.includes(j.id)), a.key, a.turnFindingIds, factory("redact") ? mask(report) : report)
+      if (matched) saveReviewReply()
+      logEvent("review.reply", {key:a.key, wave:a.turnWave, matched, expected:a.turnFindingIds.length})
+    }
     logEvent("agent.turn", {
       key: a.key, runtime: a.runtimeName, model:a.model, wave: a.targetWave || a.turnWave || undefined,
       kind: a.turnKind, activeWave: a.turnWave || undefined, turnId: a.turnId, reason: a.turnReason, tools: a.turnTools, measured: !!ev.usage,
@@ -1503,6 +1511,7 @@ export const agentPublic = (key) => {
     running: live,
     quotaResetAt: last?.pausedTurn?.resetAt || limitUntil(a?.limitWindows) || null,
     busy: live && a.busy,
+    fixingReview: !!(live && a.busy && a.turnKind === "results" && a.turnFindingIds?.length),
     pending: live ? a.pending.size : 0,
     model: a ? a.model : "",
     rev: a ? a.rev : 0,
@@ -1657,10 +1666,10 @@ export function wakeReason(key, msg, kind, opt) {
   if (/ревью/i.test(msg)) return "review";
   return isOrch(key) ? orchWake(msg).kind : "message";
 }
-function settleBudget(a,usage) {
+function settleBudget(a,usage,accounting) {
   const hold = a.tokenHold
   if (!hold) return
-  try { hold.finish(a.runtimeName,usage); a.tokenHold = null }
+  try { hold.finish(a.runtimeName,usage,accounting); a.tokenHold = null }
   catch(e) { push(a,{id:"budget-"+a.rev,t:"status",bad:true,text:e.message}) }
 }
 export function deliver(a, msg, kind = "msg", opt = {}) {
@@ -1696,11 +1705,13 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   if (budget && (a.tokenHold || a.busy && !opt.reserveOp)) throw Error("Дождитесь расхода предыдущего хода")
   const operationInput = msg
   const guarded = feature("attempts") && !DRY && wave
+  if (guarded && !opt.reserveOp && pending(DATA,a.key)) throw Error("Незакрытая операция слота. Проверьте процесс и изменения.")
   if (guarded && (a.operation || ((a.busy || a.switching) && !opt.reserveOp))) throw Error("Дождитесь завершения хода слота")
   if (a.runtimeName === "codex") a.turnOutput = a.permissionSeen = false
   const oldStamp = a.planStamp
   const previous = {memory:a.memory,symbols:a.symbols,autonomyWave:a.autonomyWave}
   a.turnFindingIds = opt.findingIds
+  a.turnResultJobs = opt.resultJobs
   a.turnReason = wakeReason(a.key, msg, kind, opt)
   if (!direct && kind !== "triz") msg = withPrimer(a, msg)
   a.turnWave = slotAgentKey(a.key) ? waveOfAgent(a.key) : ""
@@ -1732,7 +1743,7 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   const by = opt.by !== undefined ? opt.by : opt.owner ? "auto-owner" : ""
   try {
     if (budget && a.resumed && !a.contextBefore) throw Error("Нет размера продолженной сессии, нужен чистый контекст")
-    a.tokenHold = reserveBudget(a.key,a.turnWave || a.targetWave,isOrch(a.key) ? "orch":"turn",msg.length,a.contextBefore)
+    a.tokenHold = reserveBudget(a.key,a.turnWave || a.targetWave,isOrch(a.key) ? "orch":"turn",msg.length,a.contextBefore,false,"","",kind==="results")
   } catch (e) {
     Object.assign(a,previous)
     push(a,{id:"budget-"+a.rev,t:"status",bad:true,text:e.message})
@@ -1742,7 +1753,7 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
     try {
       a.operation = opt.reserveOp || claim(DATA,{key:a.key, wave, model:a.model, id:opt.operationId, kind, input:operationInput})
       a.turnOutput = a.permissionSeen = false
-    } catch (e) { Object.assign(a,previous); settleBudget(a,{in:0,out:0}); throw e }
+    } catch (e) { settleBudget(a,{in:0,out:0},{basis:"unsent"}); Object.assign(a,previous); throw e }
   }
   if (a.operation) a.operationText = msg
   a.turnId = a.operation?.row.attempt || randomUUID()

@@ -110,6 +110,26 @@ export function findingCards(votes, job) {
 // В изолированном слоте полный лог недоступен. Сначала помещаем все адреса
 // и причины, деля оставшееся место между длинными замечаниями.
 const locations = f => [f,...(f.related || [])].map(x => x.file+":"+x.line).join(", ");
+// При старых вердиктах префикс «задача=» мог попасть в имя задачи.
+export function checkOf(text) {
+    if (/^не указан/i.test(String(text || ""))) return "";
+    return String(text || "").replace(/^задача\s*=\s*/i,"").trim().replace(/^([a-zA-Z0-9_-]+)\s+([^\s=]+)$/, "$1=$2");
+}
+
+function briefFinding(f,n) {
+    const check=checkOf(f.check);
+    const suffix=check && !/^не указан/i.test(check) ? " ¦ "+check : "";
+    const scenario=f.reproduce || "";
+    const clip=(s,k)=>s.length<=k ? s : s.slice(0,Math.max(0,k-1))+"…";
+    // Не режем команду посередине и не отдаём всё место описанию причины.
+    const tail=n>=suffix.length+40 ? suffix : "";
+    const room=n-tail.length;
+    if (!scenario || room<12) return clip(f.defect,room)+tail;
+    const free=room-3;
+    const reason=Math.min(f.defect.length,Math.max(Math.ceil(free*0.55),free-scenario.length));
+    return clip(f.defect,reason)+" ¦ "+clip(scenario,free-reason)+tail;
+}
+
 export function compactBlockers(cards, budget) {
     const items = cards.filter(f => f.severity === "blocking" && f.status === "open" && f.defect);
     if (!items.length) return "";
@@ -117,11 +137,10 @@ export function compactBlockers(cards, budget) {
     let free = budget - prefixes.join("\n").length;
     const rows = [...prefixes];
     let left = items.length;
-    for (const i of items.map((_, i) => i).sort((a,b) => items[a].defect.length - items[b].defect.length)) {
+    for (const i of items.map((_, i) => i).sort((a,b) => briefFinding(items[a],budget).length - briefFinding(items[b],budget).length)) {
         const n = Math.max(0, Math.floor(free / left--));
         if (n < 1) return "";
-        const s = items[i].defect;
-        const detail = s.length <= n ? s : s.slice(0, n - 1) + "…";
+        const detail = briefFinding(items[i],n);
         rows[i] += detail;
         free -= detail.length;
     }
@@ -133,14 +152,70 @@ export function evidenceFor(f, prev, current, jobs) {
     const change = !before || !now ? "нет сопоставимого снимка" : before === now ? "без изменений" : now === "deleted" ? "удалён" : "изменён";
     const proof = jobs.findLast(j => j.tree === prev.tree && j.task !== "review" && j.endedAt > (f.at || prev.endedAt) &&
         !!current.fp && j.fpStart === current.fp && j.fpEnd === current.fp &&
-        ["ok","fail"].includes(j.status) && (!current.wagon || j.wagons?.waves?.includes(current.wagon)) &&
-        j.task + (j.input ? "=" + j.input : "") === f.check);
+        !j.cancelled && !j.skipped && !j.dry && !j.infra && !j.envFail && !j.quarantine &&
+        ["ok","fail"].includes(j.status) && (!current.wagon || (j.factoryWave ? j.factoryWave===current.wagon : j.wagons?.waves?.includes(current.wagon))) &&
+        j.task + (j.input ? "=" + j.input : "") === checkOf(f.check));
     return { ...f, change, evidence: proof ? proof.id + " " + proof.status : "нет подтверждённого запуска" };
 }
 
 export const cardText = f => [
-    f.id + " " + locations(f) + " " + (f.defect || f.body || "").slice(0, 450),
-    "Воспроизведение — " + (f.reproduce || "не указано").slice(0, 250),
-    "Проверка — " + (f.check || "не указана").slice(0, 250),
+    f.id + " " + locations(f) + " " + (f.defect || f.body || "").slice(0, 1000),
+    "Воспроизведение — " + (f.reproduce || "не указано").slice(0, 1000),
+    "Проверка — " + (checkOf(f.check) || "не указана").slice(0, 250),
     f.change && "Файл — " + f.change + ". Результат — " + f.evidence,
 ].filter(Boolean).join("\n");
+
+// В обратную сторону идут только строки доклада с открытыми ID.
+// Неструктурированный доклад прежних версий остаётся доступен целиком до лимита.
+export function authorEvidence(reply,ids,budget=1200) {
+    const lines=String(reply || "").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const wanted=new Set(ids);
+    const matched=lines.filter(line=>line.match(/\brc-[\w-]+-\d+\b/g)?.some(id=>wanted.has(id)));
+    if (!matched.length) return String(reply || "").slice(0,budget);
+    const per=Math.max(1,Math.floor((budget+1)/matched.length)-1);
+    return matched.map(line=>line.length<=per ? line : line.slice(0,per-1)+"…").join("\n").slice(0,budget);
+}
+
+// Привязка ответа к выданным карточкам переживает перезапуск, новый ход и смену чата.
+// Сохраняем только адресные строки. Ни отчёт, ни отметка автора не закрывают замечание.
+export function recordReviewReply(jobs, tree, ids, report) {
+    const sent = new Set(ids);
+    if (!sent.size || !report) return 0;
+    let count = 0;
+    for (const j of jobs) {
+        if (j.tree !== tree || j.task !== "review" || j.cancelled || !j.reported) continue;
+        const open = (j.review?.findings || []).filter(f => f.status === "open" && f.severity === "blocking" && sent.has(f.id));
+        if (!open.length) continue;
+        const lines = report.split(/\r?\n/).map(x => x.trim());
+        const answers = open.map(f => lines.find(x => x.match(/\brc-[\w-]+-\d+\b/g)?.includes(f.id))).filter(Boolean);
+        if (!answers.length) continue;
+        j.reviewReply = authorEvidence([...new Set(answers)].join("\n"),open.map(f => f.id));
+        count += answers.length;
+    }
+    return count;
+}
+
+// Объединяем только явное уточнение прежнего открытого ID в том же файле.
+// Сходство адресов или текста само по себе ничего не доказывает.
+export function openReference(defect) {
+    return /^(rc-[\w-]+-\d+)(?:\.|\s+(?:сохраняется|остаётся открытым|остается открытым|не устранён|не устранен|уточнение)[.:,]?)\s+(?=\S)/i.exec(defect || "");
+}
+
+export function reviewThreads(cards = []) {
+    const out = [];
+    for (const f of cards) {
+        const match = openReference(f.defect);
+        const i = match ? out.findIndex(p => p.id === match[1] && p.file === f.file &&
+            p.status === "open" && p.severity === "blocking" && p.jobId && p.jobId !== f.jobId) : -1;
+        if (i < 0 || f.severity !== "blocking" || f.status !== "open" || !f.defect.slice(match[0].length).trim()) {
+            out.push(f);
+            continue;
+        }
+        const old = out[i];
+        const join = (...values) => [...new Set(values.filter(Boolean))].join(" / ");
+        out[i] = {...f,id:old.id,defect:join(f.defect.slice(match[0].length),old.defect),
+            reproduce:join(f.reproduce,old.reproduce),check:f.check || old.check,
+            related:[...(f.related || []),{file:old.file,line:old.line,lineEnd:old.lineEnd},...(old.related || [])]};
+    }
+    return out;
+}

@@ -254,6 +254,18 @@ function mergeFails(fails) {
     return [...by.values()].map(({ whys, ...f }) => ({ ...f, why: collapse(whys).join(" · ") }));
 }
 
+// В итоговой строке шага есть только имя проверки. Причина с путём файла
+// печатается перед ней и часто не попадает в последние строки журнала.
+export function guardReason(lines) {
+    const end=lines.findLastIndex(l=>/КРАСНЫЙ шаг.*guard:/.test(l));
+    if (end<0) return "";
+    const name=lines[end].match(/guard:[a-z0-9_-]+/i)?.[0];
+    if (!name) return "";
+    const start=lines.slice(0,end).findLastIndex(l=>l.includes("["+name+"]"));
+    if (start<0) return "";
+    return lines.slice(start,end).filter(l=>/^\s*[•✗✖-].*\.[a-z]+\b/i.test(l)).slice(0,5).map(l=>l.trim().slice(0,450)).join("\n");
+}
+
 export function failsOf(lines, kind = logKind(lines)) {
     const last = [...lines].reverse().find((l) => /^── [a-zа-яё]+ \(код/i.test(l)) || "";
     if (/^── ok \(код 0\)/.test(last))

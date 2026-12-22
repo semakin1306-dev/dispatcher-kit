@@ -57,3 +57,38 @@ test("ошибка кода или отсутствие поддержки не 
         assert.equal(calls,1)
     }
 })
+
+import { deferredFailures } from "./automatic-results.mjs"
+import { guardReason } from "./digest.mjs"
+test("возврат из карточки сверяет код, вагон и источник прогона",()=>{
+    const t={key:"p1",wagon:"WV-0001",fp:"v",exists:true}
+    const j={...red,auto:true,factoryWave:t.wagon}
+    assert.deepEqual(deferredFailures(t,["a"],[j]),["a"])
+    for(const change of [{auto:false},{factoryWave:"WV-0002"},{fpEnd:""},{reported:true},{infra:true}])
+        assert.deepEqual(deferredFailures(t,["a"],[{...j,...change}]),[])
+    assert.deepEqual(deferredFailures(t,["a"],[j,{...j,...green}]),[])
+    assert.deepEqual(deferredFailures({...t,verdict:{merged:true}},["a"],[j]),[])
+})
+test("сообщение автору содержит путь из упавшего гарда, не соседние проверки",()=>{
+    const line="• src/test.ts:6: неверный импорт"
+    const log=["[guard:prev] OK","• prev.ts","[guard:one] FAIL",line,"подсказка","КРАСНЫЙ шаг 3/4: guard:one (код 1)"]
+    assert.equal(guardReason(log),line)
+    assert.equal(guardReason(log.slice(0,-1)),"")
+})
+
+test("после выдачи бюджета на повтор автор получает только открытый вердикт с той же волны",async()=>{
+    const {deferredReview}=await import("./automatic-results.mjs")
+    const t={key:"p1",wagon:"WV-0001",fp:"v",exists:true,review:{jobId:"a",fresh:true,verdict:"ВОПРОСЫ"}}
+    const j={...red,auto:true,task:"review",reviewWave:t.wagon,review:t.review}
+    assert.deepEqual(deferredReview(t,"a",[j]),["a"])
+    assert.deepEqual(deferredReview(t,"b",[j]),[])
+    assert.deepEqual(deferredReview(t,"a",[j,{...j,id:"b"}]),[])
+    assert.deepEqual(deferredReview({...t,review:{...t.review,fresh:false}},"a",[j]),[])
+    const updated={...t,review:{...t.review,fresh:false,pendingFeedback:true}}
+    assert.deepEqual(deferredReview(updated,"a",[j]),["a"])
+    assert.deepEqual(deferredReview(updated,"a",[{...j,fpEnd:"other"}]),[])
+    assert.deepEqual(deferredReview(updated,"a",[{...j,reported:true}]),[])
+    assert.deepEqual(deferredReview({...updated,review:{...updated.review,verdict:"ЗА"}},"a",[j]),[])
+    for(const change of [{reported:true},{fpEnd:"old"},{reviewWave:"WV-0002"},{auto:false}])
+        assert.deepEqual(deferredReview(t,"a",[{...j,...change}]),[])
+})

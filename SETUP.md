@@ -117,9 +117,11 @@ node setup.mjs doctor
 
 ### 7. Чего не выразить конфигом
 
-Сборка, которая зависит от того, какие файлы менялись; особая подготовка слота; своя команда прогона на удалённой машине; свой разбор вывода тестов — всё это пишется функциями в одном необязательном файле `dispatcher.project.mjs` рядом с конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput`, `checkScopes`, `sandboxProfile`, `remoteSandbox`, `reviewReferences`, `proofInputs`, `buildReady`, `previewDependencies`, `reviewFixture`. Описания — в `docs/recipes/`.
+Сборка, которая зависит от того, какие файлы менялись; особая подготовка слота; своя команда прогона на удалённой машине; свой разбор вывода тестов — всё это пишется функциями в одном необязательном файле `dispatcher.project.mjs` рядом с конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput`, `checkScopes`, `sandboxProfile`, `remoteSandbox`, `reviewReferences`, `proofInputs`, `buildReady`, `previewDependencies`, `reviewFixture`, `regressionDelta`, `retryCase`, `separateSpec`. Описания — в `docs/recipes/`.
 
 Правило: своё у проекта живёт только в `dispatcher.project.json`, `dispatcher.project.mjs` и папке `project/`. Код диспетчерской под проект не правится — тогда её можно обновлять обычным `git pull`.
+
+Для ревью можно указать источники требований в `dispatcher.project.mjs`. Функция `reviewReferences({files})` получает изменённые пути и возвращает прежнюю строку или объект `{text, sources}`. В `text` оставьте общие материалы. В `sources` укажите до 215 знаков с именами функций или файлов для сверки на первом строгом ревью. Более длинная подсказка пропускается целиком. Используйте заранее заданные указатели, без копирования содержимого ветки и секретов. Повторные проверки по диффу не получают эту вставку.
 
 ### 8. Доказать, что установка работает
 

@@ -135,3 +135,12 @@ test("Составной прогон различает ошибку теста
   assert.equal(testFailureAdvice("stale-output").act,"build")
   assert.equal(testFailureAdvice("остановка").act,"report")
 })
+
+import { hangLogLines } from "./hang-rules.mjs"
+
+test("Jest получает имена зависших спек без текста сторожа и повторов", () => {
+  const paths = ["dir with spaces/a.spec.ts", "src/b.test.js"]
+  const log = hangLogLines(paths, 5) + hangLogLines(paths, 2.5)
+  assert.deepEqual(parseWith(PRESETS.jest, log).failed, paths)
+  assert.deepEqual(parseWith(PRESETS.jest, "FAIL dir > спека висит/a.spec.ts").failed, ["dir > спека висит/a.spec.ts"])
+})

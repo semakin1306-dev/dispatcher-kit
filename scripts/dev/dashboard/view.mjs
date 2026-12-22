@@ -68,7 +68,11 @@ export function farOf(st, t, ag) {
 
 export const reviewOwed = (t) => !!(t.review && t.review.fresh && t.review.verdict && t.review.verdict !== "ЗА" && t.review.reported === false);
 
+const activeMerge = t => t?.key && !t.verdict?.merged && jobList().find(j =>
+    j.task==="merge" && j.slot===t.key && ACTIVE.includes(j.status));
+
 export function readyStg(t, st) {
+    if (activeMerge(t)) return false;
     if (!t || !t.exists || t.kind === "orch" || t.readOnly || !t.ahead || t.behind > 0 || t.dirtyTracked)
         return false;
     if ((t.deps || []).some((d) => !d.merged))
@@ -101,7 +105,10 @@ export function noCodeText(t, ag) {
 }
 
 export function nextStep(t, st, ag, far) {
+    const merge=activeMerge(t);
+    if (merge) return {kind:"info",text:(merge.status==="running" ? "Идёт влив в staging" : "Влив в staging в очереди")+" · "+merge.id};
     if (ag?.pending) return { kind: "warn", text: "Агент ждёт вашего разрешения. Откройте запрос в чате слота." };
+    if (ag?.busy && ag.fixingReview) return { kind: "info", text: "Автор разбирает замечания ревью" };
     if (t.readOnly && t.exists) {
         if (ag?.busy) return { kind: "info", text: "Слот изучает код, ждём отчёт" };
         if (ag?.last?.ok === false) return { kind: "warn", text: "Разведка прервана. Подробности в чате слота" };
@@ -299,6 +306,7 @@ export function nextStep(t, st, ag, far) {
 export const trainHasWagonsLeft = (t) => !!t && !!t.train && (t.wagons || []).some((w) => w.state !== "staging");
 
 export function slotGroup(t, ag, next, ctx) {
+    if (activeMerge(t)) return "work";
     if (t.verdict && t.verdict.merged && !trainHasWagonsLeft(t))
         return "merged";
     const active = jobList().some((j) => j.tree === t.key && ACTIVE.includes(j.status));
@@ -306,7 +314,7 @@ export function slotGroup(t, ag, next, ctx) {
         return active ? "work" : "need";
     if (ag && ag.pending)
         return "need";
-    if (ctx.inbox.some((x) => x.tree === t.key && ["relay", "verify", "result", "slotstart", "ownerq"].includes(x.kind)))
+    if (ctx.inbox.some((x) => x.tree === t.key && ["relay", "verify", "slotstart", "ownerq"].includes(x.kind)))
         return "need";
     if (ctx.reqs.some((g) => g.tree === t.key && g.items.some((i) => i.status !== "ok" && i.status !== "run" && i.status !== "skip")))
         return "need";
@@ -314,6 +322,8 @@ export function slotGroup(t, ag, next, ctx) {
         return "need";
     if (active || (ag && ag.busy))
         return "work";
+    // Старый итог прогона остаётся во входящих, но не останавливает работающий поезд.
+    if (ctx.inbox.some(x => x.tree === t.key && x.kind === "result")) return "need";
     const tr = trainNow();
     if (tr && ["run", "green", "merging"].includes(tr.status) && (tr.keys || []).includes(t.key))
         return "train";

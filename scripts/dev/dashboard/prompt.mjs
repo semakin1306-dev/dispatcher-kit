@@ -4,8 +4,10 @@
 //
 // Правило: в постоянной части нет дат, меток слотов (ПN), sha и списков без сортировки — иначе начало подсказки «плавает» между
 // ходами, и рантайм не может переиспользовать уже прочитанное начало (prompt.test.mjs проверяет общий префикс).
+import { collectionHint } from "./review-cycle.mjs";
 import { EPIC_CLI, HOME, PROJECT, fwd } from "../slots.mjs"
 import { DATA, PORT } from "./config.mjs"
+import { firstReview } from "./review-focus.mjs"
 import { prompt } from "../prompts.mjs"
 
 /** Длина общего начала двух строк (для проверки «префикс не плавает»). */
@@ -41,10 +43,11 @@ export const RESULTS_MARK = "──────── ИТОГИ ─────
 export const RESULTS_MAX = 8000;
 export const RESULTS_BAD_MAX = 2000;
 
-export function resultsMessage({ lines = [], bad = [], hint = "", auto = false, source = "" }) {
+export function resultsMessage({ lines = [], bad = [], hint = "", auto = false, source = "", singleReview = false, hasReview = false }) {
   // Radio-шапка: кто поставил прогоны, если это не владелец. Без неё автоотчёт оркестратора читался как слово владельца.
   const src = auto && source ? "Источник: " + source + "." : ""
-  const msg = [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), src, RESULTS_RULES, DECISION_HELP, RESULTS_MARK, lines.join("\n"), ...bad, hint].filter(Boolean).join("\n\n")
+  const rules = singleReview ? [prompt("review-class"), prompt("results-review")] : [RESULTS_RULES, hasReview && prompt("review-class"), DECISION_HELP]
+  const msg = [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), src, ...rules, RESULTS_MARK, lines.join("\n"), ...bad, hint].filter(Boolean).join("\n\n")
   if (msg.length <= RESULTS_MAX)
     return msg
   return msg.slice(0, RESULTS_MAX) + "\n\n… (отчёт сокращён: полный лог — `node ~/scripts/dev/dash-log.mjs jNNNN`)"
@@ -63,17 +66,21 @@ export const FACTS_RULES_FULL = prompt("facts-rules", { tasks: taskHint(), epicC
 
 export const FACTS_RULES_SHORT = "Сверь слова слота со справкой; прогон ставь сам строкой «ПРОГНАТЬ ПN: задача=фильтр»; владельцу — только решения."
 
-export const REVIEW_RULES = prompt("review-rules")
+export const REVIEW_RULES = [prompt("review-rules"), prompt("review-format"), prompt("review-class"), prompt("review-group")].join("\n\n")
 
-export function reviewPrompt({ br, plan = "", prev = "", diff = null, references = "", phase = "" }) {
+export function reviewPrompt({ br, plan = "", prev = "", diff = null, references = "", phase = "", focus = null, correction = false }) {
   // Дифф даём готовым: ревьюер, ходивший по файлам сам, тратил ~95 шагов и 13 млн токенов на ревью (разбор 02.12.2026).
   const d = diff && (diff.stat || diff.patch)
-    ? "ДИФФ " + String(diff.what || "ветки против staging").toUpperCase() + " (готовый; по файлам сам не ходи):\n" + [diff.stat, "", diff.patch].filter(Boolean).join("\n")
+    ? "ДИФФ " + String(diff.what || "ветки против staging").toUpperCase() + " (точечно сверь с исходным контрактом):\n" + [diff.stat, "", diff.patch].filter(Boolean).join("\n")
     : "Диффа не нашлось: суди по файлам и правилам.";
   // Стабильные правила и план идут до переменных замечаний, кода и квитанций.
-  return [REVIEW_RULES, references, "ВЕТКА: " + br,
+  const first = !prev && !phase ? focus || firstReview([...(diff?.names || []), ...(diff?.parts || []).map(p=>p.file)],"",diff?.patch || "") : null
+  const rules = correction && phase && prev && diff?.patch
+    ? [prompt("review-recheck"), prompt("review-format"), prompt("review-group")].join("\n\n")
+    : REVIEW_RULES
+  return [rules, references, "ВЕТКА: " + br,
     plan ? "ПЛАН ВОЛНЫ:\n" + plan : "Плана волны не нашлось: суди по диффу и правилам.",
-    phase,
+    first?.text, first?.collection ? prompt("review-collection") : collectionHint(diff?.patch || ""), phase,
     prev ? "ПРОШЛЫЙ КРУГ РЕВЬЮ и ответ автора:\n" + prev : "", d].filter(Boolean).join("\n\n")
 }
 

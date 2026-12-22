@@ -109,6 +109,15 @@ describe("пустая ветка (нет ни коммитов, ни право
 });
 
 describe("закоммичена, проверки зелёные, не влита (П12)", () => {
+    test("слияние на staging видно на карточке своего поезда и исключает повтор",()=>{
+        const t=tree();
+        S.jobs=[job({id:"j88",tree:"orchestrator-staging",slot:KEY,task:"merge",status:"running"})];
+        const v=view(t,AUTO.committed);
+        assert.equal(v.next.text,"Идёт влив в staging · j88");
+        assert.equal(readyStg(t,v.st),false);
+        assert.equal(slotGroup(t,null,v.next,ctx()),"work");
+        assert.equal(view(tree({key:"other"}),AUTO.committed).next.act,"merge");
+    });
     test("«Можно вливать в staging», готова к staging, группа «нужен ты»", () => {
         const t = tree(), v = view(t, AUTO.committed);
         assert.equal(v.cur, "staging");
@@ -335,6 +344,17 @@ describe("упавший прогон и «нужен ты»", () => {
         const t = tree(), v0 = view(t, AUTO.committed);
         S.jobs = [job({ status: "fail", train: true })];
         assert.equal(nextStep(t, v0.st, null, v0.far).act, "merge");
+    });
+    test("автор отрабатывает ревью и поезд проверяется при старом итоге прогонов", () => {
+        const t = tree(), agent = {busy:true,fixingReview:true};
+        const inbox = [{tree:KEY,kind:"result"}];
+        const n = nextStep(t,[],agent,-1);
+        assert.match(n.text,/Автор разбирает замечания/);
+        assert.equal(slotGroup(t,agent,n,ctx({inbox})), "work");
+        assert.equal(slotGroup(t,{...agent,pending:1},n,ctx({inbox})), "need");
+        assert.equal(slotGroup(t,agent,n,ctx({inbox:[...inbox,{tree:KEY,kind:"ownerq"}]})), "need");
+        S.jobs = [job({status:"running",task:"review"})];
+        assert.equal(slotGroup(t,null,n,ctx({inbox})), "work");
     });
     test("«нужен ты»: просьба агента, вопрос владельцу, открытая просьба прогона, порядок вливов", () => {
         const t = tree(), info = { kind: "info", text: "x" };

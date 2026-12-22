@@ -157,6 +157,7 @@ test("разрешение удалённой песочницы огранич�
     const hook=({machine,task})=>machine==="worker" && task==="tests" ? run : null;
     const job={task:"tests"};
     assert.equal(isolatedRunner(job,"worker",hook),run);
+    assert.equal(isolatedRunner({...job,input:"local.spec"},"worker",({input})=>input==="local.spec" ? null : run),null);
     for(const key of ["local","unknown"]) assert.equal(isolatedRunner(job,key,hook),null);
     for(const changed of [{task:"build"},{remoteCmd:"override"},{pipeline:true},{splitParent:true},{runDir:"other"}])
         assert.equal(isolatedRunner({...job,...changed},"worker",hook),null);

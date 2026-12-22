@@ -60,3 +60,47 @@ test("один дефект со ссылками на соседние файл
     assert.match(cardText(cards[0]),/a.ts:1, b.ts:2/);
     assert.match(compactBlockers(cards,500),/b.ts:2 —|b.ts:2 дефект/);
 });
+
+test("карточка сохраняет сценарий и фильтр в обе стороны, чужая волна доказательством не служит",async()=>{
+    const {evidenceFor,authorEvidence}=await import("./review-findings.mjs")
+    const [f]=findingCards([{name:"A",verdict:"ВОПРОСЫ",text:"- a.ts:2 — нет поля ¦ открыть CSV ¦ задача=test=one"}],{id:"j9",endedAt:1})
+    assert.match(compactBlockers([f],150),/нет поля ¦ открыть CSV ¦ test=one/)
+    const j={id:"j10",tree:"a",task:"test",input:"one",endedAt:2,fpStart:"x",fpEnd:"x",factoryWave:"WV-0001",status:"ok"}
+    const evidence=jobs=>evidenceFor(f,{tree:"a"},{fp:"x",wagon:"WV-0001"},jobs).evidence
+    assert.equal(evidence([j]),"j10 ok")
+    f.check="задача=test one"
+    assert.equal(evidence([j]),"j10 ok")
+    for (const change of [{factoryWave:"WV-0002"},{input:"two"},{dry:true},{cancelled:true},{fpEnd:"other"}])
+        assert.notEqual(evidence([{...j,...change}]),"j10 ok")
+    const reply="rc-j9-10 другой пункт\nrc-j9-1 первый\nrc-j9-2 второй\nпрочее"
+    assert.equal(authorEvidence(reply,["rc-j9-1","rc-j9-2"]),"rc-j9-1 первый\nrc-j9-2 второй")
+})
+
+test("ответ закреплён за выданными ID и деревом, чужие и закрытые строки не попадают в журнал", async () => {
+    const {recordReviewReply} = await import("./review-findings.mjs");
+    const findings = [0,1,2].map(n => ({id:"rc-j5-"+n, severity:"blocking", status:n===2?"closed":"open"}));
+    const j = {tree:"a",task:"review",reported:true,review:{findings}};
+    const others = [{...j,tree:"b"},{...j,cancelled:true},{...j,reported:false}];
+    const report = "вводная\nrc-j5-10 чужое\nrc-j5-0 исправлено\nrc-j5-2 закрыто\nсекретный хвост";
+    assert.equal(recordReviewReply([...others,j],"a",findings.map(f=>f.id),report),1);
+    assert.equal(JSON.parse(JSON.stringify(j)).reviewReply,"rc-j5-0 исправлено");
+    assert.ok(others.every(x=>!x.reviewReply));
+    assert.equal(findings[0].status,"open");
+});
+
+test("уточнение прежнего ID оставляет один открытый пункт и оба сценария",async()=>{
+    const {reviewThreads}=await import("./review-findings.mjs");
+    const a={id:"rc-j1-0",jobId:"j1",file:"a.ts",line:2,status:"open",severity:"blocking",defect:"пропуск",reproduce:"пусто"};
+    const b={...a,id:"rc-j2-0",jobId:"j2",line:6,defect:"rc-j1-0 остаётся открытым. одинаковые названия",reproduce:"дубликат"};
+    const c={...b,id:"rc-j2-1",defect:"отсутствие другого поля"};
+    const rows=reviewThreads([a,b,c]);
+    assert.deepEqual(rows.map(f=>f.id),[a.id,c.id]);
+    assert.match(compactBlockers(rows,600),/одинаковые названия.*пропуск.*дубликат.*пусто/);
+    assert.deepEqual(reviewThreads(rows),rows);
+    const dotted = {...b,defect:"rc-j1-0. одинаковые названия"};
+    assert.deepEqual(reviewThreads([a,dotted,c]),rows);
+    for(const other of [{...dotted,file:"b.ts"},{...dotted,jobId:a.jobId},{...dotted,defect:"rc-j1-0."}])
+        assert.equal(reviewThreads([a,other]).length,2);
+    for(const other of [{...b,file:"b.ts"},{...b,defect:"см. rc-j1-0"},{...b,severity:"note"}])
+        assert.equal(reviewThreads([a,other]).length,2);
+});

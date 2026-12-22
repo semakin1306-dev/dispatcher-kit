@@ -169,7 +169,7 @@ export function runOnce({
                 throw Error("Команда Codex не подтверждает выбранную модель")
             const launch = rt.name === "codex" && readOnly ? fenced(spawnFn,{cwd,data:DATA,key:"once:"+model,readOnly,agent:true,reviewIdentity},logEvent) : spawnFn
             const env=onceEnv(rt,c.env)
-            if (resume && rt.name==="codex") {
+            if ((resume || captureSession) && rt.name==="codex") {
                 home=readOnly && factory("sandbox")
                     ? sandboxHome(DATA,"once:"+model,cwd,/^[a-f0-9]{64}$/.test(reviewIdentity) ? reviewIdentity : "")
                     : env.CODEX_HOME || path.join(env.HOME || os.homedir(),".codex")
@@ -210,8 +210,9 @@ export function runOnce({
                 try {
                     const usage=onceUsage(rt.name,raw)
                     const continued=home && resume===thread
-                    const proof=continued && await resumedUsage(home,{session:thread,usage,prompt,at:Date.now()})
-                    const accounting=proof ? {basis:"turn",calls:proof.calls,turnId:proof.turnId,total:usage,base:proof.base}
+                    const fresh=home && !resume && thread
+                    const proof=(continued || fresh) && await resumedUsage(home,{session:thread,usage,prompt,at:Date.now(),fresh:!!fresh})
+                    const accounting=proof ? {basis:fresh ? "first" : "turn",context:proof.context,calls:proof.calls,turnId:proof.turnId,total:usage,base:proof.base}
                         : continued ? {basis:"unverified",total:usage} : undefined
                     onUsage({runtime:rt.name,model,ok:code===0 && !timedOut && !!text.trim(),usage:proof?.usage || usage,...(accounting ? {accounting} : {})})
                 } catch { console.error("Не удалось записать расход разового вызова") }

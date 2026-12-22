@@ -1,3 +1,4 @@
+import { suiteBatches } from "./case-retry.mjs";
 // regress.mjs — регресс по тронутым путям: какие спеки задеты правкой, история спек и карантин нестабильных, автоповтор
 // упавших, красное самого staging (чужое красное слотом не считается). Работает на именах спек из разбора вывода; при
 // разборе только по коду возврата выключается сам.
@@ -25,7 +26,7 @@ import { git, stagingTreeSha, untrackedList } from "./git.mjs";
 import { addCard, ibId, saveInbox } from "./inbox.mjs";
 import { late, lateObject } from "./late.mjs";
 import { orchKey, viewEpic } from "./trees.mjs";
-import { TASKS, matchAny, stepOfTask } from "./tasks.mjs";
+import { PROJECT_HOOKS, TASKS, matchAny, stepOfTask } from "./tasks.mjs";
 import { parseTaskLog, specAware, specInput } from "./parsers.mjs";
 import { prompt } from "../prompts.mjs";
 
@@ -195,18 +196,18 @@ export const REGRESS_CHUNK = Number.isSafeInteger(chunk) && chunk > 0 ? chunk : 
 // Чтение всего дерева блокировало поток чата. Не более двух обходов сразу, одинаковые запросы делят обещание.
 const recentPlans = new Map(), pendingPlans = [];
 let scanning = 0;
-async function backgroundPlan(files, dir, expand) {
+export async function backgroundPlan(files, dir, expand, delta) {
     if (scanning >= 2) await new Promise(resolve => pendingPlans.push(resolve));
     else scanning++;
     try {
         return await new Promise((resolve,reject) => {
             const worker = new Worker(new URL("./impact-worker.mjs", import.meta.url), {
-                workerData: { files, dir, expand }, execArgv: [], env: { ...process.env, DASH_DRY: "1" },
+                workerData: { files, dir, expand, delta }, execArgv: [], env: { ...process.env, DASH_DRY: "1" },
             });
             const timer = setTimeout(() => {
-                reject(new Error("Расчёт регресса занял больше минуты"));
+                reject(new Error("Превышено время расчёта регресса"));
                 void worker.terminate();
-            }, 60000);
+            }, delta ? 150000 : 60000);
             worker.once("exit", () => clearTimeout(timer));
             worker.once("error", reject);
             worker.once("message", result => { clearTimeout(timer); resolve(result); });
@@ -666,7 +667,8 @@ export function autoRetry(job) {
             });
         return;
     }
-    runTask(job.tree, job.task, si.make(mine), "автоповтор упавших спек", { retryOf: job.id, targetMachine: job.targetMachine }).catch((e) => console.error("автоповтор:", e.message));
+    for (const batch of suiteBatches(job.task,mine,REGRESS_CHUNK,PROJECT_HOOKS.separateSpec))
+        runTask(job.tree, job.task, si.make(batch), "автоповтор упавших спек", { retryOf: job.id, targetMachine: job.targetMachine }).catch((e) => console.error("автоповтор:", e.message));
 }
 
 // ───────────────────────────── учёт по спекам ─────────────────────────────
@@ -733,6 +735,10 @@ export function redCarryOf(key, fp = "", { now = Date.now(), exceptJob = "" } = 
         if (fp && e.job.fpEnd === fp)
             continue;
         if (now - (e.job.endedAt || 0) > CARRY_MAX_AGE_MS || inheritedRed(e.job, e.spec))
+            continue;
+        // Старые журналы могут содержать диагностику вместо имени. Не расширяем
+        // фильтр Jest произвольной строкой из FAIL, сам провал остаётся в журнале.
+        if (PROJECT.tasks[e.fam]?.parser === "jest" && !SPEC_RE.test(sbase(e.spec)))
             continue;
         out.push({ spec: sbase(e.spec), fam: e.fam, job: e.job.id });
     }
@@ -812,7 +818,7 @@ export function namesOfInput(task, input) {
     return parts.length && parts.every((x) => SPEC_RE.test(x)) ? [...new Set(parts.map(sbase))] : null;
 }
 
-export function entrySuites(t, it, L, cur) {
+export function entrySuites(t, it, L, cur, proven) {
     let names = namesOfInput(it.task, it.input);
     if (!names) {
         const j = [...jobList()].reverse().find((k) => k.tree === t.key && ["ok", "fail"].includes(k.status) && jobCovers(k, { task: it.task, input: it.input || "" }) && SUITE_FAM[k.task]);
@@ -824,6 +830,8 @@ export function entrySuites(t, it, L, cur) {
         return null;
     const list = names.map((b) => {
         const e = L.get(b);
+        if (proven?.has(b) && (!e || e.ok))
+            return {spec:b, job:proven.get(b), st:"ok", reused:true};
         if (!e)
             return { spec: b, st: "unknown" };
         const fr = suiteFresh(t, e, cur);

@@ -36,6 +36,8 @@ export function createBudget(file, policy, notify = () => {}) {
             check(/^WV-\d+$/.test(wave) && number(n) && n > 0,"неверный предел волны")
         for (const [wave,id] of Object.entries(p.reviewAfter || {}))
             check(/^WV-\d+$/i.test(wave) && /^j\d+$/.test(id),"неверная точка продолжения ревью")
+        for (const [wave,id] of Object.entries(p.cleanReviewAfter || {}))
+            check(/^WV-\d+$/.test(wave) && p.reviewAfter?.[wave]===id && /^j\d+$/.test(id),"чистая сессия требует той же точки продолжения ревью")
     }
     const read = () => {
         if (!fs.existsSync(file)) return {version:1,rows:[]}
@@ -87,7 +89,7 @@ export function createBudget(file, policy, notify = () => {}) {
         const scope = wave ? all.filter(r=>r.wave===wave.toUpperCase()) : []
         const limit = policy.epics?.[epic]?.waveLimits?.[wave?.toUpperCase()] ?? p.wave
         const result = {epic:summary(all,p.epic),orch:summary(all.filter(r=>r.kind==="orch"),p.orchLimit),wave:wave ? summary(scope,limit) : null,
-            turns:scope.filter(r=>r.kind==="turn").length,maxTurns:p.turns}
+            turns:scope.filter(r=>r.kind==="turn" && !r.unsent).length,maxTurns:p.turns}
         if (wave) {
             const w=wave.toUpperCase(), at=p.reviewAfter?.[w]
             const used=scope.filter(r=>r.kind==="review" && r.resumed===at)
@@ -95,7 +97,7 @@ export function createBudget(file, policy, notify = () => {}) {
             const available=Math.max(0,Math.min(result.wave.remaining,result.epic.remaining-protectedOther))
             const need=reviewNeed(p,rows,epic,w)
             const capped=at ? used.length>0 : (!!p.finishWaves?.includes(w) || !!p.reviewCalls?.[w]) && used.length>=(p.reviewCalls?.[w] ?? 2)
-            result.review={need,available,protectedOther,capped,blocked:!!(capped || result.epic.unknown || available<need)}
+            result.review={need,fullNeed:reviewNeed(p,rows,epic,w,false),available,protectedOther,capped,blocked:!!(capped || result.epic.unknown || available<need)}
         }
         return result
     }
@@ -119,7 +121,7 @@ export function createBudget(file, policy, notify = () => {}) {
         }
         return {own,other}
     }
-    function reserve({epic,wave="",key,kind="turn",chars=0,context=0,delta=false,model="",session=""}) {
+    function reserve({epic,wave="",key,kind="turn",chars=0,context=0,delta=false,model="",session="",repair=false}) {
         check(epic && key,"не удалось определить эпик")
         wave = wave.toUpperCase()
         const p = config(epic)
@@ -139,7 +141,11 @@ export function createBudget(file, policy, notify = () => {}) {
             if (kind==="review" && !resumed && (p.finishWaves?.includes(wave) || p.reviewCalls?.[wave]))
                 check(rows.filter(r=>r.epic===epic && r.wave===wave && r.kind==="review").length<(p.reviewCalls?.[wave] ?? 2),
                     p.reviewCalls?.[wave] ? "лимит вызовов ревью исчерпан" : "два вызова ревью использованы")
-            const recent=rows.filter(r=>r.epic===epic && r.key===key && r.kind===kind && r.state==="paid").slice(-3)
+            // Первый обход репозитория не предсказывает стоимость адресной правки.
+            // Размер сессии и запроса всё равно проверяется целиком ниже.
+            const fix=kind==="turn" && repair && !!wave
+            const recent=rows.filter(r=>r.epic===epic && r.key===key && r.kind===kind && r.state==="paid" && !r.unsent &&
+                (!fix || r.repair && r.wave===wave)).slice(-3)
             const estimate=kind==="review" ? reviewNeed(p,rows,epic,wave,delta,sessionTag(key,model,session)) : Math.max(floor,...recent.map(r=>Math.ceil(r.amount*1.1)))
             const amount=Math.max(estimate,coldStart(context,chars))
             for (const [label,b] of [["эпик",s.epic],["волна",s.wave],["оркестратор",kind==="orch" && s.orch]]) {
@@ -150,6 +156,7 @@ export function createBudget(file, policy, notify = () => {}) {
             }
             check(kind!=="turn" || !wave || s.turns<p.turns,"исчерпан предел ходов волны")
             const r={id,epic,wave,key,kind,resumed,at:Date.now(),state:"held",amount}
+            if (fix) r.repair=true
             rows.push(r)
             return r
         })
@@ -186,6 +193,7 @@ export function createBudget(file, policy, notify = () => {}) {
                     check(r?.state==="held","резерв не найден")
                     r.state=n===null ? "unknown" : "paid"
                     if (n!==null) r.amount=n
+                    if (kind==="turn" && n===0 && accounting?.basis==="unsent") r.unsent=true
                     if (accounting?.basis==="unverified") r.unverified=true
                     if (delta && kind==="review" && runtime==="codex" && accounting?.basis==="turn" && n>0) r.verifiedDelta=true
                 })

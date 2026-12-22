@@ -107,7 +107,7 @@ flowchart LR
 | Что висит после выката: выполнено / ждёт / упало / устарело | `stand-status` | `postdeploy-status.mjs` |
 | Какие скрипты выполнить и чем закрыть карточку | `stand-status` | `postdeploy-run.mjs <id>` |
 | Вся цепочка сидов стенда после выката | `stand-status` | `seed-stand.mjs [--reset]` |
-| Где ревью, сколько идёт, чем кончилось | `review-status` | `review-status.mjs` |
+| Где ревью, сколько стоили повторы в токенах, чем закончилось | `review-status` | `review-status.mjs` |
 | Что где застряло: поезда, слоты, ревью, приёмка, выкат | `dispatcher-status` | `dispatcher-status.mjs` |
 | Можно ли катить прод | `release-readiness` | `release-readiness.mjs` |
 | Что красное в прогоне и кому чинить | `red-work` | `red-work.mjs` |
@@ -145,7 +145,7 @@ flowchart LR
 Своё у вашей установки живёт только здесь:
 
 - `dispatcher.project.json` — конфиг проекта;
-- `dispatcher.project.mjs` — необязательная код-надстройка: то, что не выразить конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput`, `checkScopes`, `sandboxProfile`, `remoteSandbox`, `reviewReferences`, `proofInputs`, `buildReady`, `previewDependencies`, `reviewFixture` (описания — в [рецептах](docs/recipes/README.md));
+- `dispatcher.project.mjs` — необязательная код-надстройка: то, что не выразить конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput`, `checkScopes`, `sandboxProfile`, `remoteSandbox`, `reviewReferences`, `proofInputs`, `buildReady`, `previewDependencies`, `reviewFixture`, `regressionDelta`, `retryCase`, `separateSpec` (описания — в [рецептах](docs/recipes/README.md));
 - папка `project/` — ответы настройки и всё прочее своё.
 
 Все три закрыты `.gitignore`. Код диспетчерской под проект не правится — поэтому её можно обновлять обычным `git pull`. После обновления — `node setup.mjs doctor`.

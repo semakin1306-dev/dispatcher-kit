@@ -274,3 +274,34 @@ test("после чистого пакета продолжаем общую с�
   assert.equal(lost.ok,false)
   assert.equal(attempts,1)
 })
+
+test("старые перерасходы не лишают новую сессию возможности использовать кэш",async()=>{
+    const {expensiveResume}=await import("./review-session.mjs");
+    const a={type:"agent.service",runtime:"codex",key:"k",purpose:"review-A",wave:"w",model:"m",ok:true,measured:true,continued:false,in:120,cr:20,jobId:"1"};
+    const b={...a,continued:true,in:150,jobId:"2"}, c={...a,clean:true,jobId:"3"};
+    const d={...b,jobId:"4"}, e={...c,jobId:"5"};
+    const who={tree:"k",role:"A",model:"m",wave:"w",jobId:"5"};
+    assert.equal(expensiveResume([a,b,c,d,e],who),false);
+    assert.equal(expensiveResume([a,b,c,d],{...who,jobId:"4"}),true);
+    assert.equal(expensiveResume([a,b,c,{...d,wave:"z"},e],who),false);
+    assert.equal(expensiveResume([a,b,c,{...d,cr:60},e],who),false);
+});
+
+test("прогноз выбирает чистую разницу до вызова, не пробуя длинный сеанс",async()=>{
+    let calls=0, stats, ready=false
+    const result=await audit({data,identity:"forecast",snapshot:"cold",runtime:"codex",parts,risky:true,
+        previous:{id:"old"},render:s=>"Полный снимок "+s,
+        delta:async()=>{ready=true;return "Вердикт, ответ автора и разница"},
+        preferClean:()=>ready,progress:()=>{},cancelled:()=>false,remember:(id,s)=>{stats=s},
+        run:async(s,id,clean)=>{
+            calls++
+            assert.equal(id,undefined)
+            assert.equal(clean,true)
+            assert.match(s,/Вердикт, ответ автора и разница/)
+            assert.doesNotMatch(s,/Полный снимок/)
+            return {...answer(s),sessionId:"new"}
+        }})
+    assert.equal(result.ok,true)
+    assert.equal(calls,1)
+    assert.equal(stats.clean,true)
+})

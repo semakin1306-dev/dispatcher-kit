@@ -250,8 +250,53 @@ test("внутренние старты слотов разделяют роль
   const shared = a.slice(0,a.indexOf("ОКРУЖЕНИЕ ПАПКИ."))
   assert.ok(shared.includes(prompt("slot-system")) && b.startsWith(shared), "номер слота не разбивает общую часть")
   assert.ok(first && second && first !== second)
+  for (const task of [first,second]) assert.match(task,/набор разрешённых полей целиком/)
   assert.ok(!first.includes(personaTail))
   assert.ok(A.genSlotPrompt("wv-g1").includes(personaTail))
   assert.equal(A.slotFileTask(personaTail+"\n\n=====\nЗАДАЧА СЛОТА\n=====\n\nМоя задача"), "Моя задача")
   assert.equal(A.slotFileTask("Своя роль\nМоя задача"), "Своя роль\nМоя задача")
+})
+
+test("ревью сопоставляет контракт с источником и разрешает его точечное чтение",()=>{
+  for (const prev of ["","исправление"]) {
+    const text=P.reviewPrompt({br:"slot",prev,diff:{patch:"+field"}})
+    assert.doesNotMatch(text,/по файлам сам не ходи/i)
+    assert.match(text,/сопоставь поля в обе стороны/)
+    assert.match(text,/обязательно сверь его с исходной реализацией/)
+    assert.match(text,/Не запускай git diff/)
+  }
+})
+
+test("подсказки первого прохода не раздувают ответы по ID или перепроверку с новым планом",()=>{
+  const diff={names:["api/roles.ts","tests/negative.spec.ts"],patch:"+field"}
+  const first=P.reviewPrompt({br:"slot",diff})
+  assert.match(first,/оставит тест зелёным/)
+  assert.match(first,/получателя/)
+  assert.match(first,/Прочти старую запись/)
+  assert.match(first,/ноль отдельно в действующем и соседнем поле/)
+  for(const opt of [{prev:"rc-j5-2"},{phase:"перепроверка"}]) {
+    const next=P.reviewPrompt({br:"slot",diff,...opt})
+    assert.doesNotMatch(next,/оставит тест зелёным/)
+    assert.match(next,/\+field/)
+  }
+})
+
+test("автор и ревьюер проверяют весь класс, обычный отчёт не растёт", async()=>{
+  const rule=prompt("review-class")
+  assert.match(rule,/каждого применимого поля/)
+  assert.match(rule,/включая импорт/)
+  assert.match(rule,/целое и дробь/)
+  const group=prompt("review-group")
+  const {followup}=await import("./dashboard/review-session.mjs")
+  for (const msg of [P.reviewPrompt({br:"slot"}),P.reviewPrompt({br:"slot",prev:"id",phase:"повтор"}),
+      followup({files:[]},[],"","замечания",500)]) {
+    assert.equal(msg.split(rule).length,2)
+    assert.ok(msg.includes(group))
+  }
+  const ids=["rc-j11-0","rc-j11-1","rc-j11-2"]
+  const author=P.resultsMessage({singleReview:true,bad:[ids.join(" ")+"x".repeat(3400)]})
+  assert.ok(author.includes(rule) && author.includes(ids.join(" ")))
+  assert.match(author,/отличающийся случай/)
+  assert.ok(P.resultsMessage({hasReview:true}).includes(rule))
+  assert.ok(!P.resultsMessage({}).includes(rule))
 })

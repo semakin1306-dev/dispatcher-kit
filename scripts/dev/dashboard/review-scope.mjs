@@ -6,7 +6,8 @@ import { git } from "./git.mjs";
 import { digest } from "./review-session.mjs";
 
 const auditRules = digest(fs.readFileSync(new URL("../prompts/audit-packet.md",import.meta.url)));
-const rules = digest(fs.readFileSync(new URL("../prompts/review-rules.md", import.meta.url)));
+const rules = digest(["review-rules","review-format","review-class","review-group","review-recheck"]
+    .map(name => fs.readFileSync(new URL("../prompts/"+name+".md",import.meta.url),"utf8")).join("\n"));
 export function belongsToWave(j, t) {
     if (j.tree !== t.key || j.task !== "review") return false;
     const wave = t.wagon || t.wave;

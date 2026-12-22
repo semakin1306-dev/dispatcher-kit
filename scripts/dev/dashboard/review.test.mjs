@@ -517,3 +517,26 @@ test("автопоезд учитывает предварительно зад�
     assert.equal(R.reviewCapped("a",jobs.slice(0,2),t,{reviewCalls:{"WV-0002":3}}),true);
     assert.equal(R.reviewCapped("a",jobs.slice(0,2),t,{...policy,reviewAfter:{"WV-0001":"j1"}}),true);
 })
+
+test("правила перепроверки выбираются только по однозначным заголовкам Git",()=>{
+    const patch="diff --git a/a.ts b/a.ts\n+diff --git a/fake b/fake\ndiff --git a/test/b.ts b/test/b.ts"
+    assert.deepEqual(R.deltaRuleFiles(patch),["a.ts","test/b.ts"])
+    assert.equal(R.deltaRuleFiles(patch+"\ndiff --git a/old b/new"),null)
+    assert.equal(R.deltaRuleFiles("diff --git a/with space b/with space"),null)
+    assert.equal(R.deltaRuleFiles(""),null)
+})
+
+test("подтверждение одного примера не закрывает ID с оставшимся дефектом", async () => {
+    const {findingCards,reviewThreads} = await import("./review-findings.mjs");
+    const id = "rc-j1-0";
+    const original = {id,jobId:"j1",file:"a.ts",line:1,defect:"пропуск",reproduce:"строка",status:"open",severity:"blocking"};
+    const vote = {verdict:"ВОПРОСЫ",text:"- a.ts:2 — rc-j1-0 сохраняется для нуля ¦ ноль ¦ unit\nПРОВЕРЕНО rc-j1-0 строка обработана"};
+    const cards = findingCards([vote],{id:"j2"});
+    assert.deepEqual(R.unchecked([id],[vote],cards),[id]);
+    const [item,...rest] = reviewThreads([original,...cards]);
+    assert.deepEqual(rest,[]);
+    assert.equal(item.id,id);
+    assert.equal(item.reproduce,"ноль / строка");
+    assert.deepEqual(R.unchecked([id],[vote],[{...cards[0],severity:"note"}]),[]);
+    assert.deepEqual(R.unchecked([id],[vote],[{...cards[0],defect:"см. rc-j1-0"}]),[]);
+});

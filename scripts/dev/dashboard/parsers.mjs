@@ -20,7 +20,7 @@ export const PRESETS = {
   "exit-code": null,
   jest: {
     pass: [new RegExp(String.raw`^\s*PASS\s+(\S.*?)${JEST_TAIL}\s*$`)],
-    fail: [new RegExp(String.raw`^\s*FAIL\s+(\S.*?)${JEST_TAIL}\s*$`)],
+    fail: [new RegExp(String.raw`^\s*FAIL\s+(\S.*?)(?: > спека висит: нет итога \d+(?:[.,]\d+)? мин)?${JEST_TAIL}\s*$`)],
     totals: [/^\s*(?:Tests|Test Suites|Snapshots):\s/],
     names: [/^\s*●\s+(.+?)\s*$/],
   },

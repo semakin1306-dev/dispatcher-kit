@@ -37,7 +37,7 @@ function parse(text,id,n) {
   return {vote,marks,body:body.join("\n")}
 }
 
-export async function audit({data,identity,snapshot,parts,risky,fast,render,run,progress,force,cancelled,runtime,previous,delta,remember,clean=false}) {
+export async function audit({data,identity,snapshot,parts,risky,fast,render,run,progress,force,cancelled,runtime,previous,delta,remember,clean=false,preferClean}) {
   // В Codex передаём связанные изменения вместе, чтобы ревьюер видел и реализацию, и её тесты.
   const checks = axes.slice(0,risky ? 12 : fast ? 4 : 8)
   const codex = runtime === "codex"
@@ -70,7 +70,7 @@ export async function audit({data,identity,snapshot,parts,risky,fast,render,run,
       const single = runtime === "codex" && chunks.length === 1
       const next = single && eligible ? (joined ? compact : await delta()) : null
       const resume = next && next.length < base.length ? previous : null
-      const isolated = !!resume && clean
+      const isolated = !!resume && (clean || !!preferClean?.())
       const r = isolated ? await run(next+tail,undefined,true) : await reviewRound({previous:resume,full:input,next:next+tail,run,cancelled,allowReset:!joined})
       if (!r.ok || cancelled()) return {...r,ok:false,text:""}
       if (factory("redact")) r.text = mask(r.text)

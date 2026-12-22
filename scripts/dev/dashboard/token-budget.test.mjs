@@ -222,3 +222,56 @@ test("после короткого ответа резерв покрывает
     }
     assert.equal(book.status(a.epic,a.wave).epic.spent,171448)
 })
+
+test("исправление не наследует расход разведки, повтор учитывает прошлые правки и контекст",t=>{
+    const {book}=setup(t,{...limits,wave:315000,epic:1050000,review:90000,turn:40000,turns:5,
+        epics:{demo:{finishWaves:["WV-0001","WV-0002","WV-0003","WV-0004"]}}})
+    book.reserve(a).finish("codex",{in:133595,out:0})
+    const fix={...a,repair:true}
+    assert.throws(()=>book.reserve(a),/волна/)
+    assert.throws(()=>book.reserve({...fix,context:110000}),/волна/)
+    const first=book.reserve(fix)
+    assert.equal(first.amount,40000)
+    first.finish("codex",{in:42000,out:0})
+    const second=book.reserve(fix)
+    assert.equal(second.amount,46201)
+    assert.equal(second.progress("codex",{in:47000,out:0}),true)
+    second.finish("codex",{in:47000,out:0})
+    assert.throws(()=>book.reserve(fix),/волна/)
+    assert.equal(book.reserve({...a,kind:"review"}).amount,90000)
+})
+
+test("отказ до отправки сохраняет ход, фактический нулевой ответ и неизвестный расход занимают ход",t=>{
+    const {book,create}=setup(t,{...limits,turns:1})
+    book.reserve({...a,kind:"turn"}).finish("codex",{in:0,out:0},{basis:"unsent"})
+    const next=create()
+    assert.equal(next.status(a.epic,a.wave).turns,0)
+    next.reserve({...a,kind:"turn"}).finish("codex",{in:0,out:0})
+    assert.equal(next.status(a.epic,a.wave).turns,1)
+    assert.throws(()=>next.reserve({...a,kind:"turn"}),/ходов/)
+    next.reserve({...b,kind:"turn"}).finish("codex",null)
+    assert.equal(next.status(b.epic,b.wave).turns,1)
+})
+
+test("продолжение учитывает всю историю, чистый запрос проходит с прежним лимитом", t=>{
+    const {book}=setup(t)
+    const review={...a,kind:"review",chars:8000,model:"demo"}
+    const b=book.status(a.epic,a.wave).review
+    assert.equal(b.fullNeed,limits.review)
+    assert.throws(()=>book.reserve({...review,session:"test",delta:true,context:116000}),/124096/)
+    assert.equal(book.status(a.epic,a.wave).epic.reserved,0)
+    const fresh=book.reserve(review)
+    assert.equal(book.status(a.epic,a.wave).epic.reserved,b.fullNeed)
+    fresh.finish("codex",{in:44000,out:1000})
+    assert.equal(book.status(a.epic,a.wave).epic.spent,45000)
+})
+
+test("чистый контекст привязан к одному разрешённому повтору", t=>{
+    const policy={reviewAfter:{"WV-0001":"j11"},cleanReviewAfter:{"WV-0001":"j11"}}
+    const {book}=setup(t,{...limits,epics:{demo:policy}})
+    const review={...a,kind:"review"}
+    book.reserve(review).finish("codex",{in:10000,out:1000})
+    assert.throws(()=>book.reserve(review),/уже использован/)
+    const stale={...policy,reviewAfter:{"WV-0001":"j12"}}
+    assert.throws(()=>setup(t,{...limits,epics:{demo:stale}}),/той же точки/)
+})

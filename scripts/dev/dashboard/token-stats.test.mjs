@@ -1,10 +1,24 @@
 // token-stats.test.mjs — сводка токенов по слоту за окно: сумма, контекст на ход, отбор по времени.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TOKEN_WINDOW_DAYS, shortTokens, tokenStatsOf } from "./token-stats.mjs";
+import { TOKEN_WINDOW_DAYS, shortTokens, tokenStatsOf, tokenParts } from "./token-stats.mjs";
+import { charge } from "./token-budget.mjs";
 
 const now = 1_800_000_000_000;
 const ev = (key, at, x) => ({ type: "agent.turn", key, at, ...x });
+
+test("разбор исключений — оба формата кеша дают одинаковую статистику и расход бюджета", () => {
+    for (const fields of [{cr:70,cw:5},{cacheRead:70,cacheWrite:5},{cacheRead:70,cacheWrite:5,cr:0,cw:0}]) {
+        const e = {type:"agent.service",key:"orch",purpose:"orch-exception",at:now,measured:true,runtime:"codex",in:100,out:10,...fields};
+        const p = tokenParts(e);
+        assert.deepEqual(p,{in:25,out:10,cr:70,cw:5,tokens:110});
+        const {total} = tokenStatsOf([e],now);
+        assert.equal(total.in + total.out + total.cw,charge(e.runtime,e));
+        assert.equal(total.tokens,110);
+        assert.equal(total.cr,70);
+    }
+    assert.deepEqual(tokenParts({runtime:"opencode",in:25,out:10,cacheRead:70,cacheWrite:5}),{in:25,out:10,cr:70,cw:5,tokens:110});
+});
 
 test("сумма и контекст по слоту, чужие события и старое окно — мимо", () => {
     const s = tokenStatsOf([

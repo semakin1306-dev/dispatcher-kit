@@ -21,6 +21,7 @@ import { scenario } from "./dashboard/efficiency.mjs";
 import { scenarioSource } from "./dashboard/accept-scenario.mjs";
 import { inspectChecklist } from "./dashboard/accept-rules.mjs";
 import { planIsStub } from "./dashboard/slot-rules.mjs";
+import { expandScope, saveScope } from "./dashboard/plan-scope.mjs";
 import { waveBlock, waveChecks } from "./dashboard/wave-manifest.mjs";
 import fs from "node:fs";
 import { allowWagonRepair } from "./hooks/commit-msg.mjs";
@@ -886,6 +887,8 @@ else if (cmd === "presets") {
             if (!/^```dispatcher-(wave|checks)/m.test(source)) die("нет блока проверок волны");
             const list = waveChecks(source, wave, PROJECT.tasks, s0.presets || [],
                 wagonOf ? wagonOf.z.trainArea : s0.area, wagonOf ? wagonOf.w.after : s0.after, true);
+            const scope = expandScope(source,wave,PROJECT,wagonOf ? wagonOf.z.trainArea : s0.area);
+            for (const dep of scope.added) console.log(wave + " · зависимость " + dep.file + " → " + dep.add + " · " + dep.reason);
             if (flag("--dry-run") && !s0.readOnly) {
                 const hints = [];
                 if (planIsStub(source)) hints.push("Заполните источник и описание текущего поведения");
@@ -904,6 +907,7 @@ else if (cmd === "presets") {
                 for (const hint of hints) console.log(wave + " · подсказка · " + hint);
             }
             if (!flag("--dry-run")) {
+                saveScope(val("--plan"), source, scope, wave);
                 s0.presets = list;
                 saveEpics(reg);
             }

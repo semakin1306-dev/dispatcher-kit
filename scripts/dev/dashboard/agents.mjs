@@ -1,3 +1,4 @@
+import { engineerBusy } from "./orch-exception.mjs"
 import { manualOrch, orchRequest } from "./settings.mjs";
 import { budget, reserveBudget } from "./service-usage.mjs"
 import {prepareSessions} from "./orch-start.mjs"
@@ -1010,8 +1011,8 @@ function turnEnded(a, ev) {
       a.savingMemory = codeFp(a.cwd,true).then(fp => remember(DATA,{...scope,fp},factory("redact") ? mask(text) : text)).catch(e => console.error("Память слота:",e.message))
     }
     const u = ev.usage || {}
-    if (ev.ok && a.turnKind === "results" && a.turnFindingIds?.length && !DRY) {
-      const report = reportBlockOf(text)
+    if (ev.ok && ["results","owner"].includes(a.turnKind) && a.turnFindingIds?.length && !DRY) {
+      const report = reportBlockOf(text) || text
       const matched = recordReviewReply(jobList().filter(j => a.turnResultJobs?.includes(j.id)), a.key, a.turnFindingIds, factory("redact") ? mask(report) : report)
       if (matched) saveReviewReply()
       logEvent("review.reply", {key:a.key, wave:a.turnWave, matched, expected:a.turnFindingIds.length})
@@ -1336,6 +1337,7 @@ export async function ensureAgent(key, model = "", discussion = false, clean = f
  * Пока процесс запускается, сообщение ждёт в очереди; порядок сообщений сохраняется.
  */
 export function agentSend(a, text) {
+  if (engineerBusy(a.key)) throw Error("Оркестратор разбирает исключение")
   // 04.12: пауза эпика — агенту не уходит ни слово (в том числе пинг автоподогрева). Сообщение — это ход, а ход и есть работа.
   const pauseWhy = pauseRefusalFor(a.key, "ход агента"); if (pauseWhy) throw new Error(pauseWhy)
   if (a.dead || (!a.rt && !a.ready)) throw new Error("агент не запущен")
@@ -1373,7 +1375,7 @@ export function stopAgent(a, why = "") {
 }
 
 /** Сообщение агенту от человека (или от окна диспетчерской: owner:false, by:"dispatcher"). Агент поднимается при надобности. */
-export async function sendUserText(key, text, { by = "", owner = true, model = "", operationId } = {}) {
+export async function sendUserText(key, text, { by = "", owner = true, model = "", operationId, findingIds, resultJobs } = {}) {
   if (manualOrch() && isOrch(key) && !owner) throw Error("Служебное сообщение осталось в диспетчерской")
   let a = agents.get(key)
   if (!a || a.dead) a = await ensureAgent(key, model, false, manualOrch() && isOrch(key))
@@ -1382,7 +1384,7 @@ export async function sendUserText(key, text, { by = "", owner = true, model = "
     a = await rotateSlotIfDue(a)
   }
   await a.rt?.sessionReady?.()
-  deliver(a, text, owner ? "owner" : "user", { owner, by, operationId })
+  deliver(a, text, owner ? "owner" : "user", { owner, by, operationId, findingIds, resultJobs })
   return a
 }
 
@@ -1673,6 +1675,7 @@ function settleBudget(a,usage,accounting) {
   catch(e) { push(a,{id:"budget-"+a.rev,t:"status",bad:true,text:e.message}) }
 }
 export function deliver(a, msg, kind = "msg", opt = {}) {
+  if (engineerBusy(a.key)) throw Error("Оркестратор разбирает исключение")
   if (isOrch(a.key) && manualOrch() && !orchRequest(kind,opt)) {
     logEvent("orch.blocked",{key:a.key,kind,reason:opt.reason || kind})
     throw Error("Служебные вызовы отключены. Чат доступен по прямому запросу")
@@ -1743,7 +1746,7 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   const by = opt.by !== undefined ? opt.by : opt.owner ? "auto-owner" : ""
   try {
     if (budget && a.resumed && !a.contextBefore) throw Error("Нет размера продолженной сессии, нужен чистый контекст")
-    a.tokenHold = reserveBudget(a.key,a.turnWave || a.targetWave,isOrch(a.key) ? "orch":"turn",msg.length,a.contextBefore,false,"","",kind==="results")
+    a.tokenHold = reserveBudget(a.key,a.turnWave || a.targetWave,isOrch(a.key) ? "orch":"turn",msg.length,a.contextBefore,false,"","",kind==="results",opt.operationId,opt.reason==="wagon")
   } catch (e) {
     Object.assign(a,previous)
     push(a,{id:"budget-"+a.rev,t:"status",bad:true,text:e.message})

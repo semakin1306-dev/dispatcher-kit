@@ -108,3 +108,12 @@ test("В шапке и у раннеров одинаковые итоги дл�
         assert.match(title,/нет места/);
     }
 });
+test("независимая удалённая база не ждёт локальную, но учитывает память отправителя", () => {
+    let gb = 10;
+    const g = launchLimits({local}, {freeGB:()=>gb, probe:()=>{}});
+    assert.match(g.wait("db"), /БД/);
+    assert.equal(g.wait("db", {isolatedRemote:true}), "");
+    assert.match(g.wait("db"), /БД/);
+    gb = 2;
+    assert.match(g.wait("db", {isolatedRemote:true}), /память/);
+});

@@ -1,3 +1,8 @@
+import { budget as tokenBudget } from "./service-usage.mjs";
+import { dependencyCycle, issueBarrier } from "./completion.mjs";
+import { factory } from "../factory.mjs";
+import { checkProofPlan } from "./evidence.mjs";
+import { expandScope, saveScope } from "./plan-scope.mjs";
 import { scenarioSource } from "./accept-scenario.mjs";
 import { readFileSync } from "node:fs";
 import { PROJECT } from "../slots.mjs";
@@ -198,6 +203,15 @@ export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
     }
     if (drainState()) return {ok:false, why:"диспетчерская готовится к перезапуску"};
     if (t.head && t.head !== wave) return {ok:false, why:"очередь изменилась, первый вагон " + t.head};
+    const cycle=dependencyCycle({...t,wagon:wave},snapNow()?.trees);
+    if (cycle.length) return {ok:false,why:"Цикл зависимостей "+cycle.join(" → ")};
+    const wait=t.wagons?.find(w=>w.wave===wave && w.state==="wait")?.waitFor;
+    if (wait?.length) return {ok:false,why:"Сначала нужны "+wait.join(", ")};
+    if (tokenBudget && t.epic && !DRY) {
+        const policy=tokenBudget.config(t.epic);
+        const why=issueBarrier(tokenBudget.status(t.epic,wave),policy.turn);
+        if (why) return {ok:false,why};
+    }
     if (rec(t.key).issued === wave) return {ok:false, why:"вагон уже выдан"};
     if (issuing.has(t.key) || slotStarting(t.key))
         return { ok: false, why: "вагон уже выдаётся" };
@@ -243,7 +257,9 @@ export async function issueWagon(t, wave, { by = "автопоезд" } = {}) {
             try {
                 const source = readFileSync(plan, "utf8");
                 presets = waveChecks(source, wave, PROJECT.tasks, presets, x?.trainArea, reg.after);
+                if (factory("proof")) checkProofPlan(source,wave,presets);
                 if (PROJECT.accept?.specGlob) scenario = scenarioSource(source, wave);
+                saveScope(plan, source, expandScope(source, wave, PROJECT, x?.trainArea), wave);
             } catch (e) { return { ok:false, why: "План " + wave + " — " + e.message.slice(0, 180) }; }
         }
         return await dispatchWagon(t.key, wave, presets, by, async () => {

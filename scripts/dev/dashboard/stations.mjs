@@ -1,3 +1,5 @@
+import { saveRegression } from "./regression-checkpoint.mjs";
+import { returnedProof } from "./review-return.mjs";
 import { syncedReview } from "./synced-review.mjs";
 import { scopeCheck } from "./audit-tree.mjs";
 import { manualOrch } from "./settings.mjs";
@@ -75,7 +77,7 @@ import {
 import { parseTaskLog } from "./parsers.mjs";
 import { PRESETS, TREES, epicOfKey, isOrch, orchOfKey, trainWaveOf, treeByKey } from "./trees.mjs";
 import { earlyState } from "./early-checks.mjs";
-import { TASKS, buildHow, buildNeed } from "./tasks.mjs";
+import { PROJECT_HOOKS, TASKS, buildHow, buildNeed } from "./tasks.mjs";
 import { autoChain, frozenAfterCommit } from "./autochain.mjs";
 import { applyTrain } from "./trains.mjs";
 import { enabled } from "./modules.mjs";
@@ -717,6 +719,8 @@ export async function withStages(t, merges) {
             const red = gs.find((j, i) => gst[i] === "fail");
             if (t.verdict.guards === "fail" && red) {
                 t.verdict.gfailJob = red.id;
+                // Сторож простоя может очистить историю шагов. Стабильное падение всё равно требует правки.
+                t.verdict.guardFailedAt = !red.infra && !red.envFail && red.fpStart === red.fpEnd ? red.fpEnd : "";
                 t.verdict.gfail = "гарды красные на этом коде (" + red.id + "): " + String(red.summary || "").replace(/\s+/g, " ").slice(0, 220);
             }
         }
@@ -783,7 +787,7 @@ export async function withStages(t, merges) {
             const prior = reuse.get(it);
             if (prior && st !== "run" && st !== "fail" && !(j?.fpEnd === t.fp && j.fpStart === t.fp))
                 return {...it,label:(TASKS[it.task] || {}).label || it.task,status:"ok",jobId:prior[0],reused:prior.join(", "),
-                    base:"Тесты прошли на снимке ревью ("+prior+"). Правка их не затрагивает."};
+                    base:"Тесты прошли на проверенном снимке ("+prior+"). Правка их не затрагивает."};
             if (SUITE_FAM[it.task]) {
                 const es = entrySuites(t, it, L, cur, byTask.get(it.task));
                 if (es) {
@@ -798,6 +802,9 @@ export async function withStages(t, merges) {
         });
         const rs = t.regress.map((x) => (x.status === "inherited" ? "ok" : x.status));
         t.verdict.regress = !rs.length ? "notneeded" : rs.includes("fail") ? "fail" : rs.every((x) => x === "ok") ? "green" : rs.includes("run") ? "run" : rs.includes("none") ? "none" : "stale";
+        if (!DRY && factory("proof") && readyForReuse && PROJECT_HOOKS.regressionDelta) {
+            saveRegression(DATA,t,base?.out,jobList()).catch(e=>console.warn("Не сохранился снимок регресса",t.key,e.message));
+        }
         t.verdict.rnote =
             t.verdict.regress === "fail"
                 ? "регресс красный: " +
@@ -858,6 +865,8 @@ export async function withStages(t, merges) {
                   text: rv ? String(rv.text || "").slice(0, 1500) : "",
               }
             : null;
+        const missing = factory("proof") && t.reviewScope && returnedProof(DATA,t);
+        if (missing) t.review = {verdict:null,fresh:false,reported:true,preflightBlock:"До ревью передано автору: "+missing};
         if (t.readOnly)
             auto.review = notRequired("разведке ревью не нужно");
         else if (rf && rv && rv.verdict === "ЗА")

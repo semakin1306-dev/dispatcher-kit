@@ -12,7 +12,7 @@ import { PRESETS } from "./trees.mjs";
 import { failAdvice } from "./relay.mjs";
 import { conflictNext, dependencyWait } from "./sync-rules.mjs";
 import { prepNext } from "./slot-rules.mjs";
-import { trainNext, wagonStation } from "./train-rules.mjs";
+import { issuedWait, trainNext, wagonStation } from "./train-rules.mjs";
 import { mergeWaitView } from "./merge-wait.mjs";
 import { ganttLayout } from "./gantt-rules.mjs";
 import { ganttEventsOf } from "./gantt.mjs";
@@ -108,6 +108,9 @@ export function nextStep(t, st, ag, far) {
     const merge=activeMerge(t);
     if (merge) return {kind:"info",text:(merge.status==="running" ? "Идёт влив в staging" : "Влив в staging в очереди")+" · "+merge.id};
     if (ag?.pending) return { kind: "warn", text: "Агент ждёт вашего разрешения. Откройте запрос в чате слота." };
+    const waiting = issuedWait(t);
+    if (waiting && !ag?.busy && !jobList().some(j => j.tree===t.key && ACTIVE.includes(j.status)))
+        return {kind:"info",text:waiting};
     if (ag?.busy && ag.fixingReview) return { kind: "info", text: "Автор разбирает замечания ревью" };
     if (t.readOnly && t.exists) {
         if (ag?.busy) return { kind: "info", text: "Слот изучает код, ждём отчёт" };
@@ -198,6 +201,7 @@ export function nextStep(t, st, ag, far) {
             };
         case "review": {
             const r = t.review;
+            if (r?.preflightBlock) return {kind:"warn",text:r.preflightBlock,act:"advice",jobId:r.jobId};
             if (r && !r.verdict) {
                 const job = jobList().find(j => j.id === r.jobId && j.tree === t.key && j.task === "review");
                 const reason = job?.summary?.match(/^✗ (?:За границами волны: |В правках найдены заглушки или возможные секреты)[^\r\n]*/m)?.[0];
@@ -322,6 +326,7 @@ export function slotGroup(t, ag, next, ctx) {
         return "need";
     if (active || (ag && ag.busy))
         return "work";
+    if (issuedWait(t)) return "idle";
     // Старый итог прогона остаётся во входящих, но не останавливает работающий поезд.
     if (ctx.inbox.some(x => x.tree === t.key && x.kind === "result")) return "need";
     const tr = trainNow();

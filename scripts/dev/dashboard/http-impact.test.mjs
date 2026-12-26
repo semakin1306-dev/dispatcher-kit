@@ -54,3 +54,14 @@ test("неразрешённый импорт в модуле — тесты м�
     assert.deepEqual(result.hits.sort(),["src/modules/orders/unit.spec.ts","use.spec.ts"]);
     assert.deepEqual(result.modules,["src/modules/orders"]);
 });
+
+test("HTTP — параметры в конце шаблонного адреса сохраняют связь с обработчиком", () => {
+    const path = "src/api/catalog/stats/route.ts";
+    const result = analyse({
+        [path]: "export async function GET() {}",
+        "short.spec.ts": 'api.get(`/catalog/stats${qs}`)',
+        "long.spec.ts": 'api.get(`${base}/catalog/stats${params.toString()}`)',
+        "other.spec.ts": 'api.get(`/catalog/items${qs}`)',
+    }, [path]);
+    assert.deepEqual(result.hits.sort(), ["long.spec.ts", "short.spec.ts"]);
+});

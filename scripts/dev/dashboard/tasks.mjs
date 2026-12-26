@@ -125,39 +125,8 @@ export async function changedFiles(cwd) {
     return [...new Set([...diff.out.split("\n"), ...untr.files].map((x) => fwd(x.trim())).filter(Boolean))];
 }
 
-/** Шаблон пути области (`apps/api/**`, `src/*.ts`, `README.md`) → регулярка. */
-export function globRe(glob) {
-    let g = fwd(glob).replace(/^\/+/, ""), re = "";
-    for (let i = 0; i < g.length; i++) {
-        const c = g[i];
-        if (c === "*" && g[i + 1] === "*") {
-            i++;
-            if (g[i + 1] === "/") {
-                i++;
-                re += "(?:.*/)?";
-            }
-            else
-                re += ".*";
-        }
-        else if (c === "*")
-            re += "[^/]*";
-        else if (c === "?")
-            re += "[^/]";
-        else
-            re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    }
-    return new RegExp("^" + re + "$");
-}
-const globCache = new Map();
-/** Подходит ли путь под один из шаблонов. */
-export function matchAny(file, globs) {
-    return globs.some((g) => {
-        let re = globCache.get(g);
-        if (!re)
-            globCache.set(g, (re = globRe(g)));
-        return re.test(file);
-    });
-}
+import { matchAny } from "./path-globs.mjs";
+export { globRe, matchAny } from "./path-globs.mjs";
 
 /** Области проекта со сборкой (`build: true`), которых касаются файлы. */
 export const buildAreasOf = (files) => Object.values(PROJECT.areas).filter((a) => a.build && files.some((f) => matchAny(f, a.paths)));

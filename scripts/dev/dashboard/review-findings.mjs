@@ -18,16 +18,20 @@ export function verdictOf(text = "") {
 /** Тело пункта: до первого «—» (em dash) или « - »; код и путь отрезаем позже. */
 function bodyOf(line) {
     const s = String(line || "").replace(/^\s*[-*]\s+/, "").trim();
-    const i = s.indexOf("—");
-    if (i >= 0)
-        return s.slice(i + 1).trim();
-    const m = /\s-\s/.exec(s);
-    return m ? s.slice(m.index + 3).trim() : s.trim();
+    const sep = /—|\s-\s/.exec(s);
+    if (!sep) return s;
+    const body = s.slice(sep.index + sep[0].length).trim();
+    // Ревьюер может указать прежний ID перед адресом, а не после него.
+    const head = s.slice(0,sep.index);
+    const ref = /^(?:\*\*)?\[?(rc-[\w-]+-\d+)\]?[.:]?(?:\*\*)?\s+/i.exec(head);
+    if (!ref || !body || openReference(body) || !head.match(FILE_RE)) return body;
+    return ref[1] + ". " + body;
 }
 
 /** Один пункт → комментарии по каждому найденному файлу:строке. */
 export function parseFindingLine(line, { verdict = "", author = {}, jobId = "" } = {}) {
     const s = String(line || "").replace(/`/g, "");
+    const note = /^\s*[-*]\s+\[ЗАМЕТКА\]\s+/i.test(s);
     const body = bodyOf(s), out = [];
     FILE_RE.lastIndex = 0;
     for (const m of s.matchAll(FILE_RE)) {
@@ -38,7 +42,7 @@ export function parseFindingLine(line, { verdict = "", author = {}, jobId = "" }
             id: "rc-" + String(jobId || "review") + "-" + out.length,
             author: { kind: "reviewer", name: author.name || "", model: author.model || "" },
             file, line: lineNo, lineEnd: end, side: "new",
-            body, severity: verdict && verdict !== "ЗА" ? "blocking" : "note",
+            body, severity: !note && verdict && verdict !== "ЗА" ? "blocking" : "note",
             verdict, status: "open", parentId: null, jobId: String(jobId || ""), at: 0,
         });
     }
@@ -100,8 +104,8 @@ export function findingCards(votes, job) {
     for (const vote of votes.filter(v => v.verdict)) {
         const author = { name: vote.name, model: vote.model };
         for (const f of parseReviewFindings(vote.text, {jobId: job.id, verdict: vote.verdict, author, group:true})) {
-            const [defect, reproduce = "", check = ""] = f.body.split(/\s+¦\s+/, 3);
-            cards.push({ ...f, defect, reproduce, check, at: job.endedAt || job.startedAt, before: job.snap?.[f.file] || "", wave: job.reviewWave || "" });
+            const [defect, reproduce = "", check = "", criterion = ""] = f.body.split(/\s+¦\s+/, 4);
+            cards.push({ ...f, defect, reproduce, check, criterion, at: job.endedAt || job.startedAt, before: job.snap?.[f.file] || "", wave: job.reviewWave || "" });
         }
     }
     return numbered(cards);
@@ -118,16 +122,27 @@ export function checkOf(text) {
 
 function briefFinding(f,n) {
     const check=checkOf(f.check);
-    const suffix=check && !/^не указан/i.test(check) ? " ¦ "+check : "";
+    const target = f.criterion ? " ¦ Закрыть: "+f.criterion : "";
+    const suffix=target+(check && !/^не указан/i.test(check) ? " ¦ "+check : "");
     const scenario=f.reproduce || "";
     const clip=(s,k)=>s.length<=k ? s : s.slice(0,Math.max(0,k-1))+"…";
     // Не режем команду посередине и не отдаём всё место описанию причины.
-    const tail=n>=suffix.length+40 ? suffix : "";
+    const tail=n>=suffix.length+40 ? suffix : target && n>52 ? clip(target,n-40) : "";
     const room=n-tail.length;
     if (!scenario || room<12) return clip(f.defect,room)+tail;
     const free=room-3;
     const reason=Math.min(f.defect.length,Math.max(Math.ceil(free*0.55),free-scenario.length));
     return clip(f.defect,reason)+" ¦ "+clip(scenario,free-reason)+tail;
+}
+
+// Рекомендации по циклу вторичны. Обрезка общей строки после их добавления
+// раньше удаляла последние замечания, хотя в журнал попадали все ID.
+export function authorReviewBlock(report, hints, limit) {
+    const head = "── Ревью: замечания независимого ревьюера (сессия без твоего контекста, только чтение) ──"
+    let body = head + "\n" + report
+    for (const hint of hints)
+        if (hint && body.length + 1 + hint.length <= limit) body += "\n" + hint
+    return body
 }
 
 export function compactBlockers(cards, budget) {
@@ -160,10 +175,72 @@ export function evidenceFor(f, prev, current, jobs) {
 
 export const cardText = f => [
     f.id + " " + locations(f) + " " + (f.defect || f.body || "").slice(0, 1000),
-    "Воспроизведение — " + (f.reproduce || "не указано").slice(0, 1000),
+    f.criterion && "Критерий закрытия — " + f.criterion,
+    (!f.criterion || f.criterion !== f.reproduce) && "Воспроизведение — " + (f.reproduce || "не указано").slice(0, 1000),
     "Проверка — " + (checkOf(f.check) || "не указана").slice(0, 250),
     f.change && "Файл — " + f.change + ". Результат — " + f.evidence,
 ].filter(Boolean).join("\n");
+
+// Один ID на строку. Ссылка на прежнее замечание внутри чужого описания не считается доставкой.
+export function openCards(jobs) {
+    const cards = new Map()
+    for (const j of jobs) {
+        if (j.cancelled || !j.review?.verdict || j.review.verdict==="ЗА") continue
+        for (const f of reviewThreads(j.review.findings || []))
+            if (f.id && f.severity==="blocking" && f.status==="open") cards.set(f.id,f)
+    }
+    return [...cards.values()]
+}
+
+// Сначала оставляем штатный отчёт. Если потерялась хотя бы одна строка, собираем
+// карточки заново в начале отчёта. Резервируем место на причину и пример каждого ID.
+export function completeDelivery(message, cards, marker, limit) {
+    if (!cards.length) return message
+    const lines = new Set(message.split("\n").filter(l=>!l.endsWith("…")).map(l=>l.split(/\s/,1)[0]))
+    if (!message.includes("… (сокращено)") && !message.includes("… (отчёт сокращён)") &&
+        cards.every(f=>lines.has(f.id))) return message
+    const at = message.indexOf(marker)
+    const head = at<0 ? "" : message.slice(0,at+marker.length)+"\n"
+    const intro = "В блоке text по строке на ID.\n"
+    const room = limit-head.length-intro.length-1001
+    const rows = cards.map(f=>({...f,defect:f.defect || f.body || "Проверь указанное место"}))
+    const primary = rows.map(f=>({...f,related:[]}))
+    const need = list => list.reduce((n,f)=>n+f.id.length+locations(f).length+3+Math.min(140,briefFinding(f,500).length),0)
+    const list = need(rows)<=room ? rows : primary
+    const block = compactBlockers(list,Math.max(room,need(list)))
+    if (!block || block.split("\n").length<cards.length) throw Error("Не удалось собрать все замечания ревью")
+    // Сохраняем причины других падений, в том числе в смешанном пакете.
+    const extra = message.slice(at<0 ? 0 : at+marker.length).split("\n")
+        .filter(l=>!/^rc-[\w-]+-\d+\s/.test(l)).join("\n").trim()
+    const result = head+intro+block
+    return result + (extra ? "\n"+extra.slice(0,Math.max(1000,limit-result.length-1)) : "")
+}
+
+// Ссылка на соседнюю карточку в обосновании или перечень ID без ответа
+// не должны давать допуск к повторному платному ревью.
+function answerId(line) {
+    const m = line.trim().match(/^(?:(?:[-*•]|\d+[.)])\s+)?[`*_]*(rc-[\w-]+-\d+)\b(.*)$/)
+    if (!m) return ""
+    const detail = m[2].replace(/\brc-[\w-]+-\d+\b/g,"")
+    return /[\p{L}\p{N}]/u.test(detail) ? m[1] : ""
+}
+
+// В старом журнале нет меток. Явно отложенную работу не считаем исправлением.
+function readyAnswer(line, strict) {
+    const text = line.replace(/^.*?rc-[\w-]+-\d+[`*_]*[\s:—–-]*/, "");
+    if (/^(?:ОТКРЫТО|НЕ ГОТОВО|БЛОКЕР)|(?:не исправлено|не устранено|осталось исправить|(?:закрыт|отключён|отложен|заблокирован)[.,]\s*(?:нуж|требуется))/i.test(text)) return false;
+    return !strict || /^(?:ИСПРАВЛЕНО|ВОЗРАЖЕНИЕ)\s*[:—-]\s*.*[\p{L}\p{N}]/u.test(text);
+}
+
+export function unanswered(job) {
+    if (!job?.reported || job.cancelled || !job.review?.verdict || job.review.verdict==="ЗА") return []
+    const answered = new Set(job.reviewAnswered || String(job.reviewReply || "").split("\n").map(answerId))
+    const lines = String(job.reviewReply || "").split("\n");
+    return openCards([job]).filter(f=>{
+        const row = lines.find(line=>answerId(line)===f.id);
+        return !answered.has(f.id) || (row ? !readyAnswer(row,job.review.replyProtocol===2) : job.review.replyProtocol===2);
+    })
+}
 
 // В обратную сторону идут только строки доклада с открытыми ID.
 // Неструктурированный доклад прежних версий остаётся доступен целиком до лимита.
@@ -187,25 +264,33 @@ export function recordReviewReply(jobs, tree, ids, report) {
         const open = (j.review?.findings || []).filter(f => f.status === "open" && f.severity === "blocking" && sent.has(f.id));
         if (!open.length) continue;
         const lines = report.split(/\r?\n/).map(x => x.trim());
-        const answers = open.map(f => lines.find(x => x.match(/\brc-[\w-]+-\d+\b/g)?.includes(f.id))).filter(Boolean);
+        const answers = open.map(f => lines.find(x => answerId(x)===f.id)).filter(Boolean);
         if (!answers.length) continue;
-        j.reviewReply = authorEvidence([...new Set(answers)].join("\n"),open.map(f => f.id));
+        const prior = (j.reviewReply || "").split("\n").filter(Boolean);
+        const updated = new Set(answers.map(answerId));
+        const all = [...answers,...prior.filter(line=>!updated.has(answerId(line)))];
+        const ids = new Set(all.map(answerId));
+        j.reviewAnswered = [...new Set([...(j.reviewAnswered || []),...openCards([j]).filter(f=>ids.has(f.id)).map(f=>f.id)])];
+        j.reviewReply = authorEvidence(all.join("\n"),j.reviewAnswered);
         count += answers.length;
     }
     return count;
 }
 
-// Объединяем только явное уточнение прежнего открытого ID в том же файле.
+// Объединяем только явное уточнение прежнего открытого ID. При смене файла требуем одну волну.
 // Сходство адресов или текста само по себе ничего не доказывает.
 export function openReference(defect) {
-    return /^(rc-[\w-]+-\d+)(?:\.|\s+(?:сохраняется|остаётся открытым|остается открытым|не устранён|не устранен|уточнение)[.:,]?)\s+(?=\S)/i.exec(defect || "");
+    return /^(?:\*\*)?(rc-[\w-]+-\d+(?:\s*\/\s*rc-[\w-]+-\d+)*)(?:[.:]|\s+(?:сохраняется|оста[её]тся открыт(?:ым)?|не устран[её]н|уточнение)[.:,]?)(?:\*\*)?\s+(?=\S)/i.exec(defect || "");
 }
+
+export const referencedIds = defect => openReference(defect)?.[1].split(/\s*\/\s*/) || [];
 
 export function reviewThreads(cards = []) {
     const out = [];
     for (const f of cards) {
         const match = openReference(f.defect);
-        const i = match ? out.findIndex(p => p.id === match[1] && p.file === f.file &&
+        const i = match ? out.findIndex(p => referencedIds(f.defect).includes(p.id) &&
+            (p.wave && f.wave ? p.wave === f.wave : p.file === f.file) &&
             p.status === "open" && p.severity === "blocking" && p.jobId && p.jobId !== f.jobId) : -1;
         if (i < 0 || f.severity !== "blocking" || f.status !== "open" || !f.defect.slice(match[0].length).trim()) {
             out.push(f);
@@ -214,8 +299,58 @@ export function reviewThreads(cards = []) {
         const old = out[i];
         const join = (...values) => [...new Set(values.filter(Boolean))].join(" / ");
         out[i] = {...f,id:old.id,defect:join(f.defect.slice(match[0].length),old.defect),
+            // Первое условие остаётся неизменным. Для старого формата берём исходный сценарий.
+            criterion:old.criterion || old.reproduce || old.defect,
             reproduce:join(f.reproduce,old.reproduce),check:f.check || old.check,
             related:[...(f.related || []),{file:old.file,line:old.line,lineEnd:old.lineEnd},...(old.related || [])]};
     }
     return out;
+}
+
+// Ответ получает только агент, которому передали вопрос об открытом замечании.
+export function exceptionReply(card,jobs) {
+    if (!card.exceptionFp || !card.wave) return {}
+    const j=jobs.findLast(x=>x.tree===card.tree && x.epic===card.epic && x.task==="review" && x.reviewWave===card.wave && !x.cancelled)
+    if (!j || (card.reviewJob && card.reviewJob!==j.id)) return {}
+    const ids=unanswered(j).map(f=>f.id).filter(id=>card.reviewJob || String(card.text).split(/[^\w-]/).includes(id))
+    return ids.length ? {findingIds:ids,resultJobs:[j.id]} : {}
+}
+
+// Ручная правка после хода слота. Дополнение из плана относится только к
+// указанному вердикту и не меняет журнал, список открытых ID и кворум.
+export function withPlanReply(job, plan) {
+    if (!job?.reported || !job.review?.verdict || job.cancelled || !plan) return job;
+    const blocks = [...plan.matchAll(/^```dispatcher-reply[ \t]+(j\d+)[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm)]
+        .filter(m => m[1] === job.id);
+    if (blocks.length !== 1) return job;
+    const missing = unanswered(job);
+    if (!missing.length) return job;
+    const copy = {...job};
+    const lines = blocks[0][2].split(/\r?\n/).filter(line=>readyAnswer(line,true) && answerId(line));
+    const unique = lines.filter(line=>lines.filter(x=>answerId(x)===answerId(line)).length===1);
+    recordReviewReply([copy],job.tree,missing.map(f=>f.id),unique.join("\n"));
+    return copy;
+}
+
+// Старые ответы сохраняли ID перед путём только в исходном тексте.
+// Восстанавливаем связь на чтении по точному совпадению адреса и причины.
+// Исходные голоса, текст и результаты проверок не переписываем.
+export function restoredReview(job) {
+    const r = job?.review;
+    if (job?.status !== "fail" || !Array.isArray(r?.findings) || !r.rechecked?.length ||
+        !["ПРОТИВ","ВОПРОСЫ"].includes(r.verdict) || typeof r.text !== "string") return job;
+    const votes = (r.votes || []).filter(v=>v.verdict);
+    const verdict = votes.length && votes.every(v=>v.verdict==="ПРОТИВ") ? "ПРОТИВ" : r.verdict;
+    const refs = r.text.split("\n").filter(l=>/^\s*[-*]\s+(?:\*\*)?\[?rc-/.test(l))
+        .flatMap(l=>parseFindingLine(l)).filter(x=>openReference(x.body));
+    const cards = r.findings.map(f=>{
+        if (f.jobId !== job.id || openReference(f.defect) || !f.body) return f;
+        const matches = refs.filter(x=>x.file===f.file && x.line===f.line &&
+            x.body.slice(openReference(x.body)[0].length)===f.body);
+        if (matches.length!==1) return f;
+        return {...f,defect:openReference(matches[0].body)[0]+f.defect};
+    });
+    const findings = reviewThreads(cards);
+    if (findings.length===cards.length && verdict===r.verdict) return job;
+    return {...job,review:{...r,verdict,findings}};
 }

@@ -1,3 +1,4 @@
+import { exceptionMode } from "./orch-exception.mjs";
 import { factory } from "../factory.mjs";
 import { independentMerge } from "./peer-merge.mjs";
 import { stagingSlot } from "./settings.mjs";
@@ -217,6 +218,7 @@ export async function autoSyncConflicts() {
             const sig = staging + "|" + t0.fp;
             const tell = conflictTellAct({ on: autoSyncOn(), t: t0, busy: busyOf(t0.key), told: conflictTold.get(t0.key) === sig });
             if (tell.act === "tell") {
+                if (exceptionMode()) continue;
                 conflictTold.set(t0.key, sig);
                 logEvent("slot.conflict.told", { tree: t0.key, why: tell.why.slice(0, 200) });
                 sendWhenFree(t0.key, conflictTellText(t0));

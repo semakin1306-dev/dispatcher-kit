@@ -1,3 +1,4 @@
+import { engineerBusy, exceptionMode } from "./orch-exception.mjs"
 // epics.mjs — эпики и слоты на сервере диспетчерской: вкладки эпиков, подготовка папок слотов очередью прогонов (slot-up
 // и запреты слота), закрытие эпика командой epic.mjs, перемотка папки оркестратора и слотов на staging и разбор
 // конфликтов такой перемотки.
@@ -342,6 +343,7 @@ export async function syncSlot(t, opts) {
 // Отметка «идёт перемотка» на время git-команд: снимок слота не пересчитывается по полуизменённой папке, автопоезд
 // и сброс ветки слота в это время не начинают (snapshot.mjs isSyncing).
 export async function syncSlotNow(t, opts) {
+    if (engineerBusy(t.key)) return {skip:"Слот занят оркестратором"};
     markSyncing(t.key);
     try {
         return await syncSlotRaw(t, opts);
@@ -410,7 +412,7 @@ export function syncReport(t, r) {
         syncAsks.set(t.key, { at: Date.now(), files: (r.conflict || r.dirty).slice(0, 8), kind: r.conflict ? "conflict" : "dirty" });
     if (r.dirty && r.dirty.length)
         return sendWhenFree(t.key, syncDirtyText(t.branch, r.dirty));
-    if (!r.conflict || !r.conflict.length)
+    if (!r.conflict || !r.conflict.length || exceptionMode())
         return;
     sendWhenFree(t.key, syncConflictText(t.branch, r.conflict));
 }

@@ -103,6 +103,38 @@ const SPEC_SKIP = new Set(["node_modules", "dist", ".git", ".nuxt", ".output", "
 /** Неподвижная часть шаблона пути (до первой звёздочки) — откуда искать спеки области. */
 const globRoot = (g) => String(g).replace(/\\/g, "/").split("/").filter((x, i, a) => !a.slice(0, i + 1).some((y) => /[*?]/.test(y))).join("/");
 
+// Для связей через БД и динамические обращения добавляем потребителей
+// отмеченных модулей, даже если импорт самой миграции отсутствует.
+export function domainMatcher(marker) {
+    const source = marker instanceof RegExp ? marker : marker?.source;
+    const tests = marker instanceof RegExp ? source : marker?.tests;
+    if (![source, tests].every(r => r instanceof RegExp && !r.global && !r.sticky)) return null;
+    const extra = marker.extra;
+    if (extra !== undefined && typeof extra !== "function") return null;
+    return (file, text, isTest) => source.test(file) || source.test(text) ||
+        (extra !== undefined && extra(file,text,isTest) !== false) ||
+        (isTest && (tests.test(file) || tests.test(text)));
+}
+
+export function domainSpecs(dir, task, marker) {
+    const area = touchedAreaTasks([],true).get(task)?.area;
+    const matches = domainMatcher(marker);
+    if (!area || !matches) return null;
+    const sources = new Set(), specs = areaSpecs(dir,area,20,sources);
+    const read = f => specText(path.join(dir,f));
+    const seeds = [], tests = new Set(specs);
+    for (const f of sources) {
+        if (!/\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(f)) continue;
+        const text = read(f);
+        if (text == null) return null;
+        if (matches(f, text, tests.has(f))) seeds.push(f);
+    }
+    if (!seeds.length || !specs.length) return null;
+    const graph = importImpact(sources,specs,seeds,read,area.paths.map(globRoot));
+    if (graph.incomplete || !graph.hits.length) return null;
+    return graph.hits;
+}
+
 /** Спеки области в рабочей копии: относительные пути. */
 export function areaSpecs(dir, area, depthMax = 14, sources = null) {
     const out = [];
@@ -703,7 +735,10 @@ export function changedBetween(a, b) {
     return out;
 }
 
-/** Последний итог каждой спеки слота: имя файла → { ok, job, spec, fam }. */
+// Одноимённые спеки разных задач не подтверждают и не отменяют друг друга.
+export const suiteKey = (fam, file) => JSON.stringify([fam,sbase(file)]);
+
+/** Последний итог каждой спеки в пределах задачи слота. */
 export function suiteLedger(t) {
     const L = new Map();
     for (const j of jobList()) {
@@ -716,10 +751,10 @@ export function suiteLedger(t) {
         for (const f of passingCached(j.id)) {
             const b = sbase(f);
             if (!fails.has(b))
-                L.set(b, { ok: true, job: j, spec: f, fam });
+                L.set(suiteKey(fam,b), { ok: true, job: j, spec: f, fam });
         }
         for (const f of failingSpecs(j.id))
-            L.set(sbase(f), { ok: false, job: j, spec: f, fam });
+            L.set(suiteKey(fam,f), { ok: false, job: j, spec: f, fam });
     }
     return L;
 }
@@ -781,9 +816,9 @@ export function inputSpecs(t, task, input) {
 /** Спеки, зелёные на нынешнем коде, и спеки живых прогонов — по спекам, а не по строкам ввода. */
 export function suiteSpecState(t, cur = null, family = null) {
     const green = new Set(), live = new Set();
-    for (const [b, e] of suiteLedger(t))
+    for (const e of suiteLedger(t).values())
         if ((!family || e.fam === family) && e.ok && suiteFresh(t, e, cur) === "fresh")
-            green.add(b);
+            green.add(sbase(e.spec));
     for (const j of jobList()) {
         if (j.tree !== t.key || !SUITE_FAM[j.task] || !["running", "queued", "waiting"].includes(j.status))
             continue;
@@ -829,7 +864,7 @@ export function entrySuites(t, it, L, cur, proven) {
     if (!names.length)
         return null;
     const list = names.map((b) => {
-        const e = L.get(b);
+        const e = L.get(suiteKey(SUITE_FAM[it.task],b));
         if (proven?.has(b) && (!e || e.ok))
             return {spec:b, job:proven.get(b), st:"ok", reused:true};
         if (!e)

@@ -45,12 +45,39 @@ export function firstReview(paths, sources = "", patch = "") {
     const lines = [prompt("review-first")];
     if (sources && sources.length <= 215) lines.push(sources);
     const selected = [];
+    // Только названия готовых проверок. Входные данные не становятся инструкциями.
+    const extraRisk = keys.includes("docs") ? [] : riskKeys(paths,patch).filter(k=>!keys.includes(k) && !(k==="approval" && keys.includes("access")));
     const extra = keys.includes("docs") ? [] : examples(patch);
-    for (const k of [...keys.slice(0,3),...extra,...keys.slice(3)]) {
+    for (const k of [...keys.slice(0,2),...extraRisk,...keys.slice(2,3),...extra,...keys.slice(3)]) {
         const rule = hints.get(k);
-        if (!rule || [...lines, rule].join("\n").length > 1060) continue;
+        if (!rule || [...lines, rule].join("\n").length > 1000) continue;
         selected.push(k);
         lines.push(rule);
     }
     return {text:lines.join("\n"),selected};
+}
+
+function riskKeys(paths,patch) {
+    const text = paths.join("\n")+"\n"+patch.split("\n").filter(l=>/^[+-]/.test(l)).join("\n");
+    const keys=[];
+    if (/session|владель|сесси|согласи|consent|ownerId|owner_id/i.test(text)) keys.push("approval");
+    if (/preview|предпросмотр/i.test(text)) keys.push("preview");
+    if (/transaction|idempoten|forUpdate|forShare|двумя запросами|между чтениями|promise\.all|revision|concurren|параллел/i.test(text)) keys.push("parallel");
+    return keys;
+}
+
+// Для автора выбираем по ВСЕМ открытым замечаниям. Общие причины передаём один раз.
+export function authorFocus(cards) {
+    const open=cards.filter(f=>f.status==="open" && f.severity==="blocking");
+    const files=open.flatMap(f=>[f.file,...(f.related||[]).map(r=>r.file)]).filter(Boolean);
+    const text=open.map(f=>[f.defect,f.reproduce].join(" ")).join(" ");
+    const keys=new Set([...focusOf(files),...riskKeys([...files,text],"")]);
+    if (/при[её]мк|acceptance/i.test(text)) keys.add("acceptance");
+    if (keys.has("approval")) keys.delete("access");
+    if (keys.has("acceptance")) keys.delete("tests");
+    const list=[];
+    for (const k of ["approval","access","parallel","preview","acceptance","tests","fields","state","query","operations","sample"]) {
+        if (keys.has(k) && [...list,hints.get(k)].join("\n").length<=520) list.push(hints.get(k));
+    }
+    return list.join("\n");
 }

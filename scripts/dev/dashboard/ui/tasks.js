@@ -2,7 +2,7 @@
 // эпики.
 import { IN, OPENCHAT, PENDING, REM_ADD_OPEN, S } from "./state.js";
 import { $, call, agentIcon, dur, esc, gateTasks, ls, modOn, SPIN } from "./core.js";
-import { ownerQuestions } from "./owner-options.js";
+import { ownerCardQuestions } from "./owner-options.js";
 import { epicTab } from "./epic-tab-rules.js"; // 04.12: ⏸/▶ вкладки эпика — решение общее с сервером и тестами
 import { readySlotCards, startAllText } from "./slotstart-rules.js"; // общий запуск всех готовых слотов одной кнопкой
 import { oqFormHTML, oqScope } from "./oqform.js";
@@ -367,12 +367,9 @@ const agoText = (at) => {
 };
 
 function oqForm(ib) {
-    const raw = String(ib.full || ib.preview || "").trim();
-    if (!raw)
-        return "";
-    let qs = ownerQuestions("Вопросы владельцу:\n" + raw);
+    const qs = ownerCardQuestions(ib.full || ib.preview);
     if (!qs.length)
-        qs = [{ n: "1", text: raw, head: raw.split(/\r?\n/)[0], options: [] }];
+        return "";
     return oqFormHTML(qs, { mode: "card", target: ib.tree, cardId: ib.id, scope: oqScope("card:" + ib.id, qs), extraKey: "oq|" + ib.id, max: 60 });
 }
 

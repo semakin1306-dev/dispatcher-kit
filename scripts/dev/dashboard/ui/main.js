@@ -4,7 +4,7 @@ import { $, applyBusy, applyTheme, btnKey, call, CK_ICON, copyText, CP_ICON, ls,
 import { applyView, press, render } from "./render.js";
 import { manyMsg, runAsk, runMany, runPayload, started } from "./run.js";
 import { refresh, startData, treeOf } from "./data.js";
-import { GFOLD, linesList, renderKanban, runRegress, slotGroup, stgTasks } from "./lines.js";
+import { moreHistory, GFOLD, linesList, renderKanban, runRegress, slotGroup, stgTasks } from "./lines.js";
 import { agentCommit, DISM, failedUnresolved, openNewEpic, renderTasks, runGuards } from "./tasks.js";
 import { readySlotCards, startAllSlots } from "./slotstart-rules.js";
 import { actBtn, applyPm, bnavBadges, ICONS, openKeyHelp, PM_Q, RAILM, railList, renderSide, setPv, setRail } from "./side.js";
@@ -766,6 +766,7 @@ document.addEventListener("click", async (e) => {
             const n = await copyForAgent(el.dataset.id);
             toast(`Скопировано для агента: итог и хвост лога (${Math.min(n, 80)} строк). Вставьте в окно слота.`, true);
         }
+        else if (a === "slotmore" || a === "slotfilter") moreHistory(el.dataset.tree, el.dataset.mode || false);
         else if (a === "log") {
             openLog(el.dataset.id);
         }

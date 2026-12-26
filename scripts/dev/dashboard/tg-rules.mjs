@@ -1,7 +1,7 @@
 // tg-rules.mjs — чистые правила бота в Telegram: какие вопросы бот не берёт (выкат, прод, «принудительно» — только на
 // странице), текст сообщений и кнопки, сборка ответа из выбранного, проверка нажатия и отправителя, отступ при сбое
 // сети, строка состояния, вычистка токена. Полномочия слова по источнику — owner-word.mjs.
-import { composeAnswers, optPrefix, ownerQuestions, answerText as optAnswerText } from "./owner-options.mjs";
+import { composeAnswers, optPrefix, ownerCardQuestions, answerText as optAnswerText } from "./owner-options.mjs";
 
 // Вопрос про выкат, прод или «принудительно» боту не отдаётся: приходит уведомление «нужно решение на дашборде» без
 // кнопок. \b в JS кириллицу не видит — границы слова через просмотр вокруг.
@@ -26,14 +26,7 @@ const MAX_OPTS = 8, MAX_BUTTONS = 90, MAX_TEXT = 3800;
 
 /** Вопросы карточки «ownerq» — тот же разбор, что у формы страницы; рекомендованный вариант первым. */
 export function cardQuestions(text) {
-    const raw = String(text || "").trim();
-    if (!raw)
-        return [];
-    let qs = ownerQuestions("Вопросы владельцу:\n" + raw);
-    if (!qs.length)
-        qs = ownerQuestions("Вопросы владельцу:\n1. " + raw);
-    if (!qs.length)
-        qs = [{ n: "1", text: raw, head: raw.split(/\r?\n/)[0], options: [] }];
+    const qs = ownerCardQuestions(text);
     return qs.map((q) => ({ n: String(q.n), head: q.head || q.text, text: q.text, options: [...q.options.filter((o) => o.rec), ...q.options.filter((o) => !o.rec)].slice(0, MAX_OPTS) }));
 }
 

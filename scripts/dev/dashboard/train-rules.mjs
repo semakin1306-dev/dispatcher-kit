@@ -377,6 +377,13 @@ export function standDeployDue(slots, { deploying = false, lastOkAt = 0, now = D
 }
 
 /** trainNextAct по дереву из снимка; не поезд — пустой шаг. */
+// Зависимость может обнаружиться на гардах уже выданного вагона.
+export function issuedWait(t) {
+    if (!t?.train || !t.issued || t.issued !== t.wagon) return "";
+    const w = t.wagons?.find(x => x.wave === t.issued);
+    return w?.state === "wait" && w.waitFor?.length ? "Вагон " + w.wave + " ждёт " + w.waitFor.join(", ") + " в staging" : "";
+}
+
 export function trainNext(t) {
     if (!t || !t.train)
         return { act: "", why: "" };

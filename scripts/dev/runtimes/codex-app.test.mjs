@@ -33,6 +33,21 @@ function fixture(t, options = {}) {
   return { messages, events, history, notify, reply, reject, agent }
 }
 
+test("чтение снимка различает результат и отказ инструмента без вывода содержимого файла",async t=>{
+  const {events,notify,reply,agent}=fixture(t,{resume:"abc"})
+  agent.send("проверить")
+  await reply({})
+  await reply({thread:{id:"abc"}})
+  await reply({turn:{id:"t1"}})
+  const item={id:"read",type:"mcpToolCall",server:"review_snapshot",tool:"read_snapshot",status:"completed",arguments:{file:"case.json"}}
+  for (const isError of [false,true]) {
+    notify("item/completed",{item:{...item,result:{content:[{type:"text",text:"PRIVATE"}],isError}}})
+    assert.equal(events.at(-1).snapshotRead,"case.json")
+    assert.equal(events.at(-1).ok,!isError)
+    assert.doesNotMatch(JSON.stringify(events.at(-1)),/PRIVATE/)
+  }
+})
+
 test("поток, очередь, прерывание и учёт расхода после продолжения беседы", async t => {
   const { messages, events, notify, reply, agent } = fixture(t, { resume: "abc", monitorBudget:true })
   agent.send("первый")

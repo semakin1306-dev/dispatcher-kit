@@ -1,3 +1,4 @@
+import { exceptionMode } from "./orch-exception.mjs";
 import fs from "node:fs"
 
 // Схема общая для настройки, doctor и запуска сервера.
@@ -58,7 +59,7 @@ export function stagingSlot(settings, key) {
 }
 
 // Политика установки, общая для всех эпиков. Источник задаёт вызывающий код, текст его не меняет.
-export const manualOrch = () => process.env.DASH_ORCH_MODE === "manual" || conflictOnly();
+export const manualOrch = () => process.env.DASH_ORCH_MODE === "manual" || conflictOnly() || exceptionMode();
 export const orchRequest = (kind,opt = {}) => opt.interactive === true || opt.by === "button" ||
     (conflictOnly() && kind === "conflict" && opt.proof === verifiedConflict) ||
     (opt.owner === true && ["owner","discussion"].includes(kind));

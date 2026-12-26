@@ -204,3 +204,10 @@ test("сторож не будит модель для штатной станц
     assert.equal(idleRoute({...input,tried:"f|chain",t:{...t,conflict:["api.ts"]}}).act,"orch");
     assert.equal(idleRoute({...input,tried:"f|orch",notifiedAt:1e12-25*60000}).act,"");
 });
+
+test("после очистки истории шагов сторож не повторяет красный гард на прежнем коде", () => {
+    const t = {key:"x",fp:"v1",verdict:{guards:"fail",guardFailedAt:"v1"}};
+    assert.deepEqual(untriedSteps(t,["guards"],new Set()),[]);
+    assert.deepEqual(untriedSteps({...t,fp:"v2"},["guards"],new Set()),["guards"]);
+    assert.deepEqual(untriedSteps({...t,verdict:{guards:"fail",guardFailedAt:""}},["guards"],new Set()),["guards"]);
+});

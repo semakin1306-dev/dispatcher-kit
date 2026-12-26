@@ -540,3 +540,35 @@ test("подтверждение одного примера не закрыва
     assert.deepEqual(R.unchecked([id],[vote],[{...cards[0],severity:"note"}]),[]);
     assert.deepEqual(R.unchecked([id],[vote],[{...cards[0],defect:"см. rc-j1-0"}]),[]);
 });
+
+test("у повторного ревью есть указатель на прежние документы, правка правил передаётся целиком",()=>{
+    const root=fs.mkdtempSync(path.join(DATA,"index-"))
+    const long="## Требования\n"+"детали ".repeat(600)
+    fs.writeFileSync(path.join(root,"AGENTS.md"),long)
+    fs.writeFileSync(path.join(root,"CONTRIBUTING.md"),"Короткая инструкция")
+    const index=R.snapshotRules(root,["api.ts"],true)
+    assert.match(index,/AGENTS.md.*Требования/)
+    assert.match(index,/Короткая инструкция/)
+    assert.doesNotMatch(index,/детали/)
+    assert.match(R.snapshotRules(root,["AGENTS.md"],true),/детали/)
+    assert.match(R.snapshotRules(root,["api.ts"]),/детали/)
+})
+
+test("явный отказ с уточнением в другом файле сохраняет вердикт, ID, оба места и критерий", () => {
+    const prior = {id:"rc-j9199-1",jobId:"j9199",wave:"WV-0001",status:"open",severity:"blocking",
+        file:"model.ts",line:3,criterion:"одна версия",defect:"разные версии",reproduce:"два чтения"};
+    writeLog("j9209",["── ревьюер A · один ──","ВЕРДИКТ: ПРОТИВ",
+        "- route.ts:6 — rc-j9199-1. настройка читается раньше ¦ изменить настройку ¦ test=x ¦ один снимок",
+        "- route.ts:8 — потеря ошибки ¦ сбой чтения ¦ test=y"]);
+    const job = {id:"j9209",tree:"t",reviewWave:prior.wave,recheckIds:[prior.id],reviewCards:[prior]};
+    R.parseReview(job);
+    assert.equal(job.review.verdict,"ПРОТИВ");
+    assert.equal(job.review.findings.length,2);
+    const [card]=job.review.findings;
+    assert.equal(card.id,prior.id);
+    assert.equal(card.criterion,prior.criterion);
+    assert.equal(card.file,"route.ts");
+    assert.equal(card.related[0].file,prior.file);
+    assert.equal(job.review.rechecked[0].confirmed,false);
+    assert.equal(job.status,"fail");
+});

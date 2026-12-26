@@ -344,6 +344,15 @@ function makeChat(key, inline) {
 
 const getChat = (key, inline) => CHATS.get(key) || makeChat(key, inline);
 
+// Временная сессия разбора не получает историю и кнопки управления обычного чата.
+function exceptionActivity(key) {
+    const orch = key === "orchestrator" || key.startsWith("orchestrator@");
+    const target = S?.trees?.find(t => t.engineer && (t.key === key || key === "orchestrator" || key === "orchestrator@" + t.epic));
+    if (!target) return "";
+    const { phase, findings } = target.engineer;
+    return [orch ? target.tag : "Оркестратор", phase, findings[0]].filter(Boolean).join(" · ");
+}
+
 function chatState(c, d) {
     c.st = d;
     const chip = c.el.querySelector('[data-r="state"]');
@@ -352,10 +361,16 @@ function chatState(c, d) {
     const temp = d.running ? (idle ? ["🌤 давно без сообщений · процесс жив", "queued", "Агент давно не получал сообщений; процесс жив и ответит на следующее."] : ["● на связи", "ok", "Процесс агента жив и ждёт сообщения."]) : d.hasLast ? ["💤 спит", "", "Процесс остановлен; «Продолжить прошлую» поднимет сессию с полной историей."] : ["нет сессии", "", "Сессии ещё не было: «Новая сессия» запустит агента."];
     chip.title = temp[2];
     chip.innerHTML = d.pending ? "🔐 ждёт разрешения" : d.busy ? SPIN + " думает" : `${temp[0]}${d.running && d.model ? " · " + esc(modelLabel(d.model)) : ""}`;
+    const work = exceptionActivity(c.key);
+    if (work && !d.pending && !d.busy) {
+        chip.className = "chip running";
+        chip.title = "Разовый разбор исключения. Отдельная сессия, сообщения в этот чат не поступают.";
+        chip.textContent = work;
+    }
     {
         const cs = c.el.querySelector('[data-r="agi"]'), tr = treeOf(c.key) || (isDesk(c.key) ? DESK_TREE : null);
         if (cs && tr) {
-            const st = agentStateOf(d), h = agentIcon(tr.color, st, 24);
+            const st = work && !d.pending ? "work" : agentStateOf(d), h = agentIcon(tr.color, st, 24);
             if (cs.__h !== h) {
                 cs.__h = h;
                 cs.innerHTML = h;
@@ -540,14 +555,18 @@ export function renderChatList() {
         return;
     startDispatcherPoll(renderChatList);
     const cur = sideChatKey(), list = sideChatTrees();
+    const chat = CHATS.get(cur);
+    if (chat?.st) chatState(chat, chat.st);
     unreadTick(list, cur);
     const groupOf = (t) => {
         const a = S.agents[t.key] || {};
+        if (!a.pending && exceptionActivity(t.key)) return "work";
         return a.pending || (UNREAD[t.key] || {}).n ? "need" : a.busy ? "work" : "rest";
     };
     const row = (t) => {
-        const a = S.agents[t.key] || {}, st = agentStateOf(S.agents[t.key] || null), orch = t.kind === "orch", un = (UNREAD[t.key] || {}).n || 0;
-        const sub = a.pending ? "🔐 ждёт вашего разрешения" : a.busy ? (a.activity || "думает…") : (t.wagon && !orch ? t.wagon + " · " : "") + (un ? "ответил" : CL_WORD[st] || "");
+        const a = S.agents[t.key] || {}, work = exceptionActivity(t.key), orch = t.kind === "orch", un = (UNREAD[t.key] || {}).n || 0;
+        const st = work && !a.pending ? "work" : agentStateOf(S.agents[t.key] || null);
+        const sub = a.pending ? "🔐 ждёт вашего разрешения" : a.busy ? (a.activity || "думает…") : work || (t.wagon && !orch ? t.wagon + " · " : "") + (un ? "ответил" : CL_WORD[st] || "");
         return `<button type="button" class="cli ${t.key === cur ? "on" : ""} ${st}${a.pending ? " need" : ""}" data-act="sidechat" data-tree="${esc(t.key)}" title="${esc(t.tag + " · " + t.title)}" style="--c:${esc(t.color || "var(--accent)")}"><span class="clc">${agentIcon(t.color, st === "off" ? "sleep" : st, 20)}</span><span class="clt"><b>${esc(orch ? "Оркестратор" : t.tag + " · " + t.title)}</b><span class="cls">${a.busy && !a.pending ? SPIN + " " : ""}${esc(sub)}</span></span><span class="cla">${un ? `<i class="clun" title="Непрочитанных ответов: ${un}">${un > 9 ? "9+" : un}</i>` : a.pending ? "<i class=\"cldot need\"></i>" : a.busy ? "<i class=\"cldot run\"></i>" : esc(clAgo(a.lastAt))}</span></button>`;
     };
     // Пульт — первой строкой, вне групп: это не эпик и не слот, а сама диспетчерская (правка изнутри).

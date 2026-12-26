@@ -31,8 +31,13 @@ function parse(text,id,n) {
   if (typeof text !== "string" || /──|\x1b/.test(text) || text.split("ВЕРДИКТ:").length !== 2) return
   const [head,row,...body] = text.trim().split(/\r?\n/)
   const vote = /^ВЕРДИКТ: (ЗА|ВОПРОСЫ|ПРОТИВ)$/.exec(head)?.[1]
-  const marks = row?.split(" ")[2]
-  if (!vote || !marks || row !== "ОЦЕНКИ "+id+" "+marks || marks.length !== n || /[^+?-]/.test(marks)) return
+  const prefix = "ОЦЕНКИ "+id+" "
+  if (!vote || !row?.startsWith(prefix)) return
+  const raw = row.slice(prefix.length)
+  // Разделители групп в отрицательной оценке не должны скрывать замечание.
+  // Для положительного вердикта сохраняем строгую форму без разделителей.
+  const marks = vote === "ЗА" ? raw : raw.replace(/([+?-])[ \t]+(?=[+?-])/g,"$1")
+  if (marks.length !== n || /[^+?-]/.test(marks)) return
   if ((vote === "ЗА") !== /^\++$/.test(marks) || (vote !== "ЗА" && !body.join("").trim())) return
   return {vote,marks,body:body.join("\n")}
 }

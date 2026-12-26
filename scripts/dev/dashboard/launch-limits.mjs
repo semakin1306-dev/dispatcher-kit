@@ -5,12 +5,14 @@ import { execFile } from "node:child_process";
 export function launchLimits(machines, { freeGB, now = Date.now, probe = execFile }) {
     const local = machines.local, checks = new Map(), active = new Map();
     let low = false;
-    function wait(lane) {
+    function wait(lane, { isolatedRemote = false } = {}) {
         if (local.memory) {
             const free = freeGB(), { stop, resume } = local.memory;
             low = !Number.isFinite(free) || free < (low ? resume : stop);
             if (low) return "жду память: доступно " + free.toFixed(1) + " ГБ, продолжу при " + resume + " ГБ";
         }
+        // Отправка снимка требует памяти, но удалённая база независима от локальной.
+        if (isolatedRemote) return "";
         const check = local.ready?.[lane];
         if (!check) return "";
         let state = checks.get(lane);

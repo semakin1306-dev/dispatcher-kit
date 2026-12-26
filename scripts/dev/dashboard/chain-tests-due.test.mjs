@@ -163,3 +163,12 @@ test("разрешение удалённой песочницы огранич�
         assert.equal(isolatedRunner({...job,...changed},"worker",hook),null);
     assert.equal(isolatedRunner(job,"worker",null),null);
 });
+
+test("машина только для изоляции не получает Git-снимок staging даже при закреплении",async()=>{
+    const {standardMachines,isolatedRunner}=await import("./runner.mjs");
+    const machines={local:{},server:{},worker:{sandboxOnly:true}};
+    assert.deepEqual(standardMachines(Object.keys(machines),machines,k=>k!=="server"),["local"]);
+    assert.deepEqual(standardMachines(["worker"],machines,()=>true),[]);
+    const run=()=>{};
+    assert.equal(isolatedRunner({task:"test"},"worker",()=>run),run);
+});

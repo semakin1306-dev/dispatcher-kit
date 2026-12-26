@@ -1,5 +1,7 @@
 {
   "schema": 1,
+  "scopeDependencies": [],
+  "accept": { "proofMap": "" },
   "stations": { "copyTerms": [] },
   "name": "demo-shop",
   "repo": {

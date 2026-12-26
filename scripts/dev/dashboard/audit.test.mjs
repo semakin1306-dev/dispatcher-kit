@@ -40,6 +40,19 @@ test("обрыв второго фрагмента, новый процесс, �
   }
 })
 
+test("пробел между группами оценок сохраняет отказ, но не даёт допуска", async () => {
+  const check = (vote,marks) => audit({data,identity:"axes",snapshot:"bad-spacing",parts:[{block:"x"}],risky:true,
+    render:s => s,progress:()=>{},cancelled:()=>false,force:true,run:s=>{
+      const id=/ОЦЕНКИ (\w+)/.exec(s)[1]
+      return {ok:true,text:"ВЕРДИКТ: "+vote+"\nОЦЕНКИ "+id+" "+marks+"\n- a.js:4 — пропущены строки"}
+    }})
+  const result = await check("ВОПРОСЫ","+-+++ -++?+?-")
+  assert.equal(result.ok,true)
+  assert.match(result.text,/^ВЕРДИКТ: ВОПРОСЫ[\s\S]*пропущены строки/)
+  for (const [vote,marks] of [["ВОПРОСЫ","+-+++ -++?+?"],["ПРОТИВ","+-+++ -++?+?x"],["ПРОТИВ","++++++ ++++++"],["ЗА","++++++ ++++++"],["ЗА","+-+++ -++?+?-"]])
+    assert.equal((await check(vote,marks)).ok,false)
+})
+
 test("снимок хранит точный код, индекс обновляется, карантин сохраняет удаление и новый файл", async () => {
   const root = path.join(data,"repo")
   fs.mkdirSync(root)

@@ -479,3 +479,14 @@ test("после перезапуска учитывается только ис
     assert.equal(reconStatus(t,agent,{...last,wave:"WV-1002"}),agent);
     assert.equal(reconStatus({...t,readOnly:false},agent,last),agent);
 });
+
+test("уже выданный вагон с кодом ждёт зависимость вместо повторной правки гарда",async()=>{
+    const {issuedWait}=await import("./train-rules.mjs")
+    const w={wave:"WV-0004",state:"wait",waitFor:["WV-0003@Т3"]}
+    const t={key:"waiting-slot",exists:true,train:true,hasCode:true,wagon:w.wave,issued:w.wave,wagons:[w]}
+    const n=nextStep(t,[],null,-1)
+    assert.equal(n.text,"Вагон WV-0004 ждёт WV-0003@Т3 в staging")
+    assert.equal(slotGroup(t,null,n,{reqs:[],inbox:[{tree:t.key,kind:"result"}]}),"idle")
+    assert.equal(issuedWait({...t,issued:""}),"")
+    assert.equal(issuedWait({...t,wagons:[{...w,state:"work",waitFor:[]}]}),"")
+})

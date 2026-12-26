@@ -1,3 +1,4 @@
+import { restoredReview } from "./review-findings.mjs"
 import { manualOrch } from "./settings.mjs";
 import {createOrchStart, observeStarts, epicStateChanged} from "./orch-start.mjs"
 import { slotAlreadyStarted } from "./slot-rules.mjs";
@@ -261,7 +262,7 @@ if (process.env.DASH_EXIT_AFTER) setTimeout(() => process.exit(0), Number(proces
 // он переводится в «не дошёл до запуска» и уходит в очередь заново, когда машина на связи.
 let unsafeRestart = null
 {
-  const { runs, cut } = markBootInterrupted(loadRuns()); loadJobs(runs)
+  const { runs, cut } = markBootInterrupted(loadRuns()); loadJobs(runs.map(restoredReview))
   if (cut.length) logEvent("restart.interrupted", { n: cut.length, jobs: cut.slice(0, 40) })
   // Перезапуск не через restart-dashboard оборвал прогоны: restart-dashboard сначала сливает очередь (drain), и тогда
   // сюда не попадает ни один живой прогон. Это внимание владельцу, а не строка в журнале (75 перезапусков, 13 обрывов).

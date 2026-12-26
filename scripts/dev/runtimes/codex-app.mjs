@@ -281,7 +281,17 @@ export function startApp(opts, { spawn, kill, onEvent }, bin, history) {
     if (item.changes?.length) active.paths.set(item.id, item.changes.flatMap(c => [c.path, ...(c.kind?.move_path || c.kind?.movePath ? [c.kind.move_path || c.kind.movePath] : [])]))
     if (start) emit({ type: "tool.start", id, name: item.tool || item.type, kind, input: { command: item.command,
       commandActions:item.commandActions, path, pattern: item.query, text: item.tool } })
-    else emit({ type: "tool.end", id, ok: !["failed", "declined"].includes(item.status) && !item.exitCode, result: (item.aggregatedOutput || item.error?.message || "").slice(0, 1500) })
+    else {
+      const read = item.type === "mcpToolCall" && item.server === "review_snapshot" && item.tool === "read_snapshot"
+      let file = read && item.arguments?.file
+      if (read && typeof item.arguments==="string") {
+        try { file=JSON.parse(item.arguments)?.file } catch { /* Нет подтверждения пути */ }
+      }
+      const success = !["failed", "declined"].includes(item.status) && !item.exitCode &&
+        (!read || (item.status==="completed" && !!item.result && !item.error && !item.result.isError && !item.result.is_error))
+      emit({ type: "tool.end", id, ok: success, result: (item.aggregatedOutput || item.error?.message || "").slice(0, 1500),
+        ...(typeof file==="string" && /^(case\.json|slot-\d+\/[\w./-]+)$/.test(file) ? {snapshotRead:file.slice(0,300)} : {}) })
+    }
   }
   const rpc = connect(bin, opts, spawn, notify, (code, error) => {
     dead = true

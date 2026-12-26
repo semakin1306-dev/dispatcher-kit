@@ -24,13 +24,39 @@ export function coldStart(context,chars) {
     return context + Math.ceil(chars/2) + 4096
 }
 
-export function createBudget(file, policy, notify = () => {}) {
+// Приоритет получает только текущий вагон. Пока снимок не готов или
+// противоречив, считаем все резервы обязательными, как при работе без поездов.
+function depotBehindHeads(trees,epic,wave,waiting) {
+    const depot=new Set(), protectedWaves=new Set()
+    let current=false, working=false
+    for (const t of trees || []) {
+        if (t.epic!==epic || !t.train || !Array.isArray(t.wagons)) continue
+        const head=t.wagons.find(w=>w.state!=="staging")
+        const valid=head && head.wave===t.wagon && (!t.issued || t.issued===head.wave) &&
+            (head.state==="work" || head.state==="wait")
+        if (valid && head.wave===wave) { current=true; working=head.state==="work" }
+        if (valid && head.state==="wait" && !t.issued && Array.isArray(head.waitFor) && head.waitFor.length)
+            waiting.add(head.wave)
+        for (const w of t.wagons) {
+            if (valid && w.state==="depot" && w.wave!==head.wave) depot.add(w.wave)
+            else protectedWaves.add(w.wave)
+        }
+    }
+    for (const w of protectedWaves) depot.delete(w)
+    if (!working) waiting.clear()
+    return current ? depot : new Set()
+}
+
+export function createBudget(file, policy, notify = () => {}, trains = () => []) {
     for (const p of [policy,...Object.values(policy.epics || {})])
         for (const k of ["wave","epic","turn","review","orch","turns","orchLimit"])
             check(number(p[k] ?? policy[k]) && (p[k] ?? policy[k]) > 0, "неверный предел " + k)
     for (const p of Object.values(policy.epics || {})) {
+        for (const [wave,n] of Object.entries(p.waveTurns || {}))
+            check(/^WV-\d+$/.test(wave) && number(n) && n>0,"неверный предел ходов волны")
         for (const [wave,n] of Object.entries(p.reviewCalls || {}))
             check(/^WV-\d+$/.test(wave) && Number.isSafeInteger(n) && n>0,"неверный предел вызовов ревью")
+        if (p.sharedReview !== undefined) check(typeof p.sharedReview==="boolean","неверный режим общего резерва ревью")
         if (p.finishWaves) check(Array.isArray(p.finishWaves) && p.finishWaves.every(w=>/^WV-\d+$/.test(w)), "неверный список резервов")
         for (const [wave,n] of Object.entries(p.waveLimits || {}))
             check(/^WV-\d+$/.test(wave) && number(n) && n > 0,"неверный предел волны")
@@ -74,6 +100,28 @@ export function createBudget(file, policy, notify = () => {}) {
         const recent=paid.filter(r=>r.correction || r.verifiedDelta)
         return Math.min(full,Math.max(8192,...recent.map(r=>r.amount*2)))
     }
+    // Общий фонд покрывает только недостающую часть одного разрешённого ревью.
+    // Явный предел конкретной волны остаётся жёстким.
+    function shared(p,w) {
+        return p.sharedReview===true && p.finishWaves?.includes(w) && p.waveLimits?.[w]===undefined
+    }
+    // После вердикта даём запас на одну правку по её прошлой стоимости.
+    // Это суммарная прибавка к пределу волны, она не накапливается по ходам.
+    function correctionRoom(p,w,s) {
+        return shared(p,w) ? s.wave.repairReserve || 0 : 0
+    }
+    function waveRoom(p,w,s,kind,own,operation=false,held=0) {
+        if (!s.wave) return Infinity
+        const base=s.wave.baseLimit ?? s.wave.limit
+        const extra=shared(p,w) ? kind==="review" ? p.review : kind==="turn" ? Math.min(own,p.review) : 0 : 0
+        const repair=extra ? correctionRoom(p,w,s) : 0
+        const left=base+extra+repair-s.wave.spent-s.wave.reserved-own
+        // Ранее оплаченные правки уже вычтены из эпика. Для конкретного возврата
+        // и следующего разрешённого ревью проверяем свободный остаток заново.
+        // В progress собственный резерв уже входит в reserved.
+        const pooled=repair && (kind==="review" || (kind==="turn" && operation && own>0))
+        return pooled ? Math.max(left,p.review-held) : left
+    }
     function status(epic,wave,rows=read().rows) {
         const p = config(epic)
         const all = rows.filter(r=>r.epic===epic)
@@ -89,15 +137,32 @@ export function createBudget(file, policy, notify = () => {}) {
         const scope = wave ? all.filter(r=>r.wave===wave.toUpperCase()) : []
         const limit = policy.epics?.[epic]?.waveLimits?.[wave?.toUpperCase()] ?? p.wave
         const result = {epic:summary(all,p.epic),orch:summary(all.filter(r=>r.kind==="orch"),p.orchLimit),wave:wave ? summary(scope,limit) : null,
-            turns:scope.filter(r=>r.kind==="turn" && !r.unsent).length,maxTurns:p.turns}
+            turns:scope.filter(r=>r.kind==="turn" && !r.unsent).length,maxTurns:p.waveTurns?.[wave?.toUpperCase()] ?? p.turns}
         if (wave) {
             const w=wave.toUpperCase(), at=p.reviewAfter?.[w]
             const used=scope.filter(r=>r.kind==="review" && r.resumed===at)
-            const protectedOther=reserveLeft(p,rows,epic,w,"review").other
-            const available=Math.max(0,Math.min(result.wave.remaining,result.epic.remaining-protectedOther))
+            const {other:protectedOther,deferred}=reserveLeft(p,rows,epic,w,"review")
+            if (shared(p,w)) {
+                // Фиксируем прогноз на момент вердикта. Последующие ходы не поднимают
+                // собственный предел, даже если на правке израсходовали весь резерв.
+                const last=scope.findLastIndex(r=>r.kind==="review" && r.state==="paid" && r.amount>0)
+                const prior=scope.slice(0,Math.max(0,last)).filter(r=>r.kind==="turn" && r.repair && r.state==="paid" && !r.unsent).slice(-3)
+                result.wave.repairReserve=last<0 ? 0 : Math.max(p.turn,Math.min(p.review,
+                    Math.max(0,...prior.map(r=>Math.ceil(r.amount*1.1)))))
+            }
+            const available=Math.max(0,Math.min(waveRoom(p,w,result,"review",0),result.epic.remaining-protectedOther))
             const need=reviewNeed(p,rows,epic,w)
             const capped=at ? used.length>0 : (!!p.finishWaves?.includes(w) || !!p.reviewCalls?.[w]) && used.length>=(p.reviewCalls?.[w] ?? 2)
-            result.review={need,fullNeed:reviewNeed(p,rows,epic,w,false),available,protectedOther,capped,blocked:!!(capped || result.epic.unknown || available<need)}
+            if (shared(p,w)) {
+                const due=reserveLeft(p,rows,epic,w,"turn").own
+                const usedBudget=result.wave.spent+result.wave.reserved
+                const extra=Math.max(0,usedBudget+Math.min(due,available)-limit)
+                if (due && !capped && result.turns<result.maxTurns && !result.epic.unknown)
+                    result.repairAvailable=Math.max(0,Math.min(waveRoom(p,w,result,"turn",due,true),
+                        result.epic.remaining-protectedOther-due))
+                result.wave={...summary(scope,limit+extra),repairReserve:result.wave.repairReserve,baseLimit:limit,sharedReview:extra}
+            }
+            result.review={need,fullNeed:reviewNeed(p,rows,epic,w,false),available,protectedOther,...(deferred ? {deferred} : {}),capped,blocked:!!(capped || result.epic.unknown || available<need)}
         }
         return result
     }
@@ -108,7 +173,10 @@ export function createBudget(file, policy, notify = () => {}) {
         const latest=new Map()
         for (const r of rows) if (r.epic===epic && r.kind==="review") latest.set(r.wave,r)
         for (const r of latest.values()) if (r.followUp && !r.accepted) waves.add(r.wave)
-        let own=0, other=0
+        const waiting=new Set()
+        const depot=p.sharedReview && wave && (kind==="turn" || kind==="review")
+            ? depotBehindHeads(trains(),epic,wave,waiting) : new Set()
+        let own=0, other=0, deferred=0
         for (const w of waves) {
             if (kind==="review" && w===wave) continue
             const checkpoint=p.reviewAfter?.[w]
@@ -117,11 +185,24 @@ export function createBudget(file, policy, notify = () => {}) {
             if (latest.get(w)?.state==="held") continue
             const need=reviewNeed(p,rows,epic,w)
             if (w===wave) own=need
-            else other+=need
+            else {
+                // Соседям оставляем и первый ход. Уже выданный ход учтён в журнале.
+                const started=rows.some(r=>r.epic===epic && r.wave===w && r.kind==="turn" && !r.unsent)
+                const amount=need+(p.sharedReview && p.finishWaves?.includes(w) && !started ? p.turn : 0)
+                // Только прогноз для ещё не выданного вагона. Реальные списания
+                // и удержания уже вычтены из эпика и никогда не перераспределяются.
+                if (depot.has(w) && !started && !checkpoint && !latest.has(w)) deferred+=amount
+                // Пока сосед не может стартовать из-за зависимости, для ревью
+                // действующей волны откладываем только прогноз его первого хода.
+                else if (kind==="review" && waiting.has(w) && !started && !checkpoint && !latest.has(w)) {
+                    deferred+=amount-need
+                    other+=need
+                } else other+=amount
+            }
         }
-        return {own,other}
+        return {own,other,deferred}
     }
-    function reserve({epic,wave="",key,kind="turn",chars=0,context=0,delta=false,model="",session="",repair=false}) {
+    function reserve({epic,wave="",key,kind="turn",chars=0,context=0,delta=false,model="",session="",repair=false,operationId="",exception=false,issue=false}) {
         check(epic && key,"не удалось определить эпик")
         wave = wave.toUpperCase()
         const p = config(epic)
@@ -136,6 +217,12 @@ export function createBudget(file, policy, notify = () => {}) {
                 "повтор после контрольной точки уже использован")
             // У назначенной перепроверки должен остаться резерв даже после длинного хода автора.
             const left=reserveLeft(p,rows,epic,wave,kind)
+            // Повторная проверка под блокировкой учитывает реальный запрос,
+            // текущий контекст и расход соседей за время подготовки выдачи.
+            if (issue && kind==="turn" && wave) {
+                check(!s.review.capped,"нет разрешённого вызова ревью")
+                left.own=Math.max(left.own,s.review.need)
+            }
             protectedReview=left.own
             protectedEpic=left.own+left.other
             if (kind==="review" && !resumed && (p.finishWaves?.includes(wave) || p.reviewCalls?.[wave]))
@@ -144,18 +231,30 @@ export function createBudget(file, policy, notify = () => {}) {
             // Первый обход репозитория не предсказывает стоимость адресной правки.
             // Размер сессии и запроса всё равно проверяется целиком ниже.
             const fix=kind==="turn" && repair && !!wave
+            const operation=fix && shared(p,wave) && operationId && protectedReview && s.wave.repairReserve
+                ? createHash("sha256").update(String(operationId)).digest("hex") : ""
+            if (operation) {
+                check(!rows.some(r=>r.epic===epic && r.wave===wave && r.operation===operation && !r.unsent),
+                    "эта правка уже получила резерв")
+                check(!rows.some(r=>r.epic===epic && r.wave===wave && r.state==="held"),
+                    "дождитесь расхода текущего хода волны")
+            }
             const recent=rows.filter(r=>r.epic===epic && r.key===key && r.kind===kind && r.state==="paid" && !r.unsent &&
                 (!fix || r.repair && r.wave===wave)).slice(-3)
             const estimate=kind==="review" ? reviewNeed(p,rows,epic,wave,delta,sessionTag(key,model,session)) : Math.max(floor,...recent.map(r=>Math.ceil(r.amount*1.1)))
-            const amount=Math.max(estimate,coldStart(context,chars))
+            // Разовый разбор всегда начинает чистую сессию. Автоматического увеличения резерва нет.
+            const amount=Math.max(exception ? floor : estimate,coldStart(context,chars))
+            if (exception) check(kind==="orch" && amount<=p.orch,"запрос превышает лимит разбора")
             for (const [label,b] of [["эпик",s.epic],["волна",s.wave],["оркестратор",kind==="orch" && s.orch]]) {
                 if (!b) continue
                 check(!b.unknown,label+" ждёт сверки расхода незавершённого вызова")
-                const available=b.remaining-(b === s.wave ? protectedReview : b === s.epic ? protectedEpic : 0)
+                const available=b===s.wave ? waveRoom(p,wave,s,kind,protectedReview,!!operation) : b.remaining-(b===s.epic ? protectedEpic : 0)
                 check(amount<=available,label+" — доступно "+Math.max(0,available)+", для вызова нужно "+amount)
             }
-            check(kind!=="turn" || !wave || s.turns<p.turns,"исчерпан предел ходов волны")
+            check(kind!=="turn" || !wave || s.turns<s.maxTurns,"исчерпан предел ходов волны")
             const r={id,epic,wave,key,kind,resumed,at:Date.now(),state:"held",amount}
+            if (exception) r.exception=true
+            if (operation) r.operation=operation
             if (fix) r.repair=true
             rows.push(r)
             return r
@@ -166,17 +265,23 @@ export function createBudget(file, policy, notify = () => {}) {
             if (s.epic.warn || s.wave?.warn || kind==="orch" && s.orch.warn || s.epic.unknown) notify("budget.warning",{key,epic,wave,...s})
         }
         report()
+        if (shared(p,wave) && (kind==="turn" || kind==="review")) {
+            const extra=status(epic,wave).wave.sharedReview
+            if (extra) notify("budget.sharedReview",{epic,wave,key,kind,extra})
+        }
         return {
             id,amount:row.amount,
             progress(runtime,usage) {
                 const n=charge(runtime,usage)
                 const margin=Math.min(8192,Math.ceil(floor/5))
                 if (done || n===null || n+margin<row.amount) return false
+                if (exception) return true
                 const stop=change(rows=>{
                     const r=rows.find(x=>x.id===id)
                     const s=status(epic,wave,rows)
                     const current=reserveLeft(p,rows,epic,wave,kind)
-                    const left=s.wave ? s.wave.remaining-current.own : Infinity
+                    if (issue && kind==="turn" && wave) current.own=Math.max(current.own,s.review.need)
+                    const left=waveRoom(p,wave,s,kind,current.own,!!r.operation,r.amount)
                     const available=r.amount+Math.min(s.epic.remaining-current.own-current.other,left,kind==="orch"?s.orch.remaining:Infinity)
                     r.amount=Math.max(r.amount,n,Math.min(available,n+Math.max(4096,Math.ceil(floor/4))))
                     row.amount=r.amount

@@ -1,3 +1,4 @@
+import { engineerBusy } from "./orch-exception.mjs"
 import {priority} from "./efficiency.mjs";
 import { proofState } from "./evidence.mjs";
 import { childEnv, prepHelperEnv } from "../runtimes/child-env.mjs";
@@ -181,20 +182,28 @@ export function isolatedRunner(j,machine,hook=PROJECT_HOOKS.remoteSandbox) {
     const run=hook({machine,task:j.task,input:j.input || ""});
     return typeof run==="function" ? run : null;
 }
+// Изолированные машины получают только снимок слота через адаптер проекта.
+// Обычная доставка через git (в том числе после влива) для них недоступна.
+export function standardMachines(pool, machines, available) {
+    return pool.filter(mk => !machines[mk]?.sandboxOnly && available(mk));
+}
 function allowedMachines(j) {
     if (factory("sandbox") && treeByKey(j.tree)?.kind === "slot") {
         return budgetMachines.filter(mk=>(!j.only?.length || j.only.includes(mk)) &&
-            (mk==="local" || factory("proof") && isolatedRunner(j,mk)) && limits.available(mk,j.lane)>0);
+            (mk==="local" ? !limits.wait(j.lane) : factory("proof") && isolatedRunner(j,mk)) && limits.available(mk,j.lane)>0);
     }
     const only = Array.isArray(j.only) && j.only.length ? j.only : null;
     const pool = only || budgetMachines;
-    const allowed = pool.filter(mk => limits.available(mk, j.lane) > 0);
+    const allowed = standardMachines(pool, PROJECT.machines, mk => limits.available(mk, j.lane) > 0);
     return allowed.length === pool.length ? only : allowed;
 }
 function resourceWait(j) {
     if (DRAIN_PASS.has(j.lane)) return "";
     const lane = j.splitParent ? TASKS[j.task]?.lane : j.lane;
-    const reason = limits.wait(lane);
+    const isolatedRemote = !j.splitParent && remoteEligible(j) && factory("sandbox") && factory("proof") &&
+        treeByKey(j.tree)?.kind === "slot" && !j.remoteCmd && !j.pipeline && !j.runDir &&
+        (!j.targetMachine || j.targetMachine!=="local") && allowedMachines(j)?.some(mk=>mk!=="local");
+    const reason = limits.wait(lane, { isolatedRemote });
     if (reason) return reason;
     if (j.splitParent) return "";
     if (!remoteEligible(j)) return limits.available("local", lane) ? "" : "жду свободные процессы";
@@ -967,7 +976,7 @@ export async function runJob(job) {
     }
     const isolated = remoteRun && factory("sandbox") && trJob?.kind === "slot";
     const adapter = isolated && job.factoryStart && factory("proof") && isolatedRunner(job,job.runOn);
-    if (isolated && !adapter) {
+    if ((isolated || (remoteRun && PROJECT.machines[job.runOn]?.sandboxOnly)) && !adapter) {
         code = 1;
         write("Нет проверенного способа изолировать задачу на этой машине\n");
     } else if (remoteRun) {
@@ -1402,6 +1411,7 @@ function trainScopeOf(key) {
  * слотом, задачей и вводом получают один и тот же прогон: проверка дублей асинхронная (git), иначе прошли бы оба.
  */
 export function enqueue(args) {
+    if (engineerBusy(args.treeKey) || engineerBusy(args.extra?.slot)) throw Error("Слот занят оркестратором");
     if (treeByKey(args.treeKey)?.kind === "slot" && (TASKS[args.taskId] || args.taskId === "build")) {
         const extra = args.extra || {};
         if (factory("sandbox") && (extra.targetMachine && extra.targetMachine !== "local" ||
@@ -1490,6 +1500,7 @@ async function enqueueRun({ treeKey, cwd, label, taskId, input, steps, lane, pro
         id: `j${nextSeq()}`, epic: epicOfKey(treeKey), tree: treeKey, task: taskId, label, input: input || "", lane, status: "queued", queuedAt: Date.now(),
         treeSha: tree.out, cleanAtStart: !st.out.split("\n").some((l) => l && !l.startsWith("??")), steps, ...trainScopeOf(treeKey), ...extra,
     };
+    if (engineerBusy(treeKey) || engineerBusy(extra.slot)) throw Error("Слот занят оркестратором");
     addJob(job);
     laneQ(lane).push(job);
     job.waitReason = serverWait(job);
@@ -1628,6 +1639,7 @@ export async function requeueInterrupted() {
         }
     };
     if (drainState()) return;
+    const chains = new Set();
     for (const j of jobList().filter(x => !x.requeued && (x.bootInterrupted || (x.pausedAt && FINAL.includes(x.status)) ||
         (x.retryAt && Date.now() >= x.retryAt) || infraRequeueDue(x, { hostUp: hostBack() })))) {
         if (epicPaused(jobEpic(j)) || j.requeued) continue;
@@ -1655,7 +1667,7 @@ export async function requeueInterrupted() {
             continue;
         if (restoreViaChain(j, tree, factory("proof"))) {
             logEvent("job.restore.chain", { id: j.id, tree: j.tree, task: j.task });
-            if (autoTrainActive(j.tree)) await autoChain(j.tree, "восстановление после остановки").catch(() => {});
+            chains.add(j.tree);
             continue;
         }
         try {
@@ -1719,6 +1731,9 @@ export async function requeueInterrupted() {
         }
     }
     save();
+    // Одного пересчёта достаточно для всей очереди автоматических пакетов слота.
+    for (const key of chains) if (autoTrainActive(key) && !drainState())
+        await autoChain(key, "восстановление после остановки").catch(e=>logEvent("job.restore.error",{tree:key,why:e.message}));
 }
 
 export const liveTail = new Map();

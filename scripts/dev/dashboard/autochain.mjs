@@ -1,3 +1,6 @@
+import { completionDecision, dependencyCycle, suiteRecovered } from "./completion.mjs";
+import { acquireEngineer, engineerBusy, exceptionFor, exceptionHold, exceptionMode } from "./orch-exception.mjs";
+import { repair } from "./orch-repair.mjs";
 import { suiteBatches } from "./case-retry.mjs";
 import { dependencyPreviews } from "./dependency-preview.mjs";
 import fs from "node:fs";
@@ -29,29 +32,30 @@ import { factory, mask } from "../factory.mjs";
 //
 // Ворота перед прогоном (runTaskNow): красные спеки прошлых прогонов дописываются к набору, затем «волна закоммичена —
 // дальше проверяет поезд влива», затем runGate из loops.mjs (то же уже прошло или упало на этом коде).
-import { presetSig, reviewStep, reviewAnswered, mergedBranches, stuckMark, stuckSteps, untriedSteps, idleRoute, waitStuckText } from "./idle.mjs";
+import { guardNeedsFix, presetSig, reviewStep, reviewAnswered, mergedBranches, stuckMark, stuckSteps, untriedSteps, idleRoute, waitStuckText } from "./idle.mjs";
 import { NO_GATE, canonInput, carryRedSpecs, runGate, twoRedGateAct } from "./loops.mjs";
 import { drainState } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { jobList } from "./jobs.mjs";
-import { agents, agentSession, push, sendWhenFree, ensureAgent, deliver } from "./agents.mjs";
+import { returnProof } from "./review-return.mjs";
+import { modelFor, runtimeNameFor, agents, agentSession, push, sendWhenFree, ensureAgent, deliver, rotateSlotIfDue } from "./agents.mjs";
 import { issueWagon } from "./trains.mjs";
-import { trainNext } from "./train-rules.mjs";
+import { issuedWait, trainNext } from "./train-rules.mjs";
 import { DATA, DRY, FINAL, logEvent, settings } from "./config.mjs";
-import { PRESETS, TREES, epicSlots, openEpics, orchOfKey, treeByKey } from "./trees.mjs";
+import { trainWaveOf, PRESETS, TREES, epicSlots, openEpics, orchOfKey, treeByKey } from "./trees.mjs";
 import { DIST_TASKS, codeFp, jobFresh } from "./fingerprint.mjs";
 import { exists, git, conflictingText } from "./git.mjs";
 import { late } from "./late.mjs";
 import { REGRESS_CHUNK, SUITE_FAM, curSnapOf, jobCovers, narrowRedRun, onlyStagingRed, realFail, redCarryOf, regexCovers, specsPlan, suiteRunArgs } from "./regress.mjs";
 import { PROJECT } from "../slots.mjs";
 import { specInput } from "./parsers.mjs";
-import { isSyncing, rebuildOne, snapNow } from "./snapshot.mjs";
+import { markSyncing, unmarkSyncing, isSyncing, rebuildOne, snapNow } from "./snapshot.mjs";
 import { PROJECT_HOOKS, TASKS, stepOfTask } from "./tasks.mjs";
 import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { selfCommitOn } from "./commit-rules.mjs";
 import { autoMerge, autoMergeReady, syncBeforeRun, syncDependency } from "./auto-merge.mjs";
 import { prompt } from "../prompts.mjs";
-import { waitsForOwner, inboxCards } from "./inbox.mjs";
+import { addOwnerQuestion, ibId, saveInbox, waitsForOwner, inboxCards, ownerAnswers } from "./inbox.mjs";
 
 const { agentCommit, gateFeedback, gateHint, deadlockClear, gateScope, testReqsOf, reqItemStatus } = late("relay.mjs", [
     "agentCommit",
@@ -478,6 +482,7 @@ async function autoChainStep(key, why, tries, keep) {
     const t = await rebuildOne(key);
     if (!t || !t.verdict)
         return;
+    if (issuedWait(t) || engineerHold(t)) return;
     if (t.train && !t.hasCode)
         return trainStep(t, (st) => chainOnce(key, t, st, why), (x, step) => chainNote(key, t, x, step, why));
     // Предшественник мог доехать до первого задания зависимого слота.
@@ -571,10 +576,12 @@ async function autoChainStep(key, why, tries, keep) {
         return run(task, input);
     };
     if (t.planError) return noteStuck("tests", t.planError);
-    if (stagingSlot(settings,key)) {
-        const stop = reviewStop(t,tokenBudget?.status(t.epic,t.wagon || t.wave));
-        if (stop) {
-            if (once("budget-stop")) note(stop,"budget-stop");
+    let checksOnly = false;
+    if (stagingSlot(settings,key) || exceptionMode()) {
+        const d = routeDecision(t);
+        checksOnly = d.action==="checks";
+        if (!checksOnly && d.reason && d.action!=="wait") {
+            if (once("hold-"+d.action)) note(d.reason,d.action==="hold" ? "budget-stop" : d.action);
             return;
         }
     }
@@ -601,7 +608,29 @@ async function autoChainStep(key, why, tries, keep) {
         if (!once(step))
             return;
         note("ревью после проверок", "review");
-        const r = await startReview(key).catch((e) => {
+        const onIncomplete = async (subject,gaps,unchanged) => {
+            const active = () => !DRY && !drainState() && !epicPaused(subject.epic) && autoTrainActive(key) &&
+                !jobList().some(j=>j.tree===key && !FINAL.includes(j.status)) && !agents.get(key)?.busy;
+            const reason = await returnProof(DATA,subject,gaps,{
+                prepare: async () => {
+                    if (!active()) throw Error("Возврат автору отложен до освобождения слота");
+                    const live = agents.get(key);
+                    const cap = tokenBudget?.config(subject.epic).turn;
+                    if (!live || live.dead) return ensureAgent(key,"",false,true);
+                    if (cap && live.ctxTok > cap && !live.pending?.size) return rotateSlotIfDue(live,true);
+                    return live;
+                },
+                current:async () => await unchanged() && active(),
+                send:(agent,reason,operationId) => {
+                    const wave = subject.wagon || subject.wave;
+                    const reply = subject.replyJob ? {findingIds:subject.replyIds,resultJobs:[subject.replyJob]} : {};
+                    deliver(agent,prompt("proof-return",{wave,reason}),"results",{operationId,reason:"missing-proof",...reply});
+                    logEvent("proof.return",{tree:key,wave,missing:gaps.length,operationId});
+                }
+            });
+            note("До ревью передано автору: "+reason.slice(0,200),"proof-return");
+        };
+        const r = await startReview(key,false,{onIncomplete}).catch((e) => {
             // Отказ до создания задания не расходует попытку. Сторож повторит после паузы маршрута.
             autoRan.delete(key + "|chain|" + t.fp + "|" + step);
             note("ревью отложено: " + e.message, "review-wait");
@@ -640,6 +669,7 @@ async function autoChainStep(key, why, tries, keep) {
         return;
     }
     if (!["green", "notneeded"].includes(v.guards)) {
+        if (guardNeedsFix(t)) return;
         if (!once("guards"))
             return;
         // Гард нужен, только если тронут продуктовый код или спеки приёмки, и только если на этом коде его ещё не было.
@@ -716,6 +746,7 @@ async function autoChainStep(key, why, tries, keep) {
     const tst = (t.stages || []).find((x) => x.id === "tests");
     if (tst && !tst.done)
         noteStuck("tests", v.tests === "green" ? "тесты на этом коде зелёные, но станция не отметилась" : "ставить нечего: пресетов нет или просьба без пунктов");
+    if (checksOnly) return;
     // Сначала регресс. Его исправления меняют снимок и обесценивают платное ревью.
     if (factory("proof") && rv && !rv.done && !planReady(t)) return;
     if (!["green", "notneeded"].includes(v.regress) && (t.regress || []).length) {
@@ -948,14 +979,30 @@ const waitTried = new Map();
  * не идёт. Первый шаг — снять отметки автопоезда «станция на этом коде уже ставилась» (её задачи давно кончились) и толкнуть
  * автопоезд: он поставит недостающие станции. Второй, если и после него тихо, — письмо оркестратору с причиной.
  */
+export { verifyEditedSlot } from "./completion.mjs";
+
+// Без явной квоты в журнале бюджета остаётся общий предел числа ревью из истории волны.
+function automaticBalance(t) {
+    const b=tokenBudget?.status(t.epic,t.wagon || t.wave);
+    if (exceptionMode() && b?.review && !b.review.capped && reviewCapped(t.key,jobList(),t)) b.review.capped=true;
+    return b;
+}
+
+// Один ответ для пульта, таймера и автопоезда. Синхронизация и предварительная
+// проверка связки выполняются до ожидания зависимости.
+export function routeDecision(t,balance=automaticBalance(t)) {
+    const question=inboxCards().find(c=>waitsForOwner(c,t.key) && (!c.wave || c.tree!==t.key || c.wave===(t.wagon || t.wave)?.toUpperCase()));
+    const cycle=dependencyCycle(t,snapNow()?.trees,question?.proofNeeds);
+    const stop=reviewStop(t,balance);
+    return completionDecision({t,balance,stop,question,cycle,engineer:engineerHold(t),wait:issuedWait(t) || dependencyWait(t)});
+}
+
 export function automaticHold(t) {
     if (!t) return "";
-    if (t.planError && !t.verdict?.merged) return t.planError;
     if (t.review?.preflightBlock) return t.review.preflightBlock;
-    const wait = dependencyWait(t);
-    if (wait) return wait;
     try {
-        return reviewStop(t,tokenBudget?.status(t.epic,t.wagon || t.wave));
+        const d=routeDecision(t);
+        return d.action==="checks" ? "" : d.reason;
     } catch (e) {
         return "Не удалось сверить допуск к ревью: "+e.message;
     }
@@ -1159,12 +1206,97 @@ export async function inspectCollision(a,b,files) {
     return result;
 }
 
+const checkTasks=new Set([...PROJECT.stations.beforeBuild,...GUARDS,...TESTS,"build"]);
+const {save:saveRepair}=late("runner.mjs",["save"]);
+function pendingException(t) {
+    if (!exceptionMode() || !t || DRY) return;
+    const issue=exceptionFor(t,jobList(),checkTasks);
+    if (issue?.kind==="regression") {
+        issue.jobs=issue.jobs.filter(j=>!onlyStagingRed(j.id) && !suiteRecovered(t,j,jobList()));
+        if (!issue.jobs.length) return;
+    }
+    return issue;
+}
+
+function engineerHold(t) {
+    if (!exceptionMode()) return "";
+    if (engineerBusy(t.key)) return "Оркестратор исправляет слот";
+    if (inboxCards().some(c=>c.exceptionFp===t.fp && c.tree===t.key && waitsForOwner(c,t.key))) return "Исключение ждёт решения владельца";
+    return pendingException(t) ? "Замечания ждут разбора оркестратором" : "";
+}
+
+function freeForRepair(t,key) {
+    const free=k=>{
+        const a=agents.get(k);
+        return !a?.busy && !a?.pending?.size && !a?.switching && !a?.protecting && !a?.operation && !a?.tokenHold && !agentSession(k)?.pausedTurn;
+    };
+    return key && !drainState() && !epicPaused(t.epic) && (settings.autoTrain || stagingSlot(settings,t.key)) && !autoTrainOffFor(t.key) &&
+        t.fp && (t.wagon || t.wave) && t.hasCode && !t.readOnly && t.exists && !t.archived && !t.verdict?.merged && !t.planError &&
+        t.branch && t.branch===t.plannedBranch && !issuedWait(t) && !dependencyWait(t) && free(t.key) && free(key) &&
+        !inboxCards().some(c=>waitsForOwner(c,t.key) || waitsForOwner(c,key)) &&
+        !jobList().some(j=>(j.tree===t.key || j.slot===t.key) && !FINAL.includes(j.status));
+}
+
+async function handleException(t,issue,verifyConflict) {
+    const key=orchOfKey(t.key), wave=t.wagon || t.wave;
+    if (!freeForRepair(t,key) || isSyncing(t.key) || choosingStep.has(t.key) || engineerBusy(key)) return;
+    const release=acquireEngineer(t.key,key,issue.cards);
+    markSyncing(t.key);
+    const current=()=>{
+        const live=snapNow()?.trees.find(x=>x.key===t.key);
+        const rec=treeByKey(t.key);
+        return exceptionMode() && live?.fp===t.fp && live.epic===t.epic && rec?.plannedBranch===t.branch && rec.path===t.path && !rec.readOnly &&
+            (!t.train || trainWaveOf(t.key)===wave) && freeForRepair(live,key) &&
+            issue.jobs.every(j=>!j.cancelled && jobList().includes(j) && (issue.proof ? j.reported && j.reviewReply===issue.reply : !j.reported)) &&
+            (!issue.proof || (jobList().includes(issue.proof) && !issue.proof.cancelled && issue.proof.status==="ok" &&
+                live.reviewScope===issue.jobs[0].reviewScope));
+    };
+    let patch;
+    try {
+        if (!current()) return;
+        if (!tokenBudget || runtimeNameFor(key)!=="codex") throw Error("Разбор требует бюджета и оркестратора Codex");
+        const checks=[...t.proofChecks || [],...t.presets || [],...t.defaultChecks || []]
+            .filter(p=>checkTasks.has(p.task) && TASKS[p.task]).map(p=>({task:p.task,input:p.input || ""}));
+        logEvent("orch.exception",{key,tree:t.key,wave,kind:issue.kind,jobs:issue.jobs.map(j=>j.id),findings:issue.cards.map(f=>f.id),proof:issue.proof?.id});
+        patch=await repair({data:DATA,t,key,model:modelFor(key),issue,checks,trees:snapNow().trees,jobs:jobList(),budget:tokenBudget,answers:ownerAnswers(),
+            current:deep=>deep && verifyConflict ? verifyConflict().then(ok=>ok && current()) : current()});
+        saveRepair();
+        logEvent("orch.repaired",{key,tree:t.key,wave,files:patch.files,detail:patch.reply});
+    } catch (e) {
+        const hold=exceptionHold(t,mask(e.message).slice(0,1200),epicPaused(t.epic));
+        const text=hold.why;
+        logEvent("orch.held",{key,...hold});
+        if (!inboxCards().some(c=>c.exceptionFp===t.fp && waitsForOwner(c,t.key))) {
+            const proofNeeds=e.proofNeeds?.filter(id=>snapNow().trees.some(x=>x.epic===t.epic && x.wagons?.some(w=>w.wave===id)));
+            const reviewJob=issue.jobs.find(j=>j.task==="review" && j.reported)?.id;
+            addOwnerQuestion({id:ibId(),kind:"ownerq",tree:t.key,epic:t.epic,wave,text,at:Date.now(),exceptionFp:t.fp,proofNeeds,reviewJob});
+            saveInbox();
+        }
+    } finally {
+        unmarkSyncing(t.key);
+        release();
+    }
+    if (!patch) return;
+    const next=await rebuildOne(t.key);
+    if (!next || next.fp===t.fp || (next.wagon || next.wave)!==wave || !freeForRepair(next,key)) return;
+    if (patch.check) {
+        try { await runTask(t.key,patch.check.task,patch.check.input,"автопоезд",{proofCheck:true}); }
+        catch (e) { logEvent("orch.check.held",{tree:t.key,wave,why:mask(e.message)}); }
+    }
+    await autoChain(t.key,"исправление оркестратора");
+}
+
 let checkingConflicts=false;
 export async function watchConflicts() {
-    if (!conflictOnly() || checkingConflicts || DRY || !tokenBudget || !snapNow() || drainState()) return;
+    if (!(exceptionMode() || conflictOnly() && tokenBudget) || checkingConflicts || DRY || !snapNow() || drainState()) return;
     checkingConflicts=true;
     try {
-        const ready = t => autoTrainActive(t.key) && !epicPaused(t.epic) && !automaticHold(t) && !agents.get(t.key)?.busy &&
+        if (exceptionMode()) for (const t of snapNow().trees) {
+            if (t.kind!=="slot") continue;
+            const issue=pendingException(t);
+            if (issue) await handleException(t,issue);
+        }
+        const ready = t => autoTrainActive(t.key) && !epicPaused(t.epic) && !(exceptionMode() ? engineerHold(t) : automaticHold(t)) && !agents.get(t.key)?.busy &&
             !isSyncing(t.key) && !jobList().some(j=>j.tree===t.key && LIVE_ST.includes(j.status));
         const active=snapNow().trees.filter(t=>t.kind==="slot" && t.hasCode && !t.readOnly && t.exists && !t.archived &&
             !t.verdict?.merged && t.branch && t.branch===t.plannedBranch && ready(t));
@@ -1179,6 +1311,12 @@ export async function watchConflicts() {
             if (!key || !valid() || agents.get(key)?.busy || agents.get(key)?.pending?.size) continue;
             const problems=await inspectCollision(a,b,files);
             if (!problems.length) continue;
+            if (exceptionMode()) {
+                const conflict={other:b?.key || "staging",files:problems};
+                const verify=async()=> (!b || ready(b)) && collisionDigest(problems)===collisionDigest(await inspectCollision(a,b,files));
+                await handleException(a,{kind:"conflict",jobs:[],cards:[],conflict},verify);
+                continue;
+            }
             const identity=[a.epic,a.branch,b?.branch || "staging"];
             const dir=path.join(DATA,"branch-conflicts");
             const fresh=problems.filter(p=>!fs.existsSync(path.join(dir,collisionDigest([...identity,p.digest]))));

@@ -30,17 +30,17 @@ export async function scanPatch(root,base) {
   if (!patch.ok) throw Error("Не удалось получить полный патч")
   return patch.out
 }
-export async function xray(root,changed=[],patch="") {
+export async function xray(root,changed=[],patch="",select=null) {
   const loose = await git(root,["ls-files","-z","--others","--exclude-standard"],60000,true)
   if (!loose.ok) throw Error("Не удалось проверить новые файлы")
   const added = new Set(loose.out.split("\0").filter(Boolean))
   let stubs = stubsInPatch(patch)
   const real = await fs.realpath(root), all = new Set((await filesOf(root)).filter(f => !privateFile(f)))
-  const files = [], issues = [], edges = [], tags = new Map(), touched = new Set(changed)
+  const files = [], issues = [], edges = [], tags = new Map(), tagsByFile = new Map(), touched = new Set(changed)
   const skippedFiles = []
   let skipped = 0
   for (const f of [...all].sort()) {
-    if (!source.test(f)) continue
+    if (!source.test(f) || (select && !select(f))) continue
     const src = path.join(real,f), st = await fs.lstat(src).catch(() => null)
     if (!st?.isFile() || st.size > sourceLimitMiB * 1048576 || await fs.realpath(src) !== src) {
       skipped++
@@ -67,7 +67,11 @@ export async function xray(root,changed=[],patch="") {
         else if (touched.has(f)) issues.push({file:f,line:n,kind:"не найден локальный импорт"})
       }
       if (/(?:^|\/)(?:tests?|specs?|__tests__)\/|[._-](?:test|spec)\./i.test(f)) {
-        for (const [,id] of line.matchAll(/\[(i\d{1,3}[a-z]?)\]/gi)) tags.set(id.toLowerCase(),f)
+        for (const [,id] of line.matchAll(/\[(i\d{1,3}[a-z]?)\]/gi)) {
+          tags.set(id.toLowerCase(),f)
+          if (!tagsByFile.has(f)) tagsByFile.set(f,new Set())
+          tagsByFile.get(f).add(id.toLowerCase())
+        }
       }
       if (touched.has(f) && /(?:password|api[_-]?key|secret)\s*[:=]\s*["'][^"']{6,}/i.test(line))
         issues.push({file:f,line:n,kind:"возможный секрет"})
@@ -81,7 +85,7 @@ export async function xray(root,changed=[],patch="") {
     reverse.get(b).push(a)
   }
   for (const file of affected) for (const parent of reverse.get(file) || []) affected.add(parent)
-  return {files,edges,skipped,skippedFiles,issues,stubs,tags:Object.fromEntries(tags),affected:[...affected].sort()}
+  return {files,edges,skipped,skippedFiles,issues,stubs,tagsByFile,tags:Object.fromEntries(tags),affected:[...affected].sort()}
 }
 export function summary(scan) {
   return {files:scan.files.length,links:scan.edges.length,skipped:scan.skipped,skippedFiles:scan.skippedFiles,

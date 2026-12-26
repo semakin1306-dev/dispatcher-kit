@@ -7,7 +7,7 @@
 import { collectionHint } from "./review-cycle.mjs";
 import { EPIC_CLI, HOME, PROJECT, fwd } from "../slots.mjs"
 import { DATA, PORT } from "./config.mjs"
-import { firstReview } from "./review-focus.mjs"
+import { authorFocus, firstReview } from "./review-focus.mjs"
 import { prompt } from "../prompts.mjs"
 
 /** Длина общего начала двух строк (для проверки «префикс не плавает»). */
@@ -25,7 +25,7 @@ export const commonPrefix = (a, b) => {
 export const TOOLS_EXTRA = []
 
 export function toolsSection({ slot = false, logsDir = fwd(DATA) + "/logs", cli = fwd(HOME) + "/scripts/dev/dash-log.mjs", port = PORT } = {}) {
-  return [prompt("tools", { logsDir, cli, port }),
+  return [slot ? prompt("slot-tools") : prompt("tools", { logsDir, cli, port }),
     ...TOOLS_EXTRA.map((x) => (typeof x === "function" ? x({ slot }) : x)).filter(Boolean)].join("\n")
 }
 
@@ -43,14 +43,15 @@ export const RESULTS_MARK = "──────── ИТОГИ ─────
 export const RESULTS_MAX = 8000;
 export const RESULTS_BAD_MAX = 2000;
 
-export function resultsMessage({ lines = [], bad = [], hint = "", auto = false, source = "", singleReview = false, hasReview = false }) {
+export function resultsMessage({ lines = [], bad = [], hint = "", auto = false, source = "", singleReview = false, hasReview = false, findings = [] }) {
   // Radio-шапка: кто поставил прогоны, если это не владелец. Без неё автоотчёт оркестратора читался как слово владельца.
   const src = auto && source ? "Источник: " + source + "." : ""
-  const rules = singleReview ? [prompt("review-class"), prompt("results-review")] : [RESULTS_RULES, hasReview && prompt("review-class"), DECISION_HELP]
-  const msg = [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), src, ...rules, RESULTS_MARK, lines.join("\n"), ...bad, hint].filter(Boolean).join("\n\n")
+  const rules = singleReview ? [authorFocus(findings) || prompt("review-class"), prompt("results-review")]
+    : [RESULTS_RULES, hasReview && prompt("review-class"), hasReview && "По ID: <id> ИСПРАВЛЕНО: проверка / ВОЗРАЖЕНИЕ: факт / ОТКРЫТО: причина.", DECISION_HELP]
+  const msg = [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), src, ...rules, RESULTS_MARK, ...bad, lines.join("\n"), hint].filter(Boolean).join("\n\n")
   if (msg.length <= RESULTS_MAX)
     return msg
-  return msg.slice(0, RESULTS_MAX) + "\n\n… (отчёт сокращён: полный лог — `node ~/scripts/dev/dash-log.mjs jNNNN`)"
+  return msg.slice(0, RESULTS_MAX) + "\n\n… (отчёт сокращён)"
 }
 
 export const REPORT_RULES = prompt("report-rules")

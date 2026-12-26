@@ -1,3 +1,4 @@
+import { acceptanceGaps } from "./accept-proof.mjs"
 import { syncedReview } from "./synced-review.mjs";
 import fs from "node:fs"
 import path from "node:path"
@@ -78,7 +79,26 @@ export function proofChecks(plan,t,jobs,needs = [],audited = null) {
   return checks
 }
 
-export function criteria(plan,wave,scan) {
+// Точный вход теста связываем с его файлом. Метка [i2] в соседней волне ничего не доказывает.
+function testPath(input) {
+  return typeof input === "string" && /^[\w./@-]+\.(?:spec|test)\.[a-z]+$/i.test(input) ? input : ""
+}
+const suffix = (file,input) => file === input || file.endsWith("/"+input)
+
+export async function planGaps(root,plan,wave) {
+  const links = proofLinks(plan)
+  const acceptance = acceptanceGaps(root,plan,wave,PROJECT.accept?.proofMap)
+  if (!links.length) return acceptance
+  const sources = new Set(links.map(x=>x?.file))
+  const inputs = links.filter(x=>x?.id).map(x=>testPath(x.input))
+  const select = file => sources.has(file) || inputs.some(input=> input ? suffix(file,input) : /(?:tests?|specs?|__tests__)\/|[._-](?:test|spec)\./i.test(file))
+  const scan = await xray(root,[],"",select)
+  const gaps = new Set()
+  criteria(plan,wave,scan,gaps)
+  return [...gaps,...acceptance]
+}
+
+export function criteria(plan,wave,scan,gaps=null) {
   const block = criteriaBody(plan,wave.toUpperCase())
   const {items,errors} = block ? parseChecklist("```checklist\n"+block+"\n```") : {items:[],errors:[]}
   if (errors.length || (block && !items.length) || (!block && /^```checklist/m.test(plan))) throw Error("Не удалось разобрать критерии волны")
@@ -88,16 +108,39 @@ export function criteria(plan,wave,scan) {
     if (!x || typeof x.file !== "string" || !x.file || typeof x.task !== "string" || !x.task || typeof (x.input ?? "") !== "string")
       throw Error("В доказательстве нужны file и task")
     const row = scan.files.find(f => f.file === x.file)
-    if (!row || (x.symbol && !row.symbols.some(([s]) => s === x.symbol))) throw Error("Не найдено в коде — "+x.file+" "+(x.symbol || ""))
+    if (!row || (x.symbol && !row.symbols.some(([s]) => s === x.symbol))) {
+      if (scan.skippedFiles?.some(f=>f.file===x.file)) throw Error("Не удалось проверить файл "+x.file)
+      const reason = "Не найдено в коде — "+x.file+(x.symbol ? " · "+x.symbol : "")
+      if (!gaps) throw Error(reason)
+      gaps.add(reason)
+    }
     if (x.id) {
       if (seen.has(x.id) || !items.some(y => y.id === x.id && y.how === "auto")) throw Error("Неверная связь критерия "+x.id)
       seen.add(x.id)
     }
   }
   for (const i of items.filter(i => i.how === "auto")) {
-    if (!scan.tags[i.id] || !seen.has(i.id)) throw Error("Нужны тест с меткой ["+i.id+"] и связь dispatcher-proof")
+    if (!seen.has(i.id)) throw Error("Нужна связь dispatcher-proof для ["+i.id+"]")
+    const input = testPath(links.find(x=>x.id===i.id)?.input)
+    const tagged = input && scan.tagsByFile ? [...scan.tagsByFile].some(([file,ids])=>suffix(file,input) && ids.has(i.id)) : scan.tags[i.id]
+    if (!tagged) {
+      const reason = "Нужен тест с меткой ["+i.id+"]"+(input ? " в "+input : "")+" — "+i.todo+" → "+i.expect
+      if (!gaps) throw Error(reason)
+      gaps.add(reason)
+    }
   }
   return {links,manual:items.filter(i => i.how === "manual").map(i => i.id)}
+}
+
+// Будущих файлов пока может не быть. Проверяем структуру связей и возможность
+// назначить проверку. Содержимое и настоящие результаты проверит inspectWave.
+export function checkProofPlan(plan,wave,presets,tasks=TASKS) {
+  const {links}=criteria(plan,wave,{files:[],tags:{}},new Set())
+  for (const x of links) {
+    if (!Object.hasOwn(tasks,x.task) && x.task!=="build") throw Error("Неизвестная задача в dispatcher-proof — "+x.task)
+    if (x.input && !presets.some(p=>p.task===x.task && p.input===x.input))
+      throw Error("В проверках волны нет "+x.task+"="+x.input)
+  }
 }
 
 export function receipts(key,jobs,needs,content,read,wave,inputs) {

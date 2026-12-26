@@ -26,7 +26,7 @@ export function sandboxHome(data,key,root,identity) {
   return path.join(data,"sandbox",createHash("sha256").update(JSON.stringify(scope)).digest("hex"))
 }
 
-export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",reviewIdentity=""},cmd,args,opts) {
+export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",reviewIdentity="",readTrees=[]},cmd,args,opts) {
   if (!sandboxStatus().installed) throw Error("Строгой песочнице нужны Linux и /usr/bin/bwrap")
   const root = fs.realpathSync(cwd)
   if (opts.cwd && !inside(root,fs.realpathSync(opts.cwd))) throw Error("Рабочий каталог вне слота")
@@ -68,8 +68,9 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",
   if (profile.bin) env.PATH = profile.bin+":"+env.PATH
   // При смене снимка путь в контексте Codex остаётся постоянным. Исходная папка снаружи не монтируется.
   const snapshot = agent && readOnly && !hidden.length && key.startsWith("once:") && /^[a-f0-9]{64}$/.test(reviewIdentity)
+  const engineer = agent && readOnly && !hidden.length && key.startsWith("exception:") && readTrees.length>0
   const mount = snapshot ? "/review" : root
-  if (snapshot) {
+  if (snapshot || engineer) {
     for (const f of ["factory.mjs","dashboard/review-reader.mjs"])
       flags.push("--ro-bind",fileURLToPath(new URL("../"+f,import.meta.url)),"/review-tools/"+f)
   }
@@ -89,6 +90,20 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",
     }
   }
   flags.push(readOnly ? "--ro-bind" : "--bind",root,mount)
+  // Читатель ревью работает только под /review. Здесь ему доступны справка
+  // и те же проверенные снимки, что видны из рабочего каталога разбора.
+  if (engineer) {
+    const file=path.join(root,"case.json")
+    if (!fs.lstatSync(file).isFile()) throw Error("Нет справки разбора")
+    flags.push("--ro-bind",file,"/review/case.json")
+  }
+  // В изолированном разборе видны только очищенные копии из хранилища аудита.
+  for (const [i,dir] of readTrees.entries()) {
+    if (!engineer || fs.realpathSync(dir)!==dir ||
+        path.dirname(dir)!==path.join(data,"audit","trees") || !/^[a-f0-9]{64}$/.test(path.basename(dir))) throw Error("Неверный снимок слота")
+    flags.push("--ro-bind",dir,path.join(root,"slot-"+i))
+    flags.push("--ro-bind",dir,"/review/slot-"+i)
+  }
   const meta = path.join(root,".git")
   if (fs.existsSync(meta)) {
     ro(meta)

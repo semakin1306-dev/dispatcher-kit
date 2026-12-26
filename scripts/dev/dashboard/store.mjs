@@ -50,7 +50,11 @@ export function writeAtomicSync(file, data, opts = {}) {
         finally {
             fs.closeSync(fd);
         }
-        for (let i = 0;; i++) {
+        // Публикация нового файла без подмены уже существующего.
+        if (opts.exclusive) {
+            fs.linkSync(tmp,file);
+            fs.unlinkSync(tmp);
+        } else for (let i = 0;; i++) {
             try {
                 fs.renameSync(tmp, file);
                 break;

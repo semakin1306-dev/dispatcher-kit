@@ -33,7 +33,7 @@ export const PROJECT_MODES = ["full", "light"]
 
 export const ID_RE = /^[a-z][a-z0-9-]{0,39}$/
 const REMOTE_RE = /^[A-Za-z0-9._-]+$/
-const TOP_KEYS = ["schema", "name", "mode", "repo", "agent", "areas", "deny", "protected", "slotPrepare", "tasks", "stations", "machines",
+const TOP_KEYS = ["scopeDependencies", "schema", "name", "mode", "repo", "agent", "areas", "deny", "protected", "slotPrepare", "tasks", "stations", "machines",
   "serviceChecks", "localRule", "remoteRule", "release", "accept", "fullRun", "ci", "modules", "limits"]
 
 /**
@@ -208,6 +208,16 @@ export function validateProject(raw) {
     refTasks(a.tasks, p + ".tasks")
   }
 
+  if (raw.scopeDependencies !== undefined) {
+    if (!Array.isArray(raw.scopeDependencies)) E("scopeDependencies","ожидается список связей")
+    else raw.scopeDependencies.forEach((rule,i) => {
+      const key = "scopeDependencies[" + i + "]"
+      if (!isObj(rule) || !isStrList(rule.when) || !rule.when.length || !isStr(rule.reason) || /[\r\n]/.test(rule.reason))
+        return E(key,"задайте when (шаблоны путей), add (точный путь) и reason (обоснование)")
+      if (!isStr(rule.add) || /[\\:*?\x00-\x1f`]|(^|\/)(?:\.{1,2}|\.git|)(?:\/|$)/i.test(rule.add) || rule.add.trim() !== rule.add)
+        E(key + ".add","нужен точный относительный путь файла без шаблона")
+    })
+  }
   // deny, protected, slotPrepare
   const deny = optObj("deny")
   if (deny) { for (const k of ["commands", "edit", "read", "ask"]) optList(deny, "deny", k); optBool(deny, "deny", "base") }
@@ -260,6 +270,7 @@ export function validateProject(raw) {
     if (!Array.isArray(raw.serviceChecks)) E("serviceChecks", "ожидается список проверок")
     else raw.serviceChecks.forEach((s, i) => {
       if (!isObj(s) || !isStr(s.name) || !isStr(s.check)) E("serviceChecks[" + i + "]", "нужны название name и команда check")
+      else if (s.sshAgent !== undefined && typeof s.sshAgent !== "boolean") E("serviceChecks[" + i + "].sshAgent", "ожидается логическое значение")
     })
   }
   // machines
@@ -329,7 +340,7 @@ export function validateProject(raw) {
   }
   const accept = optObj("accept")
   if (accept) {
-    for (const k of ["run", "specGlob", "standUrl"]) optStr(accept, "accept", k)
+    for (const k of ["run", "specGlob", "standUrl", "proofMap"]) optStr(accept, "accept", k)
     // autoRun — после выката на стенд прогонять приёмку волн с чек-листом и спекой самим; autoRecord — с видеозаписью
     for (const k of ["autoRun", "autoRecord"]) if (accept[k] !== undefined && typeof accept[k] !== "boolean") E("accept." + k, "true/false")
     // ready — готовность стенда перед приёмкой: url (ответ 2xx/3xx/4xx, не 5xx) или cmd (код 0), tries, pauseSec
@@ -466,6 +477,7 @@ function validateMachines(machines, p0, E) {
     if (id !== "local" && !isStr(m.ssh)) E(p + ".ssh", "у удалённой машины обязателен ssh-хост (как в ~/.ssh/config)")
     if (isStr(m.ssh) && !isStr(m.dir)) E(p + ".dir", "у удалённой машины обязательна рабочая папка `dir`")
     if (m.workers !== undefined && !(Number.isInteger(m.workers) && m.workers >= 1)) E(p + ".workers", "число воркеров — целое от 1")
+    if (m.sandboxOnly !== undefined && (typeof m.sandboxOnly !== "boolean" || id === "local")) E(p + ".sandboxOnly", "только для удалённых машин, true/false")
     if (m.prefer !== undefined && typeof m.prefer !== "boolean") E(p + ".prefer", "prefer — true/false (машина первой в очереди мест)")
     if (m.view !== undefined && typeof m.view !== "boolean") E(p + ".view", "view — true/false (экран прогонов на этой машине)")
     if (m.view === true && !isStr(m.ssh)) E(p + ".view", "экран ставится на удалённую машину по ssh — у машины нужен `ssh`")
@@ -593,6 +605,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     prepare: m.prepare || [], services: (m.services || []).map((s) => ({ name: s.name, up: s.up, down: s.down || "", check: s.check || "" })),
     // prefer — машина в очереди мест первой и без ожидания (по умолчанию эта машина последняя: SPILL_MS);
     // laneMax — потолок одновременных прогонов дорожки на машине ({ "db": 4 }), сверх него места дорожке не даются.
+    ...(m.sandboxOnly ? {sandboxOnly:true} : {}),
     lastFreeGB: m.lastFreeGB, memory: m.memory, ready: m.ready, budget: m.budget,
     prefer: m.prefer === true, laneMax: isObj(m.laneMax) ? { ...m.laneMax } : null,
     view: m.view === true, // экран прогонов этой машины (laptop-view.mjs): окно на машине, данные — только чтение отсюда
@@ -618,6 +631,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
     },
     areas, tasks,
     deny: { commands: merge("commands"), edit: merge("edit").map(fwd), read: merge("read").map(fwd), ask: merge("ask") },
+    scopeDependencies: raw.scopeDependencies || [],
     protected: (raw.protected || []).map(fwd),
     slotPrepare: (raw.slotPrepare || []).map((s) => ({ run: s.run, when: s.when || "always" })),
     stations: {
@@ -659,6 +673,7 @@ export function normalizeProject(raw, { baseDir = HOME, file = "", cpus = os.cpu
       } : null,
     } : null,
     accept: {
+      proofMap: raw.accept?.proofMap || "",
       run: (raw.accept && raw.accept.run) || "", specGlob: (raw.accept && raw.accept.specGlob) || "", standUrl: (raw.accept && raw.accept.standUrl) || "",
       prices: raw.accept?.prices || {},
       autoRun: !!(raw.accept && raw.accept.autoRun), autoRecord: !!(raw.accept && raw.accept.autoRecord),

@@ -226,7 +226,7 @@ export async function sampleStack() {
   if (!checking && PROJECT.serviceChecks?.length && Date.now() - lastProbe >= 60000) {
     checking = true
     try {
-      checked = await checkServices(PROJECT.serviceChecks, s => ls.check(s, PROJECT.repo.main, 10000))
+      checked = await checkServices(PROJECT.serviceChecks, s => ls.check(s, PROJECT.repo.main, 10000, s.sshAgent === true))
       lastProbe = Date.now()
     } finally { checking = false }
   }

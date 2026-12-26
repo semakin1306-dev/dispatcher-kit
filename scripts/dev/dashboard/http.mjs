@@ -1,4 +1,5 @@
 import { deferRegression } from "./review-scope.mjs";
+import { engineerStatus } from "./orch-exception.mjs";
 import { budget as tokenBudget } from "./service-usage.mjs";
 import {epicStateChanged} from "./orch-start.mjs";
 import {reports,scenarioCards} from "./efficiency-store.mjs";
@@ -67,7 +68,7 @@ import {
     startAgent,
     stopAgent,
 } from "./agents.mjs";
-import { autoChain, autoRan, autoTrainActive, frozenAfterCommit, jobsForState, manualChain, narrowBySuites, startManualChain } from "./autochain.mjs";
+import { routeDecision, autoChain, autoRan, autoTrainActive, frozenAfterCommit, jobsForState, manualChain, narrowBySuites, startManualChain } from "./autochain.mjs";
 import { issueWagon, markLanded } from "./trains.mjs";
 import { isTrain, normWave } from "./train-rules.mjs";
 import { SENSITIVE, branchChanges, fileDiff, graphCaches, graphData, safeRel, withTrailer, workChanges } from "./changes.mjs";
@@ -77,7 +78,8 @@ import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { restartSpawnArgs } from "./restart-rules.mjs";
 import { brief } from "./epic-journal.mjs";
 import { autoOwnerToggle, autoOwnerUntil } from "./auto-owner.mjs";
-import { epicJournalOp, epicProgressOp, readEventsSince } from "./epic-progress.mjs";
+import { slotHistory } from "./slot-history.mjs";
+import { JOURNAL_BYTES, epicJournalOp, epicProgressOp, readEventsSince } from "./epic-progress.mjs";
 import { TOKEN_WINDOW_DAYS, tokenStatsOf } from "./token-stats.mjs";
 import { retroGet, retroStart } from "./retro.mjs";
 import { dispatcherState, dispatcherSend, dispatcherRunNow } from "./dispatcher-agent.mjs";
@@ -129,7 +131,7 @@ import {
     slotFacts,
     testReqsPublic,
 } from "./relay.mjs";
-import { recentNotes, reviewStop, startReview } from "./review.mjs";
+import { recentNotes, startReview } from "./review.mjs";
 import { catalog as agentSettingsCatalog, save as saveAgentSettings, setEpicAgent as setAgentEpicAgent, setSlotModel as setAgentSlotModel } from "./agent-settings.mjs";
 import { annotGet, annotPost, ownerAnswer } from "./annot.mjs";
 import { backlogHttp, retroTriageBrief } from "./backlog.mjs";
@@ -248,6 +250,15 @@ function traceFrames(zip) {
 
 // После завершения хода обновляем расход при первом запросе. Одновременные вкладки делят одно чтение.
 let tokenCache;
+let historyCache;
+function historyTurns() {
+    if (!historyCache || historyCache.rev !== usageRevision) {
+        const rows = readEventsSince(EVENTS_JSONL,0,JOURNAL_BYTES).then(events=>events.filter(e=>e.type==="agent.turn" || (e.type==="agent.service" && e.jobId)));
+        historyCache = {rev:usageRevision,rows};
+    }
+    return historyCache.rows;
+}
+
 async function tokenStatsCached(now = Date.now()) {
     if (tokenCache?.revision === usageRevision && now - tokenCache.at < 60e3)
         return tokenCache.data;
@@ -952,9 +963,18 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
             budget: t.epic && balances ? balances(t.epic,t.wagon || t.wave) : undefined, presets: t.presets || PRESETS[t.key] || [], defaultWave: t.wave, tokens: tokens.byKey[t.key] || null }));
         for (const t of views) {
             t.stagingRoute = !!settings.stagingSlots?.includes(t.key);
+            const work = engineerStatus(t.key);
+            if (work?.slot === t.key) {
+                t.engineer = work;
+                t.next = {kind:"info",text:("Оркестратор " + work.phase + " · " + (work.findings.join(", ") || "разбор исключения"))};
+                t.group = "work";
+                continue;
+            }
             if (!t.stagingRoute || running.has(t.key) || t.next?.act === "slotsync" || t.after?.some(k => !t.deps?.find(d => d.key === k)?.present)) continue;
-            const stop = reviewStop(t,t.budget);
-            if (stop) t.next = {kind:"warn",text:stop};
+            const d = routeDecision(t,t.budget);
+            t.completion = d;
+            if (d.reason && d.action!=="wait" && !agents.get(t.key)?.busy)
+                t.next = {kind:d.action==="checks" || d.action==="engineer" ? "info" : "warn",text:d.reason};
         }
         return send(res, 200, {
             ...projectPublic(),
@@ -1065,6 +1085,11 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
     if (req.method === "GET" && url.pathname === "/api/retro") {
         const r = retroGet(url.searchParams.get("epic") || "");
         return send(res, r.code, r.body);
+    }
+    if (req.method === "GET" && url.pathname === "/api/slot-history") {
+        const t = TREES.find(x=>x.key===url.searchParams.get("tree") && x.kind==="slot" && (!x.epic || x.epic===VIEW));
+        if (!t) return send(res,404,{error:"Нет такого слота в эпике"});
+        return send(res,200,slotHistory(t,jobList(),await historyTurns(),url.searchParams.get("count")));
     }
     if (req.method === "GET" && url.pathname === "/api/epic-journal") {
         const q = url.searchParams;
@@ -1893,6 +1918,8 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
     // Агент, который больше 5 минут ждёт разрешения, перезапуск не держит: человек может не ответить вовсе.
     if (url.pathname === "/api/drain") {
         const busyJobs = jobList().filter((j) => ["running", "waiting"].includes(j.status)).map((j) => ({ id: j.id, task: j.task, tree: j.tree, status: j.status }));
+        for (const t of TREES) if (engineerStatus(t.key)?.slot === t.key)
+            busyJobs.push({id:"разбор "+t.key,task:"exception",tree:t.key,status:"running"});
         const permStuck = (a) => a.pending.size > 0 && Date.now() - (a.permAt || 0) > 5 * 60e3;
         const busyAgents = [...agents.values()].filter((a) => !a.dead && (a.busy || a.pending.size) && !permStuck(a)).map((a) => ({ key: a.key, pending: a.pending.size }));
         const fr = (() => {

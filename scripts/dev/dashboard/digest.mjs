@@ -263,6 +263,8 @@ export function guardReason(lines) {
     if (!name) return "";
     const start=lines.slice(0,end).findLastIndex(l=>l.includes("["+name+"]"));
     if (start<0) return "";
+    const own = lines[start].trim();
+    if (/\.[a-z0-9]+\b/i.test(own) && !/\]\s*OK\b/i.test(own)) return own.slice(0,450);
     return lines.slice(start,end).filter(l=>/^\s*[•✗✖-].*\.[a-z]+\b/i.test(l)).slice(0,5).map(l=>l.trim().slice(0,450)).join("\n");
 }
 

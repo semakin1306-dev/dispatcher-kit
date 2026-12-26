@@ -402,3 +402,60 @@ test("одиночное ревью передаёт автору ID, причи
     assert.doesNotMatch(msg,/Дубликат/)
     assert.ok(msg.length<=P.RESULTS_MAX)
 })
+
+test("слот получает сравнение и путь до длинной сводки без команд чтения закрытых логов", async () => {
+    const {logPath} = await import("./config.mjs")
+    const jobs = ["j91","j92"].map((id,i)=>({id,tree:A,task:i?"security":"jest",auto:true,status:"fail",label:"Проверка",input:"x".repeat(9000)}))
+    loadJobs(jobs)
+    fs.mkdirSync(path.dirname(logPath("j91")),{recursive:true})
+    fs.writeFileSync(logPath("j91"),'Error: expect(received).toEqual(expected)\n- Expected - 1\n+ Received + 1\n- "code": "old"\n+ "code": "blocked"\n+ "password": "do-not-share"')
+    fs.writeFileSync(logPath("j92"),'[guard:mask] И2: узел вне реестра: pages/[id].vue\nКРАСНЫЙ шаг 3/7: guard:mask (код 1)')
+    const msg=R.resultsText(["j91","j92"],{to:A,record:false})
+    for(const text of [msg,R.buildReport(jobs[0],{to:A})]) {
+        assert.match(text,/"old"/)
+        assert.match(text,/"blocked"/)
+        assert.doesNotMatch(text,/dash-log\.mjs|do-not-share|⤷ Полный лог/)
+    }
+    assert.match(msg,/pages\/\[id\]\.vue/)
+    assert.match(msg,/ДАЛЬШЕ: ПЕРЕПРОГОН/)
+    assert.doesNotMatch(msg,/Нужно от оркестратора/)
+})
+
+test("пакет с падением уходит один раз автору без вызова оркестратора", async () => {
+    const {settings,logPath} = await import("./config.mjs")
+    const prev = settings.autoResults
+    try {
+        settings.autoResults = true
+        const slot = fake(A), orch = fake(ORCH)
+        loadJobs([{id:"j93",tree:A,task:"jest",auto:true,status:"fail",label:"Тесты"}])
+        fs.mkdirSync(path.dirname(logPath("j93")),{recursive:true})
+        fs.writeFileSync(logPath("j93"),"Expected: 2\nReceived: 3")
+        R.resultQ.set(A,{ids:["j93"]})
+        R.flushResults(A,0)
+        R.flushResults(A,0)
+        assert.equal(got(slot).length,1)
+        assert.match(got(slot)[0],/Expected: 2\nReceived: 3/)
+        assert.deepEqual(got(orch),[])
+        assert.deepEqual(sends,[])
+    } finally {
+        settings.autoResults = prev
+        R.resultQ.delete(A)
+    }
+})
+
+test("реальная сборка пакета с длинными подсказками и двумя ревью сохраняет все ID",()=>{
+    const jobs=[91,92].map(j=>{
+        const findings=Array.from({length:9},(_,i)=>({id:"rc-j"+j+"-"+i,severity:"blocking",status:"open",file:"app.ts",line:i+1,
+            defect:"ошибка "+i+"!".repeat(490),reproduce:"пример "+i,check:"задача=test=scope"+i}))
+        const text=findings.map(f=>"- app.ts:"+f.line+" — "+f.defect+" ¦ "+f.reproduce+" ¦ "+f.check).join("\n")
+        return {id:"j"+j,tree:A,task:"review",auto:true,status:"fail",label:"Ревью",reviewCollection:true,
+            reviewCycle:{rounds:3,replaced:1,pending:4},review:{verdict:"ВОПРОСЫ",text,findings}}
+    })
+    loadJobs(jobs)
+    const msg=R.resultsText(jobs.map(j=>j.id),{to:A,record:false})
+    for(const f of jobs.flatMap(j=>j.review.findings)){
+        const line=msg.split("\n").find(l=>l.startsWith(f.id+" "))
+        assert.ok(line?.includes(f.reproduce) && line.includes(f.check.slice(7)),f.id)
+    }
+    assert.ok(msg.length<=P.RESULTS_MAX)
+})

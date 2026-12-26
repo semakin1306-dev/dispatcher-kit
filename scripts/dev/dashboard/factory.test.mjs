@@ -6,9 +6,9 @@ import path from "node:path"
 import { spawn, execFileSync, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import { factory, diskGate, diskState, mask, scrub, safeLines } from "../factory.mjs"
-import { protect, liveId } from "./audit-tree.mjs"
+import { protect, liveId, proofSnapshot } from "./audit-tree.mjs"
 import { xray } from "./xray.mjs"
-import { inspectWave, attest, criteria, receipts, reviewReceipts, proofRule, proofState, proofChecks, proofNeeds, reviewProof } from "./evidence.mjs"
+import { checkProofPlan, inspectWave, attest, criteria, receipts, reviewReceipts, proofRule, proofState, proofChecks, proofNeeds, reviewProof } from "./evidence.mjs"
 import { choose, telemetry } from "./factory-health.mjs"
 import { inspectProvider } from "../runtimes/codex-app.mjs"
 import { cage, fenced, workers, sandboxStatus } from "./sandbox.mjs"
@@ -328,4 +328,125 @@ test("чтение снимка скрывает секреты, отклоня�
   if(out.status&&/not permitted|permission denied/i.test(String(out.stderr)))return t.skip("Нет пространств имён")
   assert.equal(out.status,0,String(out.stderr))
   assert.equal(JSON.parse(out.stdout).result.content[0].text,"3 three")
+})
+
+test("до ревью: файл и непокрытый пункт возвращаются вместе, одноимённая метка соседа не помогает", async t=>{
+  setup(t)
+  const {planGaps} = await import("./evidence.mjs")
+  const {root,put} = repository()
+  const wave = "WV-0001"
+  const spec = "auth/revision.spec.ts"
+  fs.mkdirSync(path.join(root,"auth"))
+  const text = checklist.replace("руками","авто")+"\n```dispatcher-proof\n"+
+    JSON.stringify(["i1","i2"].map(id=>({id,task,input:spec,file:"revision.ts",symbol:"store"})))+"\n```"
+  put("neighbor.test.js","it('[i2] другая волна',run)")
+  put("auth/revision.spec.ts","it('[i1] запись',run)")
+  const gaps = await planGaps(root,text,wave)
+  assert.equal(gaps.length,2)
+  assert.match(gaps[0],/revision.ts.*store/)
+  assert.match(gaps[1],/\[i2\].*revision.spec.ts.*оплатить.*чек/)
+  put("revision.ts","export function store() {}")
+  assert.equal((await planGaps(root,text,wave)).length,1)
+  put(spec,"it('[i1] запись',run)\nit('[i2] оплата',pay)")
+  assert.deepEqual(await planGaps(root,text,wave),[])
+  await assert.rejects(planGaps(root,text.replace('"i2"','"i1"'),wave),/связь критерия/)
+})
+
+test("возврат до ревью привязан к плану и коду, без двойного пробуждения после рестарта",async t=>{
+  setup(t)
+  const {returnProof,returnedProof} = await import("./review-return.mjs")
+  const subject={epic:"demo",key:"slot",wagon:"WV-0001",fp:"v1",reviewScope:"p1"}
+  const messages=[]
+  const calls={prepare:async()=>({}),current:async()=>true,send:(_,msg,id)=>messages.push([msg,id])}
+  const gaps=["нет файла","нет теста"]
+  await returnProof(dir,subject,gaps,calls)
+  await returnProof(dir,subject,gaps,{...calls,prepare:assert.fail})
+  assert.equal(messages.length,1)
+  assert.equal(returnedProof(dir,subject),"нет файла\nнет теста")
+  assert.equal(returnedProof(dir,{...subject,reviewScope:"p2"}),"")
+  const next={...subject,fp:"v2"}
+  await assert.rejects(returnProof(dir,next,gaps,{...calls,current:async()=>false}),/изменилось/)
+  await assert.rejects(returnProof(dir,next,gaps,{...calls,send:()=>{throw Error("лимит")}}),/лимит/)
+  assert.equal(returnedProof(dir,next),"")
+  await returnProof(dir,next,[],calls)
+  assert.equal(messages.length,1)
+  await returnProof(dir,next,gaps,calls)
+  assert.notEqual(messages[0][1],messages[1][1])
+})
+
+test("автоматический критерий нельзя перевести в ручной или подменить тестом соседа",async t=>{
+  setup(t)
+  const {acceptanceGaps}=await import("./accept-proof.mjs")
+  const {root,put}=repository(), pattern="{wave}.map.json", file="wv-0001.map.json"
+  const check=()=>acceptanceGaps(root,checklist+"\n"+file,"WV-0001",pattern)
+  const write=items=>put(file,JSON.stringify({wave:"WV-0001",items}))
+  const item={id:"i1",how:"auto",file:"a.spec.ts"}
+  assert.equal(check().length,1)
+  write([{...item,how:"manual"}])
+  assert.match(check()[0],/i1.*автоматический/)
+  write([item,item])
+  assert.equal(check().length,1)
+  write([item])
+  for (const text of ["test('[i2]',fn)","test.skip('[i1]',fn)","// test('[i1]',fn)"]) {
+    put("a.spec.ts",text)
+    assert.equal(check().length,1)
+  }
+  put("a.spec.ts","test('[i1] запись',fn)")
+  assert.deepEqual(check(),[])
+  write([{...item,file:"../a.spec.ts"}])
+  assert.equal(check().length,1)
+  assert.deepEqual(acceptanceGaps(root,checklist,"WV-0001",pattern),[])
+})
+
+test("параллельные проверки снимка разделяют правила и видят последующие изменения",async()=>{
+  const {root,put}=repository()
+  put("large.bin",Buffer.alloc(300001,33))
+  const one=rule=>proofSnapshot(root,[{rule,exclude:["client.js"]}])
+  const [a,b,c]=await Promise.all([one("a"),one("b"),proofSnapshot(root,[{rule:"c",exclude:[]}])])
+  assert.equal(a.content,await liveId(root))
+  assert.equal(b.content,a.content)
+  assert.deepEqual(b.inputs,{b:a.inputs.a})
+  assert.deepEqual(c.inputs,{c:a.content})
+  assert.notEqual(c.inputs.c,a.inputs.a)
+  put("client.js","новый код")
+  const next=await one("next")
+  assert.equal(next.content,await liveId(root))
+  assert.notEqual(a.content,next.content)
+  assert.equal(next.inputs.next,a.inputs.a)
+  put("large.bin",Buffer.alloc(300001,34))
+  assert.notEqual((await one("a")).inputs.a,a.inputs.a)
+})
+test("ссылка останавливает всю группу проверок, следующая заявка после исправления проходит",{skip:process.platform==="win32"},async()=>{
+  const {root}=repository()
+  const link=path.join(root,"link.js")
+  fs.symlinkSync("lib.js",link)
+  const failed=await Promise.allSettled([proofSnapshot(root,[]),proofSnapshot(root,[])])
+  for(const item of failed) assert.match(item.reason.message,/без ссылок/)
+  fs.unlinkSync(link)
+  assert.equal((await proofSnapshot(root,[])).content,await liveId(root))
+})
+
+test("недостающие ответы досылаются раз на вердикт с последним ID после 2400 знаков",async t=>{
+  setup(t)
+  const {returnProof,returnedProof}=await import("./review-return.mjs")
+  const s={epic:"demo",key:"reply-slot",wagon:"WV-0001",fp:"v1",reviewScope:"p1",replyJob:"j100"}
+  const messages=[]
+  const calls={prepare:async()=>({}),current:async()=>true,send:(_,msg)=>messages.push(msg)}
+  const gaps=["а".repeat(2500),"rc-j100-12 перепроверь"]
+  await returnProof(dir,s,gaps,calls)
+  await returnProof(dir,{...s,fp:"v2",reviewScope:"p2"},gaps,calls)
+  assert.equal(messages.length,1)
+  assert.ok(messages[0].includes("rc-j100-12"))
+  assert.equal(returnedProof(dir,{...s,replyJob:"j101"}),"")
+  assert.equal(returnedProof(dir,{...s,replyJob:undefined}),"")
+})
+
+
+test("перед выдачей связываем критерии с доступными задачами, не требуя уже написанного теста",()=>{
+  const wave="WV-0001"
+  const spec=plan.replace('"symbol":"go"','"input":"a.test.js"')
+  assert.doesNotThrow(()=>checkProofPlan(spec,wave,[{task,input:"a.test.js"}]))
+  assert.throws(()=>checkProofPlan(spec,wave,[{task,input:"b.test.js"}]),/проверках волны/)
+  assert.throws(()=>checkProofPlan(checklist,wave,[]),/dispatcher-proof/)
+  assert.throws(()=>checkProofPlan(spec,wave,[],{}),/Неизвестная задача/)
 })

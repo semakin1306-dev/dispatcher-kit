@@ -93,3 +93,135 @@ test("новые файлы проверяются по новому графу,
     assert.deepEqual(affectedSpecs(changes,"old","new",plan),["old:b,c","new:a,c"])
     assert.deepEqual(affectedSpecs(changes.slice(0,1),"old","new",plan),["new:a"])
 })
+
+test("зелёный регресс без вызова ревью даёт основание для следующих правок",async()=>{
+    const {saveRegression,regressionSources}=await import("./regression-checkpoint.mjs")
+    const content="b".repeat(64)
+    const result={...j,tree:"t",epic:"e",factoryStart:content,factoryEnd:content,factoryLog:{chars:2,hash:"c".repeat(64)}}
+    const t={key:"t",epic:"e",wagon:j.factoryWave,fp:j.fpEnd,regress:[{...item,status:"ok"}]}
+    let calls=0
+    const freeze=async()=>{calls++;fs.mkdirSync(path.join(tmp,"audit","trees",content),{recursive:true});return {content}}
+    const save=(tree=t)=>saveRegression(tmp,tree,"base",[result],freeze)
+    await save({...t,regress:[{...item,status:"run"}]})
+    assert.equal(calls,0)
+    await Promise.all([save(),save()])
+    await save()
+    assert.equal(calls,1)
+    const list=(patch={},job=result,base="base")=>regressionSources(tmp,{...t,fp:"second",...patch},base,[job])
+    for (const fp of ["second","third"]) {
+        const [row]=list({fp})
+        assert.equal(row.audit,undefined)
+        const proof=provenSpecs("jest",[result],row,{...impact,affected:[{task:"jest",input:"a"}]},parse,()=>true)
+        assert.deepEqual([...proof],[["b","j1"]])
+    }
+    for (const patch of [{key:"other"},{epic:"other"},{wagon:"other"},{fp:t.fp}]) assert.deepEqual(list(patch),[])
+    for (const patch of [{factoryEnd:"bad"},{treeSha:"other"},{status:"fail"},{factoryLog:null}])
+        assert.deepEqual(list({},{...result,...patch}),[])
+    assert.deepEqual(list({},result,"other"),[])
+    await assert.rejects(saveRegression(tmp,t,"new",[result],async()=>({content:"changed"})))
+    assert.deepEqual(list({},result,"new"),[])
+})
+
+test("прогон без фильтра переносится только целиком при явном разрешении и отсутствии влияния",async()=>{
+    const {wholeProof}=await import("./regression-delta.mjs")
+    const row={...j,input:""}, source={content:j.factoryStart,treeSha:j.treeSha,at:10,fp:j.fpEnd,wave:j.factoryWave}
+    const run=(history,affected=[],ok=true)=>wholeProof(j.task,history,source,{tasks:[j.task],affected},()=>ok)
+    assert.equal(run([row]),j.id)
+    assert.equal(run([j]),undefined)
+    assert.equal(run([row],[item]),undefined)
+    assert.equal(run([row],[],false),undefined)
+    assert.equal(run([row,{...row,status:"fail"}]),undefined)
+    assert.equal(run([{...row,fpEnd:"other"}]),undefined)
+    assert.equal(wholeProof(j.task,[row],source,{tasks:[],affected:[]},()=>true),undefined)
+})
+
+test("одноимённые файлы разных задач не подменяют результаты друг друга",async()=>{
+    const {suiteKey}=await import("./regress.mjs")
+    const backend=suiteKey("server","api/example.spec.ts")
+    const frontend=suiteKey("client","ui/example.spec.ts")
+    const ledger=new Map([[backend,false],[frontend,true]])
+    assert.equal(ledger.get(suiteKey("server","example.spec.ts")),false)
+    assert.equal(ledger.get(suiteKey("client","example.spec.ts")),true)
+    assert.equal(ledger.get(suiteKey("other","example.spec.ts")),undefined)
+})
+
+test("после падения сохраняем снимок, переносим только подтверждённые незатронутые тесты",async()=>{
+    const {saveRegression,regressionSources}=await import("./regression-checkpoint.mjs")
+    const content="d".repeat(64)
+    const result={...j,tree:"partial",epic:"e",factoryStart:content,factoryEnd:content,
+        factoryLog:{chars:2,hash:"c".repeat(64)},status:"fail",code:1,input:"a,b,c"}
+    const t={key:"partial",epic:"e",wagon:j.factoryWave,fp:j.fpEnd,regress:[{...item,status:"fail"}]}
+    const freeze=async()=>({content})
+    const list=()=>regressionSources(tmp,{...t,fp:"next"},"base",[result])
+    await saveRegression(tmp,{...t,regress:[...t.regress,{...item,status:"run"}]},"base",[result],freeze)
+    assert.equal(list()[0].id,result.id)
+    await saveRegression(tmp,t,"base",[result],freeze)
+    const [source]=list()
+    assert.equal(source.id,result.id)
+    const proof=provenSpecs("jest",[result],source,{...impact,paths:["dir/a"]},parse,()=>new Set(["a","b"]))
+    assert.deepEqual([...proof],[["b","j1"]])
+    assert.equal(provenSpecs("jest",[result],source,impact,parse,()=>false).size,0)
+})
+
+test("снимок переживает перезапуск между пакетами, граница следует за завершением, а не очередью",async()=>{
+    const {saveRegression,regressionSources}=await import("./regression-checkpoint.mjs")
+    const content="f".repeat(64), tree="order", base="base"
+    const first={...j,tree,epic:"e",factoryStart:content,factoryEnd:content,
+        factoryLog:{chars:2,hash:"c".repeat(64)},endedAt:30}
+    const second={...first,id:"j2",endedAt:20}
+    const t={key:tree,epic:"e",wagon:j.factoryWave,fp:j.fpEnd,regress:[{...item,status:"ok"},{...item,status:"run"}]}
+    let calls=0
+    const freeze=async()=>{
+        calls++
+        fs.mkdirSync(path.join(tmp,"audit","trees",content),{recursive:true})
+        return {content}
+    }
+    const save=jobs=>saveRegression(tmp,t,base,jobs,freeze)
+    await Promise.all([save([second]),save([first,second])])
+    const list=()=>regressionSources(tmp,{...t,fp:"next"},base,[first,second])
+    assert.equal(list()[0].id,first.id)
+    await save([first,second])
+    assert.equal(calls,1)
+    assert.equal(list()[0].at,30)
+})
+
+test("раздельный перенос учитывает обе версии, зависимости БД и неизвестные файлы",async()=>{
+    const {scopedImpact}=await import("./impact-worker.mjs")
+    const changes=["api","db","ui"].map(file=>({file}))
+    const scopes={jest:{files:{api:"local",db:"domain",ui:"independent"}},other:{files:{api:"local"}}}
+    const plan=(paths,root)=>{
+        assert.deepEqual(paths,["api"])
+        return [{task:"jest",input:root==="old"?"a":"c"}]
+    }
+    const domain=root=>[root==="old"?"d":"e"]
+    const check=(diff=changes,scan=domain)=>scopedImpact(diff,scopes,"old","new",plan,scan)
+    const result=check()
+    assert.deepEqual(result.tasks,["jest"])
+    assert.deepEqual(result.blocked.jest,["d","e"])
+    const proof=provenSpecs("jest",[{...j,input:"a,b,c,d,e"}],review,result,parse,()=>true)
+    assert.deepEqual([...proof.keys()],["b"])
+    assert.deepEqual(check([...changes,{file:"unknown"}]).tasks,[])
+    assert.deepEqual(check(changes,root=>root==="old"?null:["e"]).tasks,[])
+})
+
+test("Область БД — признаки сценария не захватывают общие справочники исходников", async () => {
+    const {domainMatcher}=await import("./regress.mjs")
+    const match=domainMatcher({source:/invoice_row/,tests:/billing|migrate/})
+    assert.equal(match("src/jobs.ts","billing",false),false)
+    assert.equal(match("src/helper.ts","INSERT INTO invoice_row",false),true)
+    assert.equal(match("tests/billing.spec.ts","",true),true)
+    assert.equal(match("tests/db.spec.ts","migrate()",true),true)
+    assert.equal(match("tests/db.spec.ts","invoice_row",true),true)
+    assert.equal(domainMatcher(/billing/)("src/jobs.ts","billing",false),true)
+    assert.equal(domainMatcher({source:/a/,tests:/b/g}),null)
+    assert.equal(domainMatcher({source:/a/}),null)
+})
+
+test("Область БД — проект может добавить связи по коду, неопределённость сохраняет проверку", async () => {
+    const {domainMatcher}=await import("./regress.mjs")
+    const rule={source:/table_a/,tests:/suite_b/,extra:(_file,text)=>text==="safe"?false:undefined}
+    assert.equal(domainMatcher(rule)("src/helper.ts","safe",false),false)
+    assert.equal(domainMatcher(rule)("src/helper.ts","unknown",false),true)
+    assert.equal(domainMatcher(rule)("suite_b.spec.ts","safe",true),true)
+    assert.equal(domainMatcher({...rule,extra:"x"}),null)
+})

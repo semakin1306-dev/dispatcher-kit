@@ -1,8 +1,10 @@
+import { readScope } from "./plan-scope.mjs"
 import { diskGate, factory } from "../factory.mjs"
 import { writeAtomic, publishOnce } from "./store.mjs"
 import { PROJECT } from "../slots.mjs"
 // Материализуем ровно доступные git файлы рабочего дерева. Индекс и ветку исходной копии не меняем.
 import fs from "node:fs/promises"
+import { Worker, isMainThread } from "node:worker_threads"
 import path from "node:path"
 import { createHash } from "node:crypto"
 import { git } from "./git.mjs"
@@ -25,15 +27,7 @@ export async function changedFiles(root,base) {
 }
 
 export function scopeCheck(plan,wave,files,deny = []) {
-  const heads = [...plan.matchAll(/^```dispatcher-scope[^\n]*/gm)]
-  let allowed
-  if (heads.length) {
-    const m = /^```dispatcher-scope[ \t]+(WV-\d{4})[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/m.exec(plan)
-    if (heads.length !== 1 || !m || m[1] !== wave?.toUpperCase()) throw Error("Проверьте номер волны и единственность dispatcher-scope")
-    allowed = JSON.parse(m[2])
-    if (!Array.isArray(allowed) || !allowed.length || allowed.some(g => typeof g !== "string" || !g.trim() || /(^\/|\\|(^|\/)\.\.(\/|$)|[\r\n])/.test(g)))
-      throw Error("Нужен список относительных путей dispatcher-scope")
-  }
+  const allowed = readScope(plan,wave)?.allowed
   const bad = files.filter(f => (allowed && !matchAny(f,allowed)) || matchAny(f,deny))
   if (bad.length) throw Error("За границами волны: " + bad.slice(0,12).join(", "))
 }
@@ -81,11 +75,51 @@ async function manifest(root,files,dest,scopes = [],index) {
 export async function liveId(root) {
   return manifest(root,(await filesOf(root)).filter(f => !privateFile(f)))
 }
-// Хешируем файлы один раз. Для доказательств правила исключения задаёт доверенный конфиг проекта.
+// На папку идёт один обход. Заявки после начала чтения ждут СЛЕДУЮЩИЙ
+// обход, даже если предыдущий ещё не закончен. Готовые хеши не кешируем.
+const pendingProof = new Map()
+async function scanPending(root,queue) {
+  while (queue.length) {
+    const batch=queue.splice(0)
+    try {
+      const byPattern=new Map()
+      for (const {entries} of batch) for (const {exclude} of entries)
+        if (!byPattern.has(JSON.stringify(exclude))) byPattern.set(JSON.stringify(exclude),byPattern.size)
+      const exclusions=Array.from(byPattern.keys(),key=>JSON.parse(key))
+      const files=(await filesOf(root)).filter(f=>!privateFile(f))
+      const {content,hashes}=await new Promise((resolve,reject)=>{
+        const worker=new Worker(new URL("./proof-worker.mjs",import.meta.url),{
+          workerData:{proofScan:true,root,files,exclusions},
+          execArgv:process.execArgv.filter(x=>!x.startsWith("--input-type"))
+        })
+        worker.once("error",reject)
+        worker.once("message",resolve)
+        worker.once("exit",code=>reject(Error("Нет результата проверки снимка, код "+code)))
+      })
+      for (const {entries,resolve} of batch) {
+        const inputs=Object.fromEntries(entries.map(({rule,exclude})=>[rule,hashes[byPattern.get(JSON.stringify(exclude))]]))
+        resolve({content,inputs})
+      }
+    } catch (e) { for (const item of batch) item.reject(e) }
+  }
+  pendingProof.delete(root)
+}
 export async function proofSnapshot(root,entries) {
-  const scopes = [...new Map(entries.map(({rule,exclude}) => [rule,{rule,exclude,sum:createHash("sha256")}])).values()]
-  const content = await manifest(root,(await filesOf(root)).filter(f => !privateFile(f)),undefined,scopes)
-  return {content,inputs:Object.fromEntries(scopes.map(({rule,sum}) => [rule,sum.digest("hex")]))}
+  if (process.platform==="win32") {
+    const scopes = [...new Map(entries.map(({rule,exclude}) => [rule,{rule,exclude,sum:createHash("sha256")}])).values()]
+    const content = await manifest(root,(await filesOf(root)).filter(f => !privateFile(f)),undefined,scopes)
+    return {content,inputs:Object.fromEntries(scopes.map(({rule,sum}) => [rule,sum.digest("hex")]))}
+  }
+  return new Promise((resolve,reject)=>{
+    const item={entries:structuredClone(entries),resolve,reject}
+    const queue=pendingProof.get(root)
+    if (queue) queue.push(item)
+    else {
+      const next=[item]
+      pendingProof.set(root,next)
+      setImmediate(()=>scanPending(root,next))
+    }
+  })
 }
 export async function verifyCopy(snapshot) {
   const current = await manifest(snapshot.dir,await listCopy(snapshot.dir))
@@ -177,9 +211,14 @@ export async function protect(data,root,init=false) {
 // Вызывается в рабочем потоке, не блокирует пульт.
 export async function verifiedChanges(previous,root,current) {
   const before=new Map(), after=new Map()
+  // В рабочем потоке читаем блоками без асинхронного вызова на каждый файл.
+  // В главном потоке и на Windows сохраняем прежний способ проверки.
+  const scan = !isMainThread && process.platform!=="win32" ? (await import("./proof-worker.mjs")).scan : null
+  const inspect=(root,files,index)=>scan ? scan({root,files,exclusions:[]},index).content :
+    manifest(root,files,undefined,[],index)
   const [a,b]=await Promise.all([
-    manifest(previous.dir,await listCopy(previous.dir),undefined,[],before),
-    manifest(root,(await filesOf(root)).filter(f=>!privateFile(f)),undefined,[],after),
+    inspect(previous.dir,await listCopy(previous.dir),before),
+    inspect(root,(await filesOf(root)).filter(f=>!privateFile(f)),after),
   ])
   if (a!==previous.content || b!==current) throw Error("Снимок регресса изменился")
   return [...new Set([...before.keys(),...after.keys()])].filter(f=>before.get(f)!==after.get(f)).map(file=>({

@@ -31,12 +31,15 @@ export function presetSig(t, stage) {
     return "";
 }
 
+export const guardNeedsFix = t => Boolean(t.fp && t.verdict?.guards === "fail" && t.verdict.guardFailedAt === t.fp);
+
 export function untriedSteps(t, need, ran, { presets = 0, commitTried = false } = {}) {
     const was = (id) => {
         const key = t.key + "|chain|" + t.fp + "|" + id;
         return ran.has(key) || ran.has(key + presetSig(t, id));
     };
     return need.filter((id) => {
+        if (id === "guards" && guardNeedsFix(t)) return false;
         if (id === "review")
             return !t.review?.preflightBlock && !was(reviewStep(t)) && !was("review-cap") && !reviewAnswered(t);
         if (id === "tests" && !presets)

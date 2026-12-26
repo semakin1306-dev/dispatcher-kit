@@ -275,3 +275,199 @@ test("чистый контекст привязан к одному разре�
     const stale={...policy,reviewAfter:{"WV-0001":"j12"}}
     assert.throws(()=>setup(t,{...limits,epics:{demo:stale}}),/той же точки/)
 })
+
+test("общий резерв спасает ход автора, остаток возвращается, лимит вызовов сохраняется",t=>{
+    const policy={epic:3150000,wave:650000,turn:40000,review:130000,turns:7,
+        sharedReview:true,finishWaves:["WV-0001","WV-0002"],reviewAfter:{"WV-0001":"j10"}}
+    const {book,create,events}=setup(t,{...limits,epics:{demo:policy}})
+    book.reserve(a).finish("codex",{in:474801,out:0})
+    const fix=book.reserve({...a,repair:true,context:79688})
+    assert.equal(fix.amount,83784)
+    assert.equal(create().status(a.epic,a.wave).wave.sharedReview,38585)
+    assert.equal(events.at(-1).name,"budget.sharedReview")
+    assert.equal(fix.progress("codex",{in:90000,out:0}),false)
+    fix.finish("codex",{in:60000,out:0})
+    const s=book.status(a.epic,a.wave)
+    assert.equal(s.wave.sharedReview,14801)
+    assert.equal(s.review.available,245199)
+    assert.equal(s.epic.limit,3150000)
+    const review=create().reserve({...a,kind:"review"})
+    assert.equal(review.progress("codex",{in:124000,out:0}),false)
+    review.finish("codex",{in:90000,out:0})
+    assert.equal(book.status(a.epic,a.wave).wave.sharedReview,0)
+    assert.throws(()=>book.reserve({...a,kind:"review"}),/уже использован/)
+})
+test("общий резерв не расходует первый ход и ревью соседа, не снимает явный потолок",t=>{
+    const get=extra=>setup(t,{...limits,epics:{demo:{epic:400000,sharedReview:true,
+        finishWaves:["WV-0001","WV-0002"],...extra}}}).book
+    const book=get({epic:220000})
+    book.reserve(a).finish("codex",{in:40000,out:0})
+    assert.throws(()=>book.reserve({...a,repair:true}),/эпик/)
+    const other=book.reserve(b)
+    assert.equal(other.amount,30000)
+    const hard=get({waveLimits:{"WV-0001":120000}})
+    hard.reserve(a).finish("codex",{in:40000,out:0})
+    assert.throws(()=>hard.reserve({...a,repair:true}),/волна/)
+    const flex=get({})
+    flex.reserve(a).finish("codex",{in:100000,out:0})
+    assert.throws(()=>flex.reserve({...a,repair:true}),/волна/)
+    assert.throws(()=>flex.reserve({...a,kind:"service"}),/волна/)
+})
+test("после вердикта недостаёт 2896 для правки, резерв соседей и один повтор сохраняются",t=>{
+    const policy={epic:3150000,wave:650000,turn:40000,review:130000,turns:7,
+        sharedReview:true,finishWaves:["WV-0001","WV-0002"],reviewAfter:{"WV-0001":"j12"}}
+    const {book,file,create}=setup(t,{...limits,epics:{demo:policy}})
+    fs.writeFileSync(file,JSON.stringify({version:1,rows:[
+        {id:"old",wave:"WV-0001",key:a.key,epic:a.epic,state:"paid",kind:"turn",amount:437703},
+        {id:"old2",wave:"WV-0001",key:a.key,epic:a.epic,state:"paid",kind:"review",amount:102219}
+    ]}))
+    const hold=book.reserve({...a,repair:true,context:108878})
+    assert.equal(hold.amount,112974)
+    assert.equal(create().status(a.epic,a.wave).wave.sharedReview,132896)
+    assert.equal(hold.progress("codex",{in:114000,out:0}),false)
+    assert.equal(hold.progress("codex",{in:149000,out:0}),true)
+    hold.finish("codex",{in:115000,out:0})
+    assert.throws(()=>book.reserve({...a,repair:true}),/волна/)
+    const final=book.reserve({...a,kind:"review"})
+    assert.equal(final.amount,130000)
+    assert.throws(()=>book.reserve({...a,kind:"review"}),/уже использован/)
+    final.finish("codex",{in:100000,out:0})
+    assert.equal(book.status(a.epic,a.wave).wave.sharedReview,104922)
+})
+test("остаток на исправление гардов берётся по расходу правок до вердикта и не растёт от повторов",t=>{
+    const policy={epic:3150000,wave:650000,turn:40000,review:130000,turns:7,
+        sharedReview:true,finishWaves:["WV-0001","WV-0002"],reviewAfter:{"WV-0001":"j12"}}
+    const {book,file,create}=setup(t,{...limits,epics:{demo:policy}})
+    const rows=[78404,145153,111443,102703,102219,95847].map((amount,i)=>({
+        id:String(i),wave:"WV-0001",key:a.key,epic:a.epic,state:"paid",
+        kind:i===2||i===4?"review":"turn",repair:i===3||i===5,amount
+    }))
+    fs.writeFileSync(file,JSON.stringify({version:1,rows}))
+    const hold=book.reserve({...a,repair:true})
+    assert.equal(hold.amount,112974)
+    assert.equal(create().status(a.epic,a.wave).wave.remaining,130000)
+    hold.finish("codex",{in:119000,out:0})
+    assert.equal(book.status(a.epic,a.wave).wave.repairReserve,112974)
+    assert.throws(()=>book.reserve({...a,repair:true}),/волна/)
+    assert.equal(book.reserve({...a,kind:"review"}).amount,130000)
+})
+
+test("добавочные ходы автора действуют только для назначенной волны",t=>{
+    const {book}=setup(t,{...limits,turns:1,epics:{demo:{waveTurns:{"WV-0001":2}}}})
+    assert.equal(book.status(a.epic,a.wave).maxTurns,2)
+    assert.equal(book.status(b.epic,b.wave).maxTurns,1)
+    for (const who of [a,b,a]) book.reserve(who).finish("codex",{in:10,out:0})
+    for (const who of [a,b]) assert.throws(()=>book.reserve(who),/исчерпан предел ходов/)
+})
+
+test("после оплаченного разбора тестов адресная правка получает недостающие 20391 и сохраняет последний Sol",t=>{
+    const policy={epic:3150000,wave:650000,turn:40000,review:130000,turns:7,
+        sharedReview:true,finishWaves:["WV-0001","WV-0002"],reviewAfter:{"WV-0001":"j12"}}
+    const {book,file,create}=setup(t,{...limits,epics:{demo:policy}})
+    const rows=[78404,145153,111443,102703,102219,95847,34622].map((amount,i)=>({
+        id:String(i),wave:"WV-0001",key:a.key,epic:a.epic,state:"paid",
+        kind:i===2||i===4?"review":"turn",repair:i===3||i>4,amount
+    }))
+    fs.writeFileSync(file,JSON.stringify({version:1,rows}))
+    const action={...a,repair:true,operationId:"missing-proof-12"}
+    assert.throws(()=>book.reserve({...a,repair:true}),/92583/)
+    assert.equal(book.status(a.epic,a.wave).repairAvailable,130000)
+    const hold=book.reserve(action)
+    assert.equal(hold.amount,112974)
+    assert.equal(create().status(a.epic,a.wave).wave.remaining,130000)
+    assert.throws(()=>create().reserve(action),/уже получила/)
+    assert.throws(()=>book.reserve({...action,operationId:"other"}),/текущего хода/)
+    assert.equal(hold.progress("codex",{in:124000,out:0}),true)
+    hold.finish("codex",{in:112974,out:0})
+    assert.throws(()=>create().reserve(action),/уже получила/)
+    const rv=create().reserve({...a,kind:"review"})
+    assert.equal(rv.amount,130000)
+    assert.equal(rv.progress("codex",{in:123000,out:0}),true)
+    rv.finish("codex",{in:70000,out:0})
+    assert.throws(()=>book.reserve({...a,kind:"review"}),/уже использован/)
+    assert.equal(book.status(a.epic,a.wave).epic.limit,3150000)
+})
+
+test("адресная правка не заимствует резерв соседей, не меняет явный лимит и допускает повтор неотправленного хода",t=>{
+    const action={...a,repair:true,operationId:"fix-1"}
+    function make(extra) {
+        const {book,file}=setup(t,{...limits,epics:{demo:{epic:400000,sharedReview:true,
+            finishWaves:["WV-0001","WV-0002"],reviewAfter:{"WV-0001":"j1"},...extra}}})
+        fs.writeFileSync(file,JSON.stringify({version:1,rows:[
+            {id:"t",wave:"WV-0001",epic:a.epic,key:a.key,state:"paid",kind:"turn",amount:90000},
+            {id:"r",wave:"WV-0001",epic:a.epic,key:a.key,state:"paid",kind:"review",amount:50000}
+        ]}))
+        return book
+    }
+    assert.throws(()=>make({epic:339999}).reserve(action),/эпик/)
+    assert.throws(()=>make({waveLimits:{"WV-0001":159999}}).reserve(action),/волна/)
+    const book=make({})
+    book.reserve(action).finish("codex",{in:0,out:0},{basis:"unsent"})
+    const hold=book.reserve(action)
+    assert.equal(hold.amount,30000)
+    assert.equal(book.reserve(b).amount,30000)
+    assert.equal(hold.progress("codex",{in:69000,out:0}),true)
+})
+
+test("работающий слот может использовать прогноз депо, но сохраняет первый ход соседнего поезда",t=>{
+    const policy={...limits,epics:{demo:{sharedReview:true,epic:210000,finishWaves:["WV-0001","WV-0002","WV-0003"]}}}
+    const {file}=setup(t,policy)
+    const head=(wave,state="work")=>({epic:"demo",train:true,wagon:wave,wagons:[{wave,state}]})
+    let trains=[head("WV-0001"),head("WV-0002","wait")]
+    trains[1].wagons.push({wave:"WV-0003",state:"depot"})
+    const book=createBudget(file,policy,undefined,()=>trains)
+    const status=()=>book.status(a.epic,a.wave)
+    assert.equal(status().review.protectedOther,100000)
+    assert.equal(status().review.deferred,100000)
+    trains[1].wagons[0].waitFor=["WV-0001@A"]
+    assert.equal(status().review.protectedOther,70000)
+    assert.equal(status().review.deferred,130000)
+    trains[1].issued="WV-0002"
+    assert.equal(status().review.protectedOther,100000)
+    delete trains[1].issued
+    delete trains[1].wagons[0].waitFor
+    assert.equal(status().repairAvailable,40000)
+    assert.throws(()=>book.reserve({...a,kind:"orch"}),/эпик/)
+    const h=book.reserve({...a,repair:true})
+    assert.equal(h.amount,30000)
+    assert.equal(h.progress("codex",{in:29000,out:0}),false)
+    assert.equal(h.progress("codex",{in:39000,out:0}),true)
+    h.finish("codex",{in:39000,out:0})
+    assert.equal(status().repairAvailable,1000)
+    assert.throws(()=>book.reserve(a),/эпик/)
+    const rv=book.reserve({...a,kind:"review"})
+    assert.equal(rv.amount,70000)
+    assert.equal(book.status(b.epic,b.wave).epic.remaining,101000)
+    trains=[head("WV-0001"),head("WV-0002"),head("WV-0003")]
+    assert.equal(status().review.protectedOther,200000)
+    assert.equal(status().review.deferred,undefined)
+})
+
+test("депо не отменяет назначенный повтор, защиту начатого вагона и лимит вызовов",t=>{
+    const policy={...limits,epics:{demo:{sharedReview:true,epic:600000,reviewAfter:{"WV-0001":"j11","WV-0003":"j8"},
+        finishWaves:["WV-0001","WV-0002","WV-0003","WV-0004"]}}}
+    const {file}=setup(t,policy)
+    let trains=[]
+    const book=createBudget(file,policy,undefined,()=>trains)
+    const status=()=>book.status(a.epic,a.wave).review
+    assert.equal(status().protectedOther,300000)
+    book.reserve(b).finish("codex",{in:10,out:0})
+    trains=[{epic:"demo",train:true,wagon:"WV-0001",wagons:[{wave:"WV-0001",state:"work"},
+        ...["WV-0002","WV-0003","WV-0004"].map(wave=>({wave,state:"depot"}))]}]
+    assert.equal(status().protectedOther,170000)
+    assert.equal(status().deferred,100000)
+    book.reserve({...a,kind:"review"}).finish("codex",{in:100,out:0})
+    assert.throws(()=>book.reserve({...a,kind:"review"}),/уже использован/)
+    trains[0].issued="WV-0004"
+    assert.equal(status().protectedOther,270000)
+})
+
+test("выдача проверяет фактическую длину хода с сохранением завершающего ревью",t=>{
+    const {book}=setup(t)
+    assert.throws(()=>book.reserve({...a,issue:true,context:50000}),/волна/)
+    assert.equal(book.status(a.epic,a.wave).turns,0)
+    const hold=book.reserve({...a,issue:true})
+    assert.equal(hold.progress("codex",{in:48000,out:0}),true)
+    hold.finish("codex",{in:48000,out:0})
+    assert.equal(book.reserve({...a,kind:"review"}).amount,70000)
+})

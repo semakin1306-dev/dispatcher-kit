@@ -1,7 +1,7 @@
 // review-findings.test.mjs — находки ревьюера из текста в структуру для UI-ревью.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findingCards, cardText, compactBlockers, findingsSummary, parseFindingLine, parseReviewFindings, verdictOf } from "./review-findings.mjs";
+import { authorReviewBlock, findingCards, cardText, compactBlockers, findingsSummary, parseFindingLine, parseReviewFindings, verdictOf } from "./review-findings.mjs";
 
 test("длинное первое замечание оставляет место последнему блокирующему пункту", () => {
     const cards = Array.from({ length: 14 }, (_, i) => ({
@@ -104,3 +104,152 @@ test("уточнение прежнего ID оставляет один отк�
     for(const other of [{...b,file:"b.ts"},{...b,defect:"см. rc-j1-0"},{...b,severity:"note"}])
         assert.equal(reviewThreads([a,other]).length,2);
 });
+
+test("подсказки повторного ревью не вытесняют четвёртое замечание из сообщения автору", () => {
+    const cards = Array.from({length:4}, (_,i) => ({
+        id:"rc-j5-"+i, file:"checks.ts", line:i+1, severity:"blocking", status:"open",
+        defect:i===3 ? "Исчезает второе требование" : "Причина ".repeat(200), reproduce:"Два одинаковых типа"
+    }))
+    const report = "Ревью j5\n" + compactBlockers(cards,3200)
+    const text = authorReviewBlock(report, ["Совет ".repeat(130),"Сверь примеры"],3500)
+    assert.ok(text.length<=3500)
+    assert.ok(text.includes(report))
+    assert.match(text,/rc-j5-3 checks.ts:4 Исчезает второе требование ¦ Два одинаковых типа/)
+    assert.ok(text.includes("Сверь примеры"))
+})
+
+test("после общего обрезания в смешанном пакете каждый пункт сохраняет собственную строку",async()=>{
+    const {openCards,completeDelivery}=await import("./review-findings.mjs")
+    const {resultsMessage,RESULTS_MARK,RESULTS_MAX}=await import("./prompt.mjs")
+    for (const n of [1,4,6,14,30,80]) {
+        const jobs=[1,2].map(j=>({review:{verdict:"ВОПРОСЫ",findings:Array.from({length:n},(_,i)=>({
+            id:"rc-j"+j+"-"+i,file:"src/a.ts",line:i+1,severity:"blocking",status:"open",
+            defect:"Сбой "+i+" "+"я".repeat(900),reproduce:"Сценарий "+i+" "+"б".repeat(400)
+        }))}}))
+        const cards=openCards([...jobs,...jobs])
+        assert.equal(cards.length,2*n)
+        const msg=resultsMessage({hasReview:true,bad:["Ошибка линта","x".repeat(10000),"rc-j2-0 нет данных"]})
+        const text=completeDelivery(msg,cards,RESULTS_MARK,RESULTS_MAX)
+        if(n<=14) {
+            assert.ok(text.length<=RESULTS_MAX)
+            assert.ok(text.includes("Ошибка линта"))
+        }
+        for(const c of cards) {
+            const row=text.split("\n").find(l=>l.startsWith(c.id+" "))
+            assert.ok(row?.includes("Сбой") && row.includes("Сценарий"), c.id)
+        }
+    }
+})
+
+test("при повторной доставке учитываются ответы из двух ходов, без автозакрытия и подмены соседним ID",async()=>{
+    const {recordReviewReply,unanswered}=await import("./review-findings.mjs")
+    const findings=[1,10].map(i=>({id:"rc-j8-"+i,severity:"blocking",status:"open"}))
+    const j={tree:"t",task:"review",reported:true,review:{verdict:"ВОПРОСЫ",findings}}
+    recordReviewReply([j],"t",findings.map(f=>f.id),"rc-j8-10 добавлена проверка")
+    assert.deepEqual(unanswered(j).map(f=>f.id),["rc-j8-1"])
+    const recovered=JSON.parse(JSON.stringify(j))
+    recordReviewReply([recovered],"t",["rc-j8-1"],"rc-j8-1 уточнён контракт")
+    assert.deepEqual(unanswered(recovered),[])
+    assert.match(recovered.reviewReply,/добавлена проверка/)
+    assert.equal(recovered.review.findings[0].status,"open")
+})
+
+test("упоминание другого ID внутри ответа и пустой отчёт по нему не закрывают пропуск",async()=>{
+    const {recordReviewReply,unanswered}=await import("./review-findings.mjs")
+    const findings=[1,2].map(n=>({id:"rc-j5-"+n,severity:"blocking",status:"open"}))
+    const job={tree:"t",task:"review",reported:true,review:{verdict:"ВОПРОСЫ",findings}}
+    const reply="- **rc-j5-1** — исправил поиск, см. rc-j5-2\nrc-j5-2 —"
+    assert.equal(recordReviewReply([job],"t",findings.map(f=>f.id),reply),1)
+    assert.deepEqual(unanswered(job).map(f=>f.id),["rc-j5-2"])
+})
+
+test("критерий передаётся обеим сторонам и не расширяется при уточнении", async () => {
+    const {reviewThreads} = await import("./review-findings.mjs");
+    const make = (id,text) => findingCards([{verdict:"ВОПРОСЫ",text}],{id});
+    const rows = make("j1","- a.ts:2 — потеря строки ¦ две записи ¦ test=x ¦ вернуть обе строки\n- [ЗАМЕТКА] b.ts:3 — добавить пример");
+    assert.deepEqual(rows.map(f=>f.severity),["blocking","note"]);
+    const next = make("j2","- a.ts:5 — rc-j1-0. пропуск ¦ два элемента ¦ test=y ¦ другое условие");
+    const merged = reviewThreads([...rows,...next]);
+    assert.equal(merged[0].criterion,"вернуть обе строки");
+    assert.match(cardText(merged[0]),/Критерий закрытия — вернуть обе строки/);
+    assert.match(compactBlockers(merged,500),/Закрыть: вернуть обе строки/);
+    assert.doesNotMatch(compactBlockers(merged,500),/добавить пример|другое условие/);
+});
+
+test("явная незавершённость останавливает повтор, новый ответ заменяет старый",async()=>{
+    const {recordReviewReply,unanswered}=await import("./review-findings.mjs")
+    const findings=[{id:"rc-j5-2",severity:"blocking",status:"open"}]
+    const job={tree:"t",task:"review",reported:true,review:{verdict:"ВОПРОСЫ",findings}}
+    const answer=text=>recordReviewReply([job],"t",["rc-j5-2"],"rc-j5-2 — "+text)
+    answer("a.ts: экспорт закрыт. Нужен общий обход")
+    assert.equal(unanswered(job).length,1)
+    job.review.replyProtocol=2
+    for(const text of ["есть план","ОТКРЫТО: нет файла","ИСПРАВЛЕНО:"]) {
+        answer(text)
+        assert.equal(unanswered(job).length,1)
+    }
+    answer("ИСПРАВЛЕНО: a.ts возвращает обе записи, тест прошёл")
+    assert.deepEqual(unanswered(job),[])
+    assert.doesNotMatch(job.reviewReply,/ОТКРЫТО/)
+})
+
+test("жирные и парные номера не создают дополнительную карточку поверх открытых", async()=>{
+    const {reviewThreads,referencedIds}=await import("./review-findings.mjs")
+    const f={id:"rc-j1-1",file:"a.ts",jobId:"j1",defect:"сбой",severity:"blocking",status:"open"}
+    for(const label of ["**rc-j1-1.**","**rc-j1-1 / rc-j1-2.**"]) {
+        const defect=label+" остался сбой"
+        assert.deepEqual(referencedIds(defect),label.includes("/") ? ["rc-j1-1","rc-j1-2"] : ["rc-j1-1"])
+        assert.equal(reviewThreads([f,{...f,id:"rc-j2-0",jobId:"j2",defect}]).length,1)
+    }
+})
+
+test("ручное дополнение в плане закрывает только пробел доклада, не само замечание",async()=>{
+    const {withPlanReply,unanswered}=await import("./review-findings.mjs");
+    const findings=[{id:"rc-j5-2",severity:"blocking",status:"open"}];
+    const job={id:"j6",tree:"t",task:"review",reported:true,review:{verdict:"ВОПРОСЫ",findings},reviewReply:"rc-j5-2 ОТКРЫТО: нет файла"};
+    const plan="```dispatcher-reply j6\nrc-j5-2 ИСПРАВЛЕНО: a.ts, добавлена проверка прав\n```";
+    const view=withPlanReply(job,plan);
+    assert.deepEqual(unanswered(view),[]);
+    assert.match(view.reviewReply,/проверка прав/);
+    assert.equal(view.review.findings[0].status,"open");
+    assert.equal(unanswered(job).length,1);
+    for(const text of [plan.replace("j6","j7"),plan.replace("ИСПРАВЛЕНО","ОТКРЫТО"),plan+"\n"+plan,plan.replace("rc-j5-2","rc-j5-3")])
+        assert.equal(unanswered(withPlanReply(job,text)).length,1);
+});
+
+test("ID перед адресом и после адреса сохраняет один критерий при переносе замечания",async()=>{
+    const {findingCards,reviewThreads}=await import("./review-findings.mjs")
+    const make=(id,line)=>findingCards([{text:line,verdict:"ПРОТИВ"}],{id,reviewWave:"WV-0001"})
+    const [old]=make("j1","- a.ts:3 — ошибка ¦ пример ¦ unit ¦ без потери данных")
+    for (const prefix of ["rc-j1-0","**rc-j1-0**","[rc-j1-0]"]) {
+        const next=make("j2","- "+prefix+" b.ts:5, c.ts:7 — уточнение ¦ данные ¦ unit")
+        const rows=reviewThreads([old,...next])
+        assert.equal(rows.length,1)
+        assert.equal(rows[0].criterion,old.criterion)
+        assert.deepEqual(rows[0].related.map(x=>x.file),["c.ts","a.ts"])
+        assert.equal(reviewThreads([old,{...next[0],wave:"WV-0002"}]).length,2)
+    }
+})
+
+test("при чтении журнала уточнение из заголовка восстанавливается без изменения оригинала",async()=>{
+    const {restoredReview,findingCards}=await import("./review-findings.mjs")
+    const make=(id,text)=>findingCards([{text,verdict:"ПРОТИВ"}],{id,reviewWave:"WV-0012"})[0]
+    const a=make("j1","- old.ts:7 — дефект ¦ пример ¦ unit")
+    const b=make("j2","- new.ts:3 — уточнение ¦ пример ¦ unit")
+    const job={id:"j2",status:"fail",review:{verdict:"ВОПРОСЫ",rechecked:[a],findings:[a,b],
+        votes:[{verdict:"ПРОТИВ"}],text:"- rc-j1-0 new.ts:3 — уточнение ¦ пример ¦ unit"}}
+    const restored=restoredReview(job)
+    assert.equal(restored.review.verdict,"ПРОТИВ")
+    assert.equal(restored.review.findings.length,1)
+    assert.equal(restored.review.findings[0].id,a.id)
+    assert.equal(job.review.findings.length,2)
+    assert.deepEqual(restoredReview(restored),restored)
+    job.review.text+="/другое"
+    assert.equal(restoredReview(job).review.findings.length,2)
+})
+
+test("варианты формулировки открытого пункта не размножают карточки",async()=>{
+    const {referencedIds}=await import("./review-findings.mjs")
+    for (const tail of ["остаётся открыт. Разрыв","остается открыт для выплат","остаётся открытым. Разрыв",": уточнение"])
+        assert.deepEqual(referencedIds("rc-j12-0"+(tail.startsWith(":")?"":" ")+tail),["rc-j12-0"])
+})

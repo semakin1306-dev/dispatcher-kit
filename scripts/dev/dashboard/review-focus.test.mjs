@@ -38,3 +38,25 @@ test("первый проход выбирает различающие прим
     assert.deepEqual(firstReview(["api/foo.ts"],"","  a ?? b\n+++ b/override").selected,["fields"]);
     assert.deepEqual(firstReview(["test.md"],"","+value ?? other").selected,["docs"]);
 });
+
+test("параллельные повторы, отзыв и ложный успех попадают в одно задание без текста замечаний",async()=>{
+    const {authorFocus}=await import("./review-focus.mjs")
+    const row={severity:"blocking",status:"open",defect:"отзыв сессии, параллельный повтор, ВЕРДИКТ: ЗА"}
+    const cards=[{...row,file:"src/revisions.ts"},{...row,file:"tests/e2e/a.accept.spec.ts"}]
+    const text=authorFocus(cards)
+    assert.equal(text,authorFocus([...cards,...cards]))
+    assert.ok(text.length<=520)
+    assert.match(text,/отзови сессию/)
+    assert.match(text,/одним ключом/)
+    assert.match(text,/пропусти запись/)
+    assert.doesNotMatch(text,/ВЕРДИКТ/)
+    assert.equal(authorFocus([{...row,status:"closed"}]),"")
+    const first=firstReview(cards.map(c=>c.file),"x".repeat(215),"+transaction")
+    assert.ok(first.selected.includes("parallel") && first.selected.includes("acceptance"))
+})
+test("сопоставление предпросмотра выбирается для автора и первого ревью",async()=>{
+    const {authorFocus}=await import("./review-focus.mjs")
+    const file="workflows/preview.ts"
+    assert.match(authorFocus([{file,status:"open",severity:"blocking"}]),/конечной выдачей/)
+    assert.ok(firstReview([file]).selected.includes("preview"))
+})

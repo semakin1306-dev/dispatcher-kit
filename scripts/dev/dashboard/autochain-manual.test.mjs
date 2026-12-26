@@ -253,3 +253,13 @@ test("подсказка слота сначала показывает гран
     t.verdict.regress="green"
     assert.match(nextHint(t),/ревью/)
 })
+
+test("после последнего отказа исправленный код доходит только до адресных проверок",async()=>{
+    const {verifyEditedSlot}=await import("./autochain.mjs")
+    const t={review:{fresh:false,verdict:"ПРОТИВ",jobId:"j8"},stages:[{id:"tests",done:false}]}
+    const balance={review:{capped:true}}
+    assert.equal(verifyEditedSlot(t,balance),true)
+    assert.equal(verifyEditedSlot({...t,review:{...t.review,fresh:true}},balance),false)
+    assert.equal(verifyEditedSlot({...t,stages:[{id:"regress",done:false}]},balance),false)
+    assert.equal(verifyEditedSlot(t,{...balance,epic:{unknown:1}}),false)
+})

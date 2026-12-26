@@ -134,3 +134,14 @@ test("раннер: перед задачей проекта — службы э
         setLocalServices(null);
     }
 });
+
+test("сокет SSH доступен только явно выбранной проверке пульта", async t => {
+    const old = process.env.SSH_AUTH_SOCK;
+    process.env.SSH_AUTH_SOCK = "fixture-agent.sock";
+    t.after(() => { if (old === undefined) delete process.env.SSH_AUTH_SOCK; else process.env.SSH_AUTH_SOCK = old; });
+    const ls = createLocalServices({services:[]});
+    const probe = {check:'test "$SSH_AUTH_SOCK" = fixture-agent.sock',sshAgent:true};
+    assert.equal((await ls.check(probe,process.cwd(),10000,true)).ok,true);
+    assert.equal((await ls.check(probe,process.cwd())).ok,false);
+    assert.equal((await ls.check(probe,process.cwd(),10000,"true")).ok,false);
+});

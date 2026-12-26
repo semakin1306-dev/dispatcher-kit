@@ -78,6 +78,18 @@ export function ownerQuestions(text) {
     return out;
 }
 
+// У одиночного вопроса оркестратора нет номера. Без него разбор потеряет варианты.
+export function ownerCardQuestions(text) {
+    const raw = String(text || "").trim();
+    if (!raw)
+        return [];
+    const header = "Вопросы владельцу:\n";
+    const qs = ownerQuestions(header + raw);
+    if (qs.length)
+        return qs;
+    return ownerQuestions(header + "1. " + raw);
+}
+
 export const quickOptions = (q) => (q && Array.isArray(q.options) ? q.options : []);
 export const recommended = (q) => quickOptions(q).find((o) => o.rec) || null;
 export const optPrefix = (o) => (isKey(o && o.k) ? "(" + o.k + ") " : "");

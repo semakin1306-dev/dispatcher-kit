@@ -4,7 +4,7 @@ import { FOCUS, IN, OPEN, OPENCHAT, PENDING, S, SEL, SELK, setState } from "./st
 import { wagonColor } from "./wagon-color.js";
 import { regressButtonState } from "./regress-view.js"; // BL-0087: пока агент правит красный регресс, перепрогон не предлагаем
 import { lineWagon, waitingCars, currentChecks, liveStations, wagonPosition, stationActivity, nextEarlyCheck, backText, stageGlyph, stageHint, stationMarks } from "./station-rules.js"; // 04.12: возврат вагона назад и снятые вручную станции
-import { $, branchLabel, commitBusy, agentIcon, agentState, dur, esc, gateTasks, hasMain, ICON, modOn, runWhen, smart, SPIN, testTasks, toast } from "./core.js";
+import { $, call, branchLabel, commitBusy, agentIcon, agentState, dur, esc, gateTasks, hasMain, ICON, modOn, runWhen, smart, SPIN, testTasks, toast } from "./core.js";
 import { press } from "./render.js";
 import { manyMsg, runMany } from "./run.js";
 import { inKey, inVal, lastJob, lastJobIn, lastJobOf, treeOf } from "./data.js";
@@ -581,11 +581,96 @@ export function earlyCheckBtn(t, stageId = "") {
     return `<button class="sm ${busy ? "" : "primary"}" data-act="run" data-tree="${esc(t.key)}" data-task="${esc(stage.id)}" ${busy ? "disabled" : ""}>${text}</button>`;
 }
 
+const tokenNumber = new Intl.NumberFormat("ru-RU")
+const fmtTokens = n => tokenNumber.format(n)
+function historyUsage(u) {
+    if (u===undefined) return ""
+    if (!u || u.missing===u.calls && u.calls) return '<div class="history-cost mute">Токены · нет замера</div>'
+    if (!u.calls) return '<div class="history-cost mute">0 токенов · без модели</div>'
+    const info = [
+        "Новый вход "+fmtTokens(u.spent-u.write-u.output),
+        "Запись кэша "+fmtTokens(u.write),
+        "Ответ "+fmtTokens(u.output),
+        "Чтение кэша вне бюджета "+fmtTokens(u.read),
+        u.missing ? "Без замера "+u.missing : ""
+    ].filter(Boolean).join(" · ")
+    return `<div class="history-cost" title="${esc(info)}"><strong>${u.missing?"≥ ":""}${fmtTokens(u.spent)} токенов</strong>${u.calls>1?" · вызовов "+u.calls:""}${u.missing?" · неполные данные":""}</div>`
+}
+
+const histories = new Map()
+const clockTime = new Intl.DateTimeFormat("ru-RU",{hour:"2-digit",minute:"2-digit",second:"2-digit"})
+const dayLabel = new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"2-digit",year:"numeric"})
+const timeOf = at => at ? clockTime.format(at) : "—"
+
+export function moreHistory(key, toggle=false) {
+    const h = histories.get(key)
+    if (!h || h.pending) return
+    if (toggle) h.filter = h.filter===toggle ? "" : toggle
+    else if (!h.error) h.count += 40
+    h.sig = ""
+    renderLines()
+}
+
+function historyOf(t,mine,agent) {
+    const key = t.key
+    if (!histories.has(key)) histories.set(key,{count:40})
+    const h = histories.get(key)
+    const done = mine.filter(j=>FIN_ST.includes(j.status))
+    const count = h.filter ? Math.max(h.count,h.data?.total || 0) : h.count
+    const sig = [t.epic,agent?.lastAt,agent?.busy,done.length,done.at(-1)?.id,done.at(-1)?.endedAt,count].join("|")
+    if (!h.pending && h.sig!==sig) {
+        h.pending = true
+        h.sig = sig
+        call("/api/slot-history?tree="+encodeURIComponent(key)+"&count="+count)
+            .then(data=>{ h.data=data; h.error=false })
+            .catch(()=>{ h.error=true })
+            .finally(()=>{ h.pending=false; if (document.getElementById("lines")) renderLines() })
+    }
+    const rows = h.data?.rows || done.slice().reverse()
+    const total = h.data?.total ?? rows.length
+    const recent = new Map(mine.map(j=>[j.id,j]))
+    let day = ""
+    const html = rows.map((r,i)=>{
+        if (h.filter && !r.agent && !(h.filter==="cost" && r.task==="review")) return ""
+        const start = r.startedAt || r.queuedAt || r.endedAt
+        const date = start ? dayLabel.format(start) : "Без даты"
+        const divider = date===day ? "" : `<div class="sub history-day">${date}</div>`
+        day = date
+        const result = r.verdict || r.review?.verdict || (r.moved ? "Перенесено из очереди" : r.agent ? r.status==="fail" ? "Сбой агента" : r.decision || "Завершено" :
+            ({ok:"Успешно",fail:"Ошибка",cancelled:"Снято",interrupted:"Прервано",skipped:"Пропущено"})[r.status])
+        const details = [r.wave,r.id,r.edits ? "правок "+r.edits : "",r.startedAt && r.endedAt ? dur(r) : ""].filter(Boolean).join(" · ")
+        const job = recent.get(r.id)
+        return divider+`<div class="history-entry"${r.id ? ' data-act="log" data-id="'+esc(r.id)+'"' : ""}>
+            <div class="history-time">№${total-i} · ${timeOf(start)}${r.endedAt ? " – "+timeOf(r.endedAt) : ""}</div>
+            <b>${esc(r.label)}</b>
+            <div><span class="chip ${r.status==="ok" ? "ok" : r.status==="fail" ? "bad" : ""}">${esc(result)}</span> <small>${esc(details)}</small></div>
+            ${historyUsage(r.usage)}
+            ${r.input ? '<div class="mono mute history-input" title="'+esc(r.input)+'">'+esc(r.input)+'</div>' : ""}
+            ${r.summary && r.summary!==result ? '<div class="history-summary">'+esc(r.summary)+'</div>' : ""}
+            ${job ? repeatHTML(job) : ""}</div>`
+    }).join("")
+    const more = h.error ? "Повторить загрузку" : rows.length<total ? "Ещё "+Math.min(40,total-rows.length) : ""
+    const sums = h.data?.totals
+    const totals = sums ? `<div class="history-totals" title="За всю историю слота, без чтения кэша. Наведите на расход хода для подробностей.">
+        <small>Токены без чтения кэша${sums.missing ? " · нет замеров: "+sums.missing : ""}</small>
+        <div>Агент <b>${fmtTokens(sums.agent)}</b></div><div>Ревью <b>${fmtTokens(sums.review)}</b></div></div>` : ""
+    const filter = h.data ? '<div class="history-filters">'+[["agent","Только агент"],["cost","Агент и ревью"]].map(([mode,label])=>
+        `<button class="sm ghost" data-act="slotfilter" data-mode="${mode}" data-tree="${esc(key)}" aria-pressed="${h.filter===mode}" ${h.pending?"disabled":""}>${h.filter===mode?"Все ходы":label}</button>`).join("")+'</div>' : ""
+    return `<h4>История ходов · ${total}</h4>${totals}${filter}${html || (h.filter && !h.pending ? '<div class="sub">Нет завершённых ходов агента</div>' : "")}${h.pending ? '<div class="sub">Загружаю историю…</div>' :
+        more ? '<button class="sm ghost" data-act="slotmore" data-tree="'+esc(key)+'">'+more+'</button>' : ""}`
+}
+
 function runsCol(t) {
-    const mine = S.jobs.filter((j) => j.tree === t.key);
-    const q = mine.filter((j) => ["queued", "waiting"].includes(j.status)), done = mine.filter((j) => FIN_ST.includes(j.status)).slice(-8).reverse();
-    const row = (j) => `<div class="prow" style="cursor:pointer" data-act="log" data-id="${j.id}"><div class="t"><b>${chipOf(j)} ${esc(j.label)}</b><span class="mono mute" title="${esc(j.input || "")}">${j.input ? esc(shortInput(j)) : ""}</span><span class="mute">${j.id}${runWhen(j) ? " · " + runWhen(j) : ""}</span>${repeatHTML(j)}</div><span></span></div>`;
-    return `<h4>Прогоны</h4>${liveStrip(t) || '<div class="sub">Сейчас ничего не идёт.</div>'}${q.length ? `<div class="sub" style="margin-top:6px">В очереди</div>${q.map((j) => `<div class="prow"><div class="t"><b>⏳ ${esc(j.label)}</b><span class="mono mute">${j.input ? esc(shortInput(j)) : ""}</span><span class="mute">${esc(j.waitReason || (j.status === "waiting" ? "ждёт память" : "в очереди" + (j.pos ? " №" + j.pos : "")))}</span></div><button class="kill" data-act="cancel" data-id="${j.id}" title="Снять">⏹</button></div>`).join("")}` : ""}${done.length ? `<div class="sub" style="margin-top:6px">Последние</div>${done.map(row).join("")}` : ""}`;
+    const mine = S.jobs.filter(j=>j.tree===t.key)
+    const q = mine.filter(j=>["queued","waiting"].includes(j.status))
+    const agent = S.agents?.[t.key]
+    const active = agent?.busy ? `<div class="history-entry"><b>${SPIN} ${agent.fixingReview ? "Правки по ревью" : "Агент работает"}</b><div class="sub">${timeOf(agent.turnAt)} · ${dur({status:"running",startedAt:agent.turnAt})}</div></div>` : ""
+    const queue = q.map(j=>`<div class="prow"><div class="t"><b>⏳ ${esc(j.label)}</b><span class="mono mute">${j.input ? esc(shortInput(j)) : ""}</span><span class="mute">${timeOf(j.queuedAt)} · ${esc(j.waitReason || (j.status==="waiting" ? "ждёт память" : "в очереди"+(j.pos ? " №"+j.pos : "")))}</span></div><button class="kill" data-act="cancel" data-id="${esc(j.id)}" title="Снять">⏹</button></div>`).join("")
+    const waiting = q.length>3 ? '<details><summary class="sub">В очереди · '+q.length+'</summary>'+queue+'</details>' :
+        q.length ? '<div class="sub">В очереди · '+q.length+'</div>'+queue : ""
+    const done = t.kind==="slot" ? historyOf(t,mine,agent) : mine.filter(j=>FIN_ST.includes(j.status)).slice(-8).reverse().map(j=>
+        `<div class="prow" style="cursor:pointer" data-act="log" data-id="${esc(j.id)}"><div class="t"><b>${chipOf(j)} ${esc(j.label)}</b><span class="mono mute" title="${esc(j.input || "")}">${j.input ? esc(shortInput(j)) : ""}</span><span>${esc(j.id)} · ${runWhen(j)}</span>${repeatHTML(j)}</div></div>`).join("")
+    return `<h4>Сейчас</h4>${(active+liveStrip(t)) || '<div class="sub">Сейчас ничего не идёт.</div>'}${waiting}${done}`
 }
 
 const FIN_ST = ["ok", "fail", "skipped", "cancelled", "interrupted"];
@@ -596,7 +681,7 @@ function liveStrip(t) {
         const quiet = j.lastOutAt ? Math.round((Date.now() - j.lastOutAt) / 1000) : null;
         const slow = quiet != null && quiet > 20;
         const tail = (j.tailLines || []).map((l) => `<span>${esc(l)}\n</span>`).join("");
-        return `<div class="live"><div class="lh"><span class="beat ${slow ? "quiet" : ""}"></span><b>${esc(j.label)}</b>${j.input ? `<span class="mono mute" title="${esc(j.input)}">${esc(shortInput(j))}</span>` : ""}<span class="chip running">${SPIN} ${dur(j)}</span>
+        return `<div class="live"><div class="lh"><span class="beat ${slow ? "quiet" : ""}"></span><b>${timeOf(j.startedAt)} · ${esc(j.label)}</b>${j.input ? `<span class="mono mute" title="${esc(j.input)}">${esc(shortInput(j))}</span>` : ""}<span class="chip running">${SPIN} ${dur(j)}</span>
       <span class="${slow ? "chip queued" : "sub"}" title="Тайпчек и сборка молчат подолгу: пока процесс жив и таймер идёт, всё в порядке.">${quiet == null ? "вывода ещё не было" : slow ? 'молчит <span data-ago="' + j.lastOutAt + '"></span> — процесс жив, считает' : 'вывод <span data-ago="' + j.lastOutAt + '"></span> назад'}</span>
       <span class="sp"></span><button class="sm ghost" data-act="log" data-id="${j.id}">весь лог ▸</button><button class="sm ghost" data-act="cancel" data-id="${j.id}">стоп</button></div>
       ${progBar(j)}${suiteListHTML(j)}<pre>${tail || "ждём первых строк…"}</pre></div>`;
@@ -687,6 +772,7 @@ function line(t) {
     <div class="top">
       <div class="lhead compact-slot">
         <div class="ttl n" title="${esc(t.title)}">${agentIcon(t.color, agentState(t.key), 20)}<span>${esc(t.tag)} · ${esc(t.title)}</span></div>
+        ${t.engineer ? `<span class="chip queued" title="${esc(t.next.text)}">Оркестратор ${esc(t.engineer.phase)} · ${esc(t.engineer.findings[0] || "разбор исключения")}</span>` : ""}
         ${S.agents?.[t.key]?.fixingReview && !S.agents[t.key].pending ? '<span class="chip">Автор разбирает замечания ревью</span>' : ""}
         ${failedGate?.status === "fail" ? `<button class="sm ghost guard-reason" data-act="log" data-id="${esc(failedGate.id)}"
             title="${esc(failedGate.summary || "Открыть лог")}">✗ ${esc(reason || "Ошибка гардов")} · ${esc(failedGate.id)}</button>` : ""}

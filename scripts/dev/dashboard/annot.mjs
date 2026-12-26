@@ -1,4 +1,5 @@
-import { cardText } from "./review-findings.mjs";
+import { jobList } from "./jobs.mjs";
+import { cardText, exceptionReply } from "./review-findings.mjs";
 // annot.mjs — разметка документов и правок человеком: замечания к плану волны, к диффу слота и к карточке бэклога уходят
 // агенту одним сообщением; одобрение плана ставит отметку станции; ответ на вопрос агента (со страницы или из бота) идёт
 // в его сессию.
@@ -398,7 +399,7 @@ async function sendOwnerAnswer(it, tree, ans, via) {
         fs.appendFileSync(OUTBOX, JSON.stringify({ at: Date.now(), to: tree, kind: "ownerq.answer", route, sid: it.sid || null, text }) + "\n");
     else {
         // ответ владельца — с пометкой источника: по ней owner-word.mjs решает, на что слово годится
-        await sendUserText(tree, text, { by: via || "", owner: true });
+        await sendUserText(tree, text, { by: via || "", owner: true, ...exceptionReply(it,jobList()) });
     }
     const missed = [];
     // Один вопрос — одна карточка, но ответ нужен всем подписчикам: «спрошено также Т2, П4» (BL-0041).

@@ -151,8 +151,11 @@ export function createLocalServices({ services = (PROJECT.machines.local || {}).
                 return (await script(downLines(services), run, { onOut: write, timeoutMs: downTimeoutMs })).code;
             });
         },
-        async check(s, cwd, timeoutMs = 10000) {
-            const t0 = Date.now(), r = await script([cmdOf(s.check)], { cwd }, { timeoutMs });
+        async check(s, cwd, timeoutMs = 10000, sshAgent = false) {
+            // Сокет нужен только выбранным проверкам монитора. Окружение up/down и тестов не меняется.
+            const env = envOf();
+            if (sshAgent === true && process.env.SSH_AUTH_SOCK) env.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
+            const t0 = Date.now(), r = await script([cmdOf(s.check)], { cwd }, { timeoutMs, env });
             return { ok: r.code === 0, ms: Date.now() - t0, why: r.code === 127 && !bash() ? NO_BASH : "" };
         },
     };

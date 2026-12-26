@@ -2,7 +2,8 @@
 export function tokenParts(e) {
     const n = x => Number.isFinite(+x) ? Math.max(0, +x) : 0;
     const limit = e.runtime === "codex" ? n(e.in) : Infinity;
-    const cr = Math.min(limit, n(e.cr)), cw = Math.min(limit - cr, n(e.cw)), out = n(e.out);
+    // Служебные вызовы могут сохранять исходные имена полей рантайма. Приоритет тот же, что в charge.
+    const cr = Math.min(limit, n(e.cacheRead ?? e.cr)), cw = Math.min(limit - cr, n(e.cacheWrite ?? e.cw)), out = n(e.out);
     const input = Math.max(0, n(e.in) - (e.runtime === "codex" ? cr + cw : 0));
     return { in: input, out, cr, cw, tokens: input + out + cr + cw };
 }

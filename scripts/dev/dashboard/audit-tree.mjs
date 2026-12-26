@@ -90,7 +90,8 @@ async function scanPending(root,queue) {
       const {content,hashes}=await new Promise((resolve,reject)=>{
         const worker=new Worker(new URL("./proof-worker.mjs",import.meta.url),{
           workerData:{proofScan:true,root,files,exclusions},
-          execArgv:process.execArgv.filter(x=>!x.startsWith("--input-type"))
+          // Node 24 добавляет в аргументы тестового процесса флаги, недопустимые в Worker.
+          execArgv:[]
         })
         worker.once("error",reject)
         worker.once("message",resolve)

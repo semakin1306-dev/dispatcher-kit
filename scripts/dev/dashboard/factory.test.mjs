@@ -398,6 +398,15 @@ test("автоматический критерий нельзя перевес�
   assert.deepEqual(acceptanceGaps(root,checklist,"WV-0001",pattern),[])
 })
 
+test("поток проверки снимка не получает флаги главного процесса",{skip:process.platform==="win32"},async()=>{
+  const {root}=repository()
+  const original=process.execArgv
+  try {
+    process.execArgv=[...original,"--stack-trace-limit=10"]
+    assert.equal((await proofSnapshot(root,[])).content,await liveId(root))
+  } finally { process.execArgv=original }
+})
+
 test("параллельные проверки снимка разделяют правила и видят последующие изменения",async()=>{
   const {root,put}=repository()
   put("large.bin",Buffer.alloc(300001,33))

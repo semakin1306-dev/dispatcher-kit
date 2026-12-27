@@ -10,6 +10,24 @@ test("дорогие станции проверяются, дешёвые — �
     assert.equal(P.preflight({ task: "build", run: () => ({ status: 3, stdout: "нет pnpm" }) }).ok, false);
 });
 
+test("сборка на Node работает без pnpm, а шаги с pnpm требуют его в PATH", () => {
+    const run = cmd => {
+        assert.match(cmd, /for c in node .*git;/);
+        return cmd.includes(" pnpm ") ? { status: 3, stdout: "нет pnpm" } : { status: 0, stdout: "ok" };
+    };
+    const check = steps => P.preflight({task:"build",steps,run,disk:()=>({freeGB:100})});
+    assert.ok(check([{text:"node build.mjs"}]).ok);
+    assert.ok(check([{cmd:"node",args:["build.mjs"]}]).ok);
+    assert.equal(check([{text:"node prepare.mjs && pnpm build"}]).kind, "path");
+    assert.equal(check([{text:"node prepare.mjs"},{cmd:"pnpm.cmd",args:["build"]}]).kind, "path");
+});
+
+test("пустой ответ df при неподдерживаемом флаге не равен заполненному диску", () => {
+    const disk = stdout => P.diskNow({run:()=>({status:0,stdout})});
+    assert.equal(disk("  \n"),null);
+    assert.deepEqual(disk("0\n"),{freeGB:0});
+});
+
 test("удалённая машина не проверяется локальным зондом", () => {
     const r = P.preflight({ task: "parts", runOn: "lap", run: () => ({ status: 3, stdout: "нет pnpm" }) });
     assert.equal(r.ok, true);

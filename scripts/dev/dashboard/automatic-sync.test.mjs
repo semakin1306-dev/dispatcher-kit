@@ -20,6 +20,7 @@ test("живые ветки: чужие коммиты не двигают сл�
         return git(where,"rev-parse","HEAD");
     };
     git(main,"init","-q","-b","staging");
+    git(main,"config","core.autocrlf","false");
     git(main,"config","user.name","test");
     git(main,"config","user.email","t@t");
     const shared="начало\n1\n2\n3\n4\n5\n6\n7\n8\nконец\n";

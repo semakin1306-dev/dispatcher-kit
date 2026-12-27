@@ -71,7 +71,9 @@ async function difference(current,before,{strict=false,inspect}={},currentIndex,
         await materialize(dir,old,changed,path.join(cwd,"old"))
         await materialize(current.dir,next,changed,path.join(cwd,"new"))
         try {
-            await exec("git",["diff","--no-index","--no-ext-diff","--no-textconv","--no-renames","--no-color","--src-prefix=a/","--dst-prefix=b/","-U4","--","old","new"],
+            // Сравниваем байты снимков без нормализации строк из пользовательских настроек Git.
+            await exec("git",["-c","core.autocrlf=false","diff","--no-index","--no-ext-diff","--no-textconv",
+                "--no-renames","--no-color","--src-prefix=a/","--dst-prefix=b/","-U4","--","old","new"],
                 {cwd,timeout:90000,maxBuffer:2**20,env:{...process.env,LC_ALL:"C"}})
         } catch(e) {
             if (e.killed) throw Error("Истекло время сравнения снимков")

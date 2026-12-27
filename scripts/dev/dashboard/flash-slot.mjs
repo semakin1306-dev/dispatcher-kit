@@ -4,6 +4,7 @@ import {missingAnswerIds,scopeRefusal} from "./review-findings.mjs"
 import {flashReviewContext,excerpt} from "./flash-context-guard.mjs"
 import fs from "node:fs"
 import path from "node:path"
+import os from "node:os"
 import {randomUUID} from "node:crypto"
 import {execFileSync,spawnSync} from "node:child_process"
 import {slotPolicy} from "../areas.mjs"
@@ -22,15 +23,20 @@ class FlashBlocked extends Error {}
 
 export function preflight(env,local) {
     if (env.node!==Number(process.versions.node.split(".")[0])) throw Error("Нужен Node "+env.node)
+    const extensions=process.platform==="win32" ? [".exe",".cmd",".bat",".com"] : [""]
     for (const tool of env.tools) {
-        if (!/^[\w.+-]+$/.test(tool) || !process.env.PATH.split(path.delimiter).some(dir=>{
+        const names=process.platform==="win32" && /\.(exe|cmd|bat|com)$/i.test(tool) ? [tool] : extensions.map(ext=>tool+ext)
+        if (!/^[\w.+-]+$/.test(tool) || !(process.env.PATH || "").split(path.delimiter).some(dir=>{
             if (!path.isAbsolute(dir)) return false
-            try { fs.accessSync(path.join(dir,tool),fs.constants.X_OK); return true } catch { return false }
+            return names.some(name=>{
+                const file=path.join(dir,name)
+                try { fs.accessSync(file,fs.constants.X_OK); return fs.statSync(file).isFile() } catch { return false }
+            })
         })) throw Error("Нет инструмента "+tool)
     }
     for (const s of env.services) {
         const check=local.ready?.[s]
-        try { execFileSync(check.argv[0],check.argv.slice(1),{cwd:"/tmp",timeout:3000,stdio:"ignore"}) }
+        try { execFileSync(check.argv[0],check.argv.slice(1),{cwd:os.tmpdir(),timeout:3000,stdio:"ignore"}) }
         catch { throw Error("Сервис не готов "+s) }
     }
 }

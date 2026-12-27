@@ -16,21 +16,33 @@ const ensure=(ok,message="Нет доказательства независим
 // Временная копия не получает удалённые репозитории и обработчики исходного проекта.
 async function run(cwd,...args) {
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^GIT_/i.test(k)))
-  Object.assign(env,{GIT_OPTIONAL_LOCKS:"0",GIT_CONFIG_GLOBAL:os.devNull,GIT_CONFIG_NOSYSTEM:"1",
+  // Git for Windows понимает /dev/null, но отклоняет системный путь устройства из os.devNull.
+  Object.assign(env,{GIT_OPTIONAL_LOCKS:"0",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",
     GIT_NO_REPLACE_OBJECTS:"1",GIT_TERMINAL_PROMPT:"0",GIT_ALLOW_PROTOCOL:"",GIT_NO_LAZY_FETCH:"1",
     GIT_AUTHOR_NAME:"Диспетчерская",GIT_COMMITTER_NAME:"Диспетчерская",
     GIT_AUTHOR_EMAIL:"candidate@localhost",GIT_COMMITTER_EMAIL:"candidate@localhost"})
   const release=await gitSlot()
   try {
-    const {stdout}=await exec("git",["-c","core.fsmonitor=false","-c","core.hooksPath="+os.devNull,...args],
+    const {stdout}=await exec("git",["-c","core.fsmonitor=false","-c","core.hooksPath=/dev/null",...args],
       {cwd,env,timeout:60000,windowsHide:true,maxBuffer:32*1024*1024})
     ensure(!stdout.includes("\ufffd"))
     return stdout.trimEnd()
   } finally { release() }
 }
 
-const clean=async dir=>ensure(!await run(dir,"status","--porcelain","-z","--untracked-files=all","--ignore-submodules=none"),
-  "Во время проверки изменились файлы")
+async function clean(dir,source=false) {
+  // При проверке исходного слота учитываем только его правило CRLF. Во временной копии остаётся чистая конфигурация.
+  const options=[]
+  if (source) {
+    const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^GIT_/i.test(k)))
+    const {stdout}=await exec("git",["config","--default","false","--get","core.autocrlf"],{cwd:dir,env,timeout:5000,windowsHide:true})
+    const mode=stdout.trim().toLowerCase()
+    ensure(/^(true|false|input|yes|no|on|off|0|1)$/.test(mode),"Неизвестный режим core.autocrlf")
+    options.push("-c","core.autocrlf="+mode)
+  }
+  ensure(!await run(dir,...options,"status","--porcelain","-z","--untracked-files=all","--ignore-submodules=none"),
+    "Во время проверки изменились файлы")
+}
 async function refs(dir,pin) {
   const [branch,source,base,meta]=await Promise.all([
     run(dir,"branch","--show-current"),run(dir,"rev-parse","--verify","HEAD^{commit}"),
@@ -92,7 +104,7 @@ async function isolated(dir,source,action) {
   try {
     await run(cwd,"init","-q","--template=","--object-format="+(source.length===40?"sha1":"sha256"))
     const gitDir=path.join(cwd,".git"),meta=await fs.lstat(gitDir)
-    await writeAtomic(path.join(gitDir,"objects","info","alternates"),objects+"\n",{mode:0o600})
+    await writeAtomic(path.join(gitDir,"objects","info","alternates"),objects.split(path.sep).join("/")+"\n",{mode:0o600})
     const verifyDirectory=async()=>{
       await sameDirectory(cwd,created)
       await sameDirectory(gitDir,meta)
@@ -139,7 +151,7 @@ async function inspect(dir,jobs,pin,check,hideInSandbox=false) {
   ensure(await fs.realpath(dir)===await fs.realpath(await run(dir,"rev-parse","--show-toplevel")),"Нужен корень слота")
   const start=await refs(dir,pin)
   const {source,base}=start
-  await clean(dir)
+  await clean(dir,true)
   const common=await run(dir,"merge-base","--all",base,source)
   ensure(oid.test(common) && common!==base && common!==source && (pin?.common===undefined || pin.common===common))
   const requiresChecks=await incoming(dir,jobs,common,base)
@@ -164,7 +176,7 @@ async function inspect(dir,jobs,pin,check,hideInSandbox=false) {
       await verifyDirectory()
       await verify()
     }
-    await clean(dir)
+    await clean(dir,true)
     await refs(dir,start)
     return overlap ? {kind:"overlap"} : {kind:"independent",candidate}
   })

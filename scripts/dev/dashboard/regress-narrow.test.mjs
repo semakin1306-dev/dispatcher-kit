@@ -220,6 +220,11 @@ test("поднятие версии в корне, приложении и об�
     git("-c","user.name=Test","-c","user.email=test@example.org","commit","-qm","init");
     for (const f of files) write(f,'{"version":"1.0.1"}');
     assert.deepEqual(R.regressPlan(files,dir),[]);
+    // На macOS временная папка может открываться через /var → /private/var.
+    const alias = path.join(REPO,"manifest-root");
+    fs.symlinkSync(dir,alias,process.platform==="win32" ? "junction" : "dir");
+    t.after(()=>fs.rmSync(alias,{force:true}));
+    assert.deepEqual(R.regressPlan(files,alias),[]);
     const api = "apps/api/src/auth.ts";
     const p = await R.regressForTree([...files,api],dir,"new",{base:git("rev-parse","HEAD").toString().trim()});
     assert.deepEqual(p.map(x=>x.input),["auth\\.spec\\.ts"]);

@@ -52,7 +52,8 @@ export function diskNow({ run = null, timeoutMs = 5000 } = {}) {
     const cmd = "df -B1 --output=avail / | tail -1";
     const r = run ? run(cmd, timeoutMs) : spawnSync("bash", ["-lc", cmd], { encoding: "utf8", timeout: timeoutMs, env: childEnv("job") });
     const out = String((r && r.stdout) || "").trim();
-    const n = Number(out);
+    // У BSD df нет --output. Пустая строка от tail при этом не означает ноль свободных байтов.
+    const n = out ? Number(out) : NaN;
     return r && r.status === 0 && Number.isFinite(n) ? { freeGB: n / 1e9 } : null;
 }
 
@@ -63,12 +64,15 @@ export const PROBE = 'set -e; [ -f "$HOME/dk/env.sh" ] && . "$HOME/dk/env.sh"; f
  * Проверить окружение перед дорогой станцией. `run` подменяется в тестах.
  * @returns {{ok:boolean, problems:string[], probeOut:string}}
  */
-export function preflight({ task, runOn = "", run = null, timeoutMs = 15000, disk = null } = {}) {
+export function preflight({ task, steps, runOn = "", run = null, timeoutMs = 15000, disk = null } = {}) {
     if (!PREFLIGHT_TASKS.has(String(task))) return { ok: true, problems: [], probeOut: "не требуется" };
     if (runOn && runOn !== "local") return { ok: true, problems: [], probeOut: "на удалённой машине" };
+    // Проекты с обычным node или npm могут собираться без pnpm. Текст шага в зонд не подставляем.
+    const pnpm = !steps?.length || steps.some(s => /(?:^|[\s;&|()])pnpm(?:\.cmd|\.exe)?(?=$|[\s;&|()])/i.test(s.cmd || s.text || ""));
+    const probe = pnpm ? PROBE : PROBE.replace("node pnpm git", "node git");
     const r = run
-        ? run(PROBE, timeoutMs)
-        : spawnSync("bash", ["-lc", PROBE], { encoding: "utf8", timeout: timeoutMs, env: childEnv("job") });
+        ? run(probe, timeoutMs)
+        : spawnSync("bash", ["-lc", probe], { encoding: "utf8", timeout: timeoutMs, env: childEnv("job") });
     const out = String((r && (r.stdout || r.stderr)) || "").trim();
     if (r && r.status === 0) {
         // Место на диске: забитый диск — такой же отказ окружения, как отсутствие pnpm (BL-0007/BL-0020).

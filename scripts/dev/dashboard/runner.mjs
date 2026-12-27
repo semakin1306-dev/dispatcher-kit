@@ -794,7 +794,7 @@ export async function runJob(job) {
     // Преflight: в сломанном окружении дешёвый отказ лучше 100 секунд красного прогона, который потом
     // принимают за ошибку кода. Помечаем провал как инфраструктурный, станция скажет об этом прямо.
     if (!job.force && !job.runOn) {
-        const pf = preflight({ task: job.task });
+        const pf = preflight({ task: job.task, steps });
         if (!pf.ok) {
             job.status = "fail";
             job.startedAt = job.endedAt = Date.now();

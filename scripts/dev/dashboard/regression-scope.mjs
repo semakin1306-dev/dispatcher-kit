@@ -15,9 +15,11 @@ export function metadataOnly(before, after) {
 
 function cosmetic(dir,file,base) {
     try {
-        const abs = path.resolve(dir,file);
-        if (!abs.startsWith(path.resolve(dir)+path.sep) || fs.realpathSync(abs)!==abs || !fs.statSync(abs).isFile()) return false;
-        const git = (...args)=>execFileSync("git",args,{cwd:dir,encoding:"utf8",stdio:"pipe",timeout:5000}).trim();
+        // Сам корень может открываться по ссылке. Внутри дерева по ссылкам не переходим.
+        const root = fs.realpathSync(dir);
+        const abs = path.resolve(root,file);
+        if (!abs.startsWith(root+path.sep) || fs.realpathSync(abs)!==abs || !fs.statSync(abs).isFile()) return false;
+        const git = (...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8",stdio:"pipe",timeout:5000}).trim();
         const sha = base || git("merge-base","staging","HEAD");
         if (!/^[a-f0-9]{40,64}$/.test(sha)) return false;
         return metadataOnly(JSON.parse(git("show",sha+":"+file)),JSON.parse(fs.readFileSync(abs,"utf8")));

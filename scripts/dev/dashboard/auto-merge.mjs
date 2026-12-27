@@ -1,6 +1,6 @@
 import { exceptionMode } from "./orch-exception.mjs";
-import { factory } from "../factory.mjs";
-import { independentMerge } from "./peer-merge.mjs";
+import { classifyMerge } from "./peer-merge.mjs";
+import { dependencyRoute, readyDependency } from "./sync-rules.mjs";
 import { stagingSlot } from "./settings.mjs";
 // auto-merge.mjs — исполнитель автовлива ветки в staging и автоподтягивания staging при конфликте. Работает только при
 // включённом settings.autoMerge; проверки перед вливом — те же, что у кнопки «Влить».
@@ -10,13 +10,13 @@ import { jobList } from "./jobs.mjs";
 import { agents, push, sendWhenFree } from "./agents.mjs";
 import { snapNow, rebuildOne } from "./snapshot.mjs";
 import { epicSlots, openEpics, treeByKey } from "./trees.mjs";
-import { drainState, syncReport, syncSlot } from "./epics.mjs";
+import { drainState, syncPin, syncReport, syncSlot } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { slotDecisionOf, waveFinalOf } from "./slot-done.mjs";
 import { late } from "./late.mjs";
-import { syncBeforeChecks, mergeEnabled, askDoneAct, askDoneText, autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, mergePin, silentDoneDue } from "./auto-merge-rules.mjs";
+import { canUpdateBase, syncBeforeChecks, failedCandidate, mergeEnabled, askDoneAct, askDoneText,
+    autoMergeAct, autoSyncAct, conflictTellAct, conflictTellText, holdReason, mergePin, silentDoneDue } from "./auto-merge-rules.mjs";
 import { git } from "./git.mjs";
-import { TASKS } from "./tasks.mjs";
 import { MAIN, PROJECT } from "../slots.mjs";
 
 const { preflight, recipe } = late("pipeline.mjs", ["preflight", "recipe"]);
@@ -64,6 +64,7 @@ export async function autoMerge(key, why = "автопоезд") {
         });
         if (d.act !== "merge")
             return { ok: false, why: d.why };
+        if (epicPaused(t.epic)) return {ok:false,why:"эпик на паузе"};
         if (standBusy()) {
             logEvent("merge.auto.stand-busy", { tree: key, why });
             return { ok: false, why: "идёт приёмка/сид стенда — автовлив подождёт" };
@@ -71,17 +72,8 @@ export async function autoMerge(key, why = "автопоезд") {
         const p = await preflight("merge", key);
         const bad = (p.checks || []).filter((c) => c.ok === false);
         if (bad.some(c => c.id === "base") && !bad.some(c => ["dep", "branch", "clean"].includes(c.id))) {
-            const slot = treeByKey(key);
-            if (!slot || !(autoSyncOn() || stagingSlot(settings,key)) || settings.autoTrainOff?.[key] || slot.plannedBranch !== t.branch ||
-                t.dirtyUntracked || busyOf(key) || !autoMergeOn(key))
-                return { ok: false, why: "сначала синхронизация свободного слота" };
-            const r = await syncSlot({ ...slot, ...t }, { ffOnly: false, why: "проверка совместимости перед автовливом" });
-            syncReport(t, r);
-            if (r.ok) {
-                await rebuildOne(key);
-                setTimeout(() => autoChain(key, "проверки после синхронизации staging").catch(e => console.error(e.message)), 1000).unref();
-            }
-            return { ok: false, why: r.text || r.fail || r.skip || "конфликт со staging" };
+            const r=await syncIncoming(t);
+            if (r) return { ok:false, why:r.text || r.fail || r.skip || "конфликт со staging" };
         }
         if (bad.length) {
             const sig = t.fp + "|" + bad.map((c) => c.id).join(",");
@@ -103,6 +95,9 @@ export async function autoMerge(key, why = "автопоезд") {
             logEvent("merge.auto.refused", { tree: key, why, detail: pin.why || "снимок проверки не совпадает с закреплённым SHA" });
             return { ok: false, why: pin.why || "снимок проверки не совпадает с закреплённым SHA" };
         }
+        const failed = failedCandidate(jobList(),key,p.pin);
+        if (failed) return {ok:false,why:"Проверка совместного дерева не прошла в "+failed+". Нужна правка или ручной повтор."};
+        if (!autoMergeOn(key) || drainState() || epicPaused(t.epic)) return {ok:false,why:"автовлив приостановлен"};
         const r = recipe("merge", { slotKey: key, branch: br, pin: p.pin });
         const job = await enqueue({
             treeKey: r.treeKey,
@@ -123,7 +118,7 @@ export async function autoMerge(key, why = "автопоезд") {
                 pin.sha.slice(0, 10) +
                 " — в staging (" +
                 (job ? job.id : "") +
-                "). Коммиты после него в этот влив не войдут. После влива ветка подтянет staging, и следующий вагон очереди придёт сам.",
+                "). Коммиты после него в этот влив не войдут. Перед выдачей следующего вагона поезд проверит базу.",
         );
         return { ok: true, why: "вливаю (" + (job ? job.id : "") + ")" };
     }
@@ -189,19 +184,6 @@ function askDone(t) {
         })
 }
 
-// Задачи станций — все задачи проекта и сборка ветки.
-const stationTask = (id) => id === "build" || Object.hasOwn(TASKS, id);
-
-function redOnCode(t) {
-    if (!t || !t.fp)
-        return false;
-    const last = new Map();
-    for (const j of jobList())
-        if (j.tree === t.key && stationTask(j.task) && ["ok", "fail"].includes(j.status))
-            last.set(j.task + "|" + (j.input || ""), j);
-    return [...last.values()].some((j) => j.status === "fail" && (j.fpEnd || j.fpStart) === t.fp);
-}
-
 const syncTried = new Map();
 let syncRun = false;
 
@@ -215,6 +197,7 @@ export async function autoSyncConflicts() {
         // Все открытые эпики, а не только открытый на странице: ночью вид стоял на другом эпике, и конфликт Т1 не видел никто.
         const staging = (snapNow().pl && snapNow().pl.staging) || "", eps = new Set(openEpics().filter(e => !epicPaused(e.id)).map(e => e.id));
         for (const t0 of snapNow().trees.filter((x) => eps.has(x.epic))) {
+            if (settings.autoTrainOff?.[t0.key] || t0.dirtyTracked || t0.dirtyUntracked || t0.archived) continue;
             const sig = staging + "|" + t0.fp;
             const tell = conflictTellAct({ on: autoSyncOn(), t: t0, busy: busyOf(t0.key), told: conflictTold.get(t0.key) === sig });
             if (tell.act === "tell") {
@@ -226,7 +209,7 @@ export async function autoSyncConflicts() {
             }
             if (!autoSyncOn())
                 continue;
-            const d = autoSyncAct({ on: autoSyncOn(), t: t0, busy: busyOf(t0.key), tried: syncTried.get(t0.key) === sig, red: redOnCode(t0) });
+            const d = autoSyncAct({ on: autoSyncOn(), t: t0, busy: busyOf(t0.key), tried: syncTried.get(t0.key) === sig });
             if (d.act !== "sync")
                 continue;
             syncTried.set(t0.key, sig);
@@ -234,7 +217,10 @@ export async function autoSyncConflicts() {
             if (!x)
                 continue;
             const tt = { ...x, ...t0 };
-            const r = await syncSlot(tt, { ffOnly: false, why: "авто: конфликт со staging" }).catch((e) => ({ fail: e.message }));
+            const pin=await syncPin(tt);
+            if (!pin) { syncTried.delete(t0.key); continue; }
+            const r = await syncSlot(tt, { ffOnly: false, automatic:true, pin, why: "авто: конфликт со staging",
+                allowed:()=>autoSyncOn() && !settings.autoTrainOff?.[tt.key] }).catch((e) => ({ fail: e.message }));
             syncReport(tt, r);
             logEvent("slot.sync.auto", {
                 tree: t0.key,
@@ -243,8 +229,7 @@ export async function autoSyncConflicts() {
             });
             if (r.skip)
                 syncTried.delete(t0.key);
-            if (r.ok)
-                await rebuildOne(t0.key).catch(() => { });
+            if (r.ok) await recheck(t0.key);
         }
     }
     finally {
@@ -252,48 +237,50 @@ export async function autoSyncConflicts() {
     }
 }
 
-export async function syncBeforeRun(t) {
-    const key = t.key, slot = treeByKey(key);
-    if (!t.behind || DRY || !(autoSyncOn() || stagingSlot(settings,key)) || !autoMergeOn(key) ||
-        holdReason(slotDecisionOf(key), t.fp) || !waveFinalOf(t)) return false;
-    if (t.conflict == null && syncBeforeChecks({ ...t, conflict: [] }, slot)) {
-        // Пробное слияние рассчитывается в фоне. Не запускаем дорогую проверку на старой базе.
-        setTimeout(() => autoChain(key, "ожидание проверки совместимости staging").catch(e => console.error(e.message)), 3000).unref();
-        return true;
-    }
-    if (!syncBeforeChecks(t, slot)) return false;
-    if (factory("proof") && await independentMerge(t.path,jobList())) return false;
-    if (inflight || mergeLive() || busyOf(key) || drainState() || epicPaused(t.epic)) return true;
-    inflight = true;
-    try {
-        const [branch, st] = await Promise.all([git(t.path, ["branch", "--show-current"]), git(t.path, ["status", "--porcelain"])]);
-        if (!branch.ok || branch.out !== slot.plannedBranch || !st.ok || st.out || busyOf(key) ||
-            !(autoSyncOn() || stagingSlot(settings,key)) || !autoMergeOn(key) || drainState()) return true;
-        const r = await syncSlot({ ...slot, ...t }, { ffOnly: false, why: "актуальный staging перед проверками" });
-        syncReport(t, r);
-        if (r.ok) {
-            await rebuildOne(key);
-            setTimeout(() => autoChain(key, "проверки после синхронизации staging").catch(e => console.error(e.message)), 1000).unref();
-        }
-        return true;
-    } finally { inflight = false; }
+async function recheck(key) {
+    await rebuildOne(key);
+    setTimeout(() => autoChain(key,"проверки после синхронизации staging").catch(e => console.error(e.message)),1000).unref();
 }
 
-// Только перемотка. Git сохраняет непересекающиеся локальные правки, отказ оставляет их в слоте.
+function syncEnabled(key,ffOnly) {
+    if (settings.autoTrainOff?.[key]) return false;
+    return stagingSlot(settings,key) || (ffOnly ? settings.autoTrain === true : autoSyncOn() && autoMergeOn(key));
+}
+
+// Только для подтверждённой зависимости либо пересекающихся изменений.
+// За время анализа могли поменяться и ветки, и разрешения на работу.
+async function syncIncoming(t,ffOnly=false) {
+    const key=t.key, slot=treeByKey(key);
+    const allowed=()=> !DRY && syncEnabled(key,ffOnly) && !busyOf(key) && !mergeLive() && !drainState() &&
+        !epicPaused(t.epic) && !holdReason(slotDecisionOf(key),t.fp) && treeByKey(key)?.plannedBranch===t.branch;
+    if (!allowed() || (ffOnly ? dependencyRoute(t,slot)!=="ff" : !canUpdateBase(t,slot))) return;
+    const pin=await syncPin(t);
+    if (!pin) return;
+    if (!ffOnly && !readyDependency(t)) {
+        const relation=await classifyMerge(t.path,jobList(),pin);
+        if (!syncBeforeChecks(t,slot,relation)) return;
+    }
+    if (!allowed()) return;
+    const r=await syncSlot({...slot,...t}, {ffOnly,automatic:true,pin,allowed,
+        why:readyDependency(t) ? "готова зависимость слота" : "пересечение правок со staging"});
+    syncReport(t,r);
+    if (r.ok) await recheck(key);
+    return r;
+}
+
+export async function syncBeforeRun(t) {
+    if (!syncEnabled(t.key,false) || !canUpdateBase(t,treeByKey(t.key)) || !waveFinalOf(t)) return false;
+    if (!readyDependency(t) && Array.isArray(t.staleRisk) && !t.staleRisk.length) return false;
+    if (inflight || mergeLive()) return true;
+    inflight=true;
+    try { return !!await syncIncoming(t); }
+    finally { inflight=false; }
+}
+
 export async function syncDependency(t) {
-    const key = t.key, slot = treeByKey(key);
-    if (DRY || inflight || drainState() || busyOf(key) || mergeLive() || epicPaused(t.epic) || !stagingSlot(settings,key)) return;
-    inflight = true;
-    try {
-        const branch = await git(t.path,["branch","--show-current"]);
-        const staged = await git(t.path,["diff","--cached","--quiet"]);
-        if (!branch.ok || !staged.ok || !slot?.plannedBranch || branch.out !== slot.plannedBranch ||
-            !stagingSlot(settings,key) || drainState() || busyOf(key) || holdReason(slotDecisionOf(key),t.fp)) return;
-        const result = await syncSlot(t,{ffOnly:true,why:"готова зависимая волна"});
-        syncReport(t,result);
-        if (result.ok) {
-            await rebuildOne(key);
-            setTimeout(() => autoChain(key,"после перемотки зависимости").catch(e => console.error(e.message)),1000).unref();
-        }
-    } finally { inflight = false; }
+    const route=dependencyRoute(t,treeByKey(t.key));
+    if (inflight || !["ff","merge"].includes(route)) return;
+    inflight=true;
+    try { await syncIncoming(t,route==="ff"); }
+    finally { inflight=false; }
 }

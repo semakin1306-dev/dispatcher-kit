@@ -377,7 +377,7 @@ export function bnavBadges() {
         el.textContent = n > 99 ? "99+" : n;
         el.className = "bd " + (cls || "");
     };
-    const run = S.jobs.filter(j => j.status === "running" ? !j.splitParent : ["queued", "waiting"].includes(j.status)).length, fail = failedUnresolved().length, you = (S.inbox || []).length;
+    const run = S.jobs.filter(j => j.status === "running" ? !j.splitParent : ["queued", "waiting"].includes(j.status)).length, fail = failedUnresolved().length, you = (S.inbox || []).filter(x => !x.background).length;
     set("bd-tasks", fail || you || run, fail ? "bad" : you ? "warn" : "");
     const att = document.querySelectorAll("#att > .it").length;
     set("bd-lines", att, "warn");

@@ -26,7 +26,7 @@ export function sandboxHome(data,key,root,identity) {
   return path.join(data,"sandbox",createHash("sha256").update(JSON.stringify(scope)).digest("hex"))
 }
 
-export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",reviewIdentity="",readTrees=[]},cmd,args,opts) {
+export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",reviewIdentity="",readTrees=[],candidate=null},cmd,args,opts) {
   if (!sandboxStatus().installed) throw Error("Строгой песочнице нужны Linux и /usr/bin/bwrap")
   const root = fs.realpathSync(cwd)
   if (opts.cwd && !inside(root,fs.realpathSync(opts.cwd))) throw Error("Рабочий каталог вне слота")
@@ -90,6 +90,20 @@ export function cage({cwd,data,key,readOnly=false,hidden=[],agent=false,task="",
     }
   }
   flags.push(readOnly ? "--ro-bind" : "--bind",root,mount)
+  // Временный репозиторий получает только базу объектов Git и пакеты. Индекс, ссылки
+  // и исходники слота остаются снаружи, у копии свои HEAD и рабочие файлы.
+  if (candidate) {
+    const objects=candidate.objects
+    if (agent || fs.realpathSync(objects)!==objects || path.basename(objects)!=="objects" ||
+        inside(root,objects) || inside(objects,root)) throw Error("Неверное хранилище объектов пробного слияния")
+    ro(objects)
+    for (const {source,target} of candidate.deps) {
+      if (fs.realpathSync(source)!==source || !inside(root,target) || path.normalize(target)!==target ||
+          path.basename(source)!=="node_modules" || path.basename(target)!=="node_modules" ||
+          fs.realpathSync(path.dirname(target))!==path.dirname(target)) throw Error("Неверный путь зависимостей пробного слияния")
+      flags.push("--ro-bind",source,target)
+    }
+  }
   // Читатель ревью работает только под /review. Здесь ему доступны справка
   // и те же проверенные снимки, что видны из рабочего каталога разбора.
   if (engineer) {

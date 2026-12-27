@@ -21,6 +21,7 @@ import {monitorEfficiency} from "./efficiency-store.mjs"
 //   - в сухом режиме (DRY, пробный экземпляр) таймеры с действиями не ставятся: агенты, прогоны и git не трогаются;
 //   - все интервалы — unref(): процесс держит только HTTP-сервер.
 import "./wiring.mjs"
+import { afterMergeTick } from "./after-merge.mjs"
 import { trizWatch } from "./triz-watch.mjs"
 import { readEventsSince } from "./epic-progress.mjs"
 import { EPIC_FILE, PROJECT, fwd } from "../slots.mjs"
@@ -51,6 +52,7 @@ import {
     resumeInterrupted,
 } from "./agents.mjs"
 import { kickStalled, waitWatch, watchConflicts } from "./autochain.mjs"
+import { budget as reviewBudget } from "./service-usage.mjs"
 import { readSettings } from "./settings.mjs"
 import { DATA, DRY, EVENTS_JSONL, FINAL, HERE, HOST, KEEP_JOBS, LOGS, PORT, SETTINGS_FILE, TOKEN, logEvent, rotateLogs, setEventEpicOf, settings } from "./config.mjs"
 import { autoSyncSlots, drainState, loadSyncMarks, orchFollow, provisionMissing, setDrain } from "./epics.mjs"
@@ -78,6 +80,7 @@ import {
     mergeWaitTick,
     nudgeIdleSlots,
     retryDeferredResults,
+    restorePendingResults,
     orchAfterBoot,
     relayAfterPrep,
     slotPromptText,
@@ -93,10 +96,11 @@ import { loadReviewNotes } from "./review.mjs"
 import { loadTrains } from "./trains.mjs"
 import { loadSlotDone } from "./slot-done.mjs"
 import { RETRO_AUTO_MS, loadRetro, retroAuto } from "./retro.mjs"
-import { hygieneNow, hygieneRefresh } from "./worktree-hygiene.mjs"
+import {archiveTick} from "./audit-archive.mjs"
+import { hygieneNow, hygieneRefresh, retireCompleted } from "./worktree-hygiene.mjs"
 import { quarantineTick } from "./quarantine.mjs"
 import { enqueue, flushRuns, killTree, loadRuns, procs, pumpAll, queues, requeueInterrupted, runsSeen, save, sweepPhantomStations } from "./runner.mjs"
-import { kick, rebuildFresh, snapNow, startSnapshotLoop, touchSnap } from "./snapshot.mjs"
+import { kick, rebuildFresh, rebuildingNow, snapNow, startSnapshotLoop, touchSnap } from "./snapshot.mjs"
 import { loadStationMarks, loadSummaries, planExists } from "./stations.mjs"
 import { TREES, applyEpics, epicOfKey, epicSlots, openEpics, orchKey, viewEpic } from "./trees.mjs"
 import { UI_SHARED } from "./ui-shared.mjs"
@@ -165,6 +169,8 @@ let bootStop = null
   const safeStop = safeRestartStop(safe, BOOT_STARTED, stop), safeLaunch = safeStop !== stop
   if (safeLaunch) {
     stop = safeStop
+    // Устанавливаем ожидание до восстановления агентов и первого запуска автоматики.
+    if (safe.keepDrain === true) setDrain({ since: BOOT_STARTED, by: "restart-dashboard", standby: true })
     try { fs.unlinkSync(safeFile) } catch { /* уже снят */ }
   }
   bootStop = stop
@@ -311,14 +317,40 @@ const bootLoaded = new Map(jobList().map((j) => [j.id, JSON.stringify(j)]))
 }
 for (const [id, line] of bootSeen(jobList(), bootLoaded)) runsSeen.set(id, line)
 if (jobList().some((j) => !runsSeen.has(j.id))) save()
-if (jobList().length > KEEP_JOBS) keepLastJobs(KEEP_JOBS)
+loadInbox()
+keepLastJobs(KEEP_JOBS,inboxCards(),runsSeen)
 if (!DRY) { setTimeout(rotateLogs, 60000).unref(); setInterval(rotateLogs, 24 * 3600e3).unref() }
-// лишние папки слотов — считаем (страница предлагает убрать); сама уборка — только кнопкой
+// Автоуборка работает только в свободное окно. Ручная уборка сохраняет свой список.
 if (!DRY) {
     const hy = () =>
         hygieneRefresh({ keep: settings.keepWorktrees }).catch((e) => console.error("папки слотов:", e.message))
     setTimeout(hy, 180000).unref()
     setInterval(hy, 6 * 3600e3).unref()
+    const registry=()=>loadEpics().epics
+    const idle=()=>!drainState() && !jobList().some(j=>!FINAL.includes(j.status)) &&
+        ![...agents.values()].some(a=>!a.dead && (a.busy || a.pending?.size))
+    const maintain=async()=>{
+        if (hygieneNow.running || !idle()) return
+        hygieneNow.running=true
+        try {
+            const busy=w=>{
+                const name=w.p.split(/[\\/]/).pop()
+                return !idle() || [...agents.values()].some(a=>!a.dead && (a.key===name || a.cwd===w.p)) ||
+                    inboxCards().some(c=>c.tree===name || c.to===name) ||
+                    jobList().some(j=>j.tree===name && (j.reviewPending || j.resultPending || (j.retryAt && !j.requeued)))
+            }
+            const result=await retireCompleted({registry,keep:settings.keepWorktrees,busy})
+            if (result.removed || result.failed) {
+                logEvent("hygiene.done",{removed:result.removed,failed:result.failed,auto:true})
+                await hy()
+            }
+            const row=await archiveTick(DATA,registry,idle)
+            if(row) logEvent("audit.archived",{epic:row.source[0],tree:row.source[1],wave:row.source[2],hash:row.hash,net:row.net})
+        } catch(e) { console.error("Фоновая уборка:",e.message) }
+        finally { hygieneNow.running=false }
+    }
+    setTimeout(maintain,10*60000).unref()
+    setInterval(maintain,3600000).unref()
 }
 
 // ── агенты ──
@@ -438,7 +470,7 @@ function stallNotices() {
 }
 
 // ── передачи, карточки, настройки ──
-loadInbox()
+if (!DRY) restorePendingResults()
 loadOrchHeld()
 loadMergeWait()
 if (!DRY) setTimeout(() => setInterval(() => { if (!drainState()) mergeWaitTick().catch((e) => console.error("ожидание влива:", e.message)) }, 60000).unref(), 90000).unref()
@@ -562,6 +594,9 @@ if (!DRY) {
     setInterval(pauseTick, 15000).unref()
 }
 
+// Один обработчик заказов на общий регресс, в том числе после перезапуска.
+if (!DRY) setInterval(() => afterMergeTick().catch(e=>console.error("регресс staging:",e.message)),15000).unref()
+
 // ── автопоезд ──
 // Первый толчок — через 45 с; через 90 с — ещё раз, после свежей пересборки снимка (rebuildFresh), чтобы станции
 // судились по нынешнему коду. Правила сессий эпика (epicRulesCheck) — через 2 мин и раз в час.
@@ -569,7 +604,10 @@ setTimeout(() => rebuildFresh().then(() => kickStalled("после запуск�
 { const rules = () => { try { epicRulesCheck() } catch (e) { console.error("правила сессий эпика:", e.message) } }; setTimeout(rules, 120000).unref(); setInterval(rules, 3600e3).unref() }
 setInterval(() => kickStalled("проверка простоя"), 180000).unref()
 // «агент ждёт, а ждать нечего»: сначала недостающие станции, потом оркестратор с причиной (autochain.mjs waitWatch)
-setInterval(() => { try { waitWatch() } catch (e) { console.error("тупик ожидания:", e.message) } }, 60000).unref()
+setInterval(() => {
+    try { waitWatch() } catch (e) { console.error("тупик ожидания:", e.message) }
+    try { reviewBudget?.expireScreens() } catch (e) { console.error("очистка ответов Flash:", e.message) }
+}, 60000).unref()
 if (manualOrch()) console.log("Режим оркестратора",process.env.DASH_ORCH_MODE)
 setInterval(() => watchConflicts().catch(e=>console.error("Конфликты веток:",e.message)),60000).unref()
 // Фантомные станции «Регресс»/«Ревью»: очередь или прогон без вывода слишком долго — снимаем сами (BL-0216)
@@ -856,6 +894,8 @@ sampleStack(); setInterval(sampleStack, 15000).unref()
 // ── снимок (git по всем папкам и станции) ──
 resetVer()
 startSnapshotLoop(); startHeartbeat(); startLoopWatch()
+// Восстановленные итоги выдаём после первого снимка, со сверкой ветки и вагона.
+if (!DRY) rebuildingNow()?.then(() => retryDeferredResults()).catch(e => console.error("результаты после запуска:", e.message))
 
 // ── HTTP ──
 // Сервер — последним: к первому запросу состояние уже загружено. Слушает только HOST (127.0.0.1); Host проверяется на

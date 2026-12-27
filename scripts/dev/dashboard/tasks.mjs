@@ -7,7 +7,7 @@ import { PROJECT, fwd } from "../slots.mjs";
 import { loadProjectCode } from "../project.mjs";
 import { isOrch } from "./trees.mjs";
 import { git, untrackedList } from "./git.mjs";
-import { setParseHook } from "./parsers.mjs";
+import { setParseHook, setVitestFilters } from "./parsers.mjs";
 
 /** Функции из dispatcher.project.mjs (buildSteps, parseOutput, remoteCmd…). Ошибка в файле проекта не роняет сервер. */
 export const PROJECT_HOOKS = await loadProjectCode().then((r) => {
@@ -17,6 +17,7 @@ export const PROJECT_HOOKS = await loadProjectCode().then((r) => {
     console.error("dispatcher.project.mjs не загружен:", e.message);
     return {};
 });
+setVitestFilters(PROJECT_HOOKS.vitestFilters);
 if (PROJECT_HOOKS.parseOutput)
     setParseHook(PROJECT_HOOKS.parseOutput);
 

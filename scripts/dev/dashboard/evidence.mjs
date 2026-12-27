@@ -1,3 +1,4 @@
+import { gatePassed } from "./flash-review.mjs"
 import { acceptanceGaps } from "./accept-proof.mjs"
 import { syncedReview } from "./synced-review.mjs";
 import fs from "node:fs"
@@ -214,6 +215,7 @@ export async function inspectWave(data,t,plan,base) {
 
 export function reviewProof(review,scope) {
   const a = review?.audit
+  if (review?.requiresFlash && (!gatePassed(review) || review.flashOnly)) return "Не пройдено первое ревью Flash"
   if (!a?.complete || !a.strict || review.status !== "ok" || review.review?.verdict !== "ЗА" || review.reviewScope !== scope)
     return ("Нужно полное ревью 12/12 по текущему плану")
   if (!a.votes?.length || a.votes.some(x => x.done !== x.total || !x.total || !x.allPassed || x.marks !== "+".repeat(12)))

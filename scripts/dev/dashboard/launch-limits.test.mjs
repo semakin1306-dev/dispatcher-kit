@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { launchLimits } from "./launch-limits.mjs";
-import { jobCounts, testRuns, workload, inFlight, queueHeader } from "./ui/now-rules.js";
+import { jobCounts, testRuns, workload, inFlight, queueHeader, resultJobs } from "./ui/now-rules.js";
 
 const local = {
     workers: 8, laneMax: { db: 5 }, memory: { stop: 5, resume: 7 },
@@ -91,6 +91,35 @@ test("Общие счётчики не зависят от эпика, а дей
     assert.deepEqual(workload(jobs,tasks,"a").other,{act:1,wait:1});
     assert.deepEqual(workload(jobs,tasks,"b").other,{act:1,wait:2});
     assert.deepEqual(workload([],tasks,"a").runners,{act:0,wait:0});
+});
+
+test("Задачи и список всех эпиков показывают текущего ревьюера в одном запуске", () => {
+    const job={epic:"a",task:"review",status:"running",requiresFlash:true,label:"Независимый ревьюер Astra"};
+    for (const [phase,expected] of [
+        [{},"Ревью · подготовка"],
+        [{flashReservation:"r"},"Ревью · Flash"],
+        [{flashReservation:"r",flashGate:{status:"red"}},"Ревью · Flash"],
+        [{flashReservation:"r",flashGate:{status:"green"},reviewReservation:"a"},"Ревью · Astra"],
+        [{flashGate:{status:"disputed"},reviewInvoked:true},"Ревью · Astra"],
+    ]) {
+        const input={...job,...phase};
+        const w=workload([input],{},"a");
+        assert.equal(w.active[0].label,expected);
+        assert.equal(w.jobs[0].label,expected);
+        assert.equal(workload([input],{},"b").active[0].label,expected);
+        assert.equal(input.label,job.label);
+    }
+    assert.equal(workload([{...job,requiresFlash:false}]).active[0].label,job.label);
+});
+
+test("Итоги отличают сбой подготовки от ответа Flash и не приписывают их Astra", () => {
+    const job={epic:"a",task:"review",status:"fail",requiresFlash:true,label:"Независимый ревьюер Astra"};
+    const jobs=workload([{...job,id:"j1"},{...job,id:"j2",flashReservation:"r",flashOnly:true},
+        {...job,id:"j3",flashGate:{status:"green"},reviewInvoked:true}]).allJobs;
+    const card={jobIds:["j2","j1","j3"],jobs:Array.from({length:3},()=>({label:job.label,status:"fail"}))};
+    assert.deepEqual(resultJobs(card,jobs).map(j=>j.label),["Ревью · Flash","Ревью · подготовка","Ревью · Astra"]);
+    assert.equal(resultJobs(card,[])[0].label,job.label);
+    assert.equal(resultJobs({...card,jobIds:["j1"]},jobs)[0].label,job.label);
 });
 
 test("В шапке и у раннеров одинаковые итоги для теста и гарда из разных эпиков", () => {

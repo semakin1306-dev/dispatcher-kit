@@ -5,6 +5,7 @@ import { render } from "./render.js";
 import { refresh, treeOf } from "./data.js";
 import { earlyCheckBtn, chipOf, expandTrainWagons, nextStep, stagesOf } from "./lines.js";
 import { cargoHtml, paintFx, railHtml } from "./trainfx.js";
+import { copiedReport } from "./job-report.js";
 
 // Этапы выката стенда присылает прогон (stagesDef — [[id, подпись]] из команды выката); без них — один этап «Выкат».
 const STAND_DEF = [["run", "Выкат"], ["done", "Стенд"]];
@@ -113,9 +114,7 @@ export async function pollLog() {
 
 export async function copyForAgent(id) {
     const r = await call(`/api/log/${id}?from=0`), j = r.job, t = treeOf(j.tree);
-    const lines = r.text.split(/\r?\n/).filter((l) => l.trim() !== "");
-    const word = { ok: "ЗЕЛЁНЫЙ", fail: "УПАЛ", running: "ИДЁТ", cancelled: "ОТМЕНЁН", interrupted: "ПРЕРВАН" }[j.status] || j.status;
-    const text = [`Прогон от владельца: ${j.label}${j.input ? " — " + j.input : ""}`, `Слот: ${t ? t.tag + " " + t.key + " · ветка " + t.branch : j.tree}`, `Итог: ${word}${j.code != null ? " (код " + j.code + ")" : ""}, ${durText(j)}${j.peakMB ? ", пик памяти " + j.peakMB + " МБ" : ""}`, `Команда: ${j.cmd}`, j.summary ? `Выжимка: ${j.summary}` : "", "--- последние строки лога ---", ...lines.slice(-80)].filter(Boolean).join("\n");
+    const {text,count} = copiedReport(j,t,r.text,durText(j));
     try {
         await navigator.clipboard.writeText(text);
     }
@@ -127,7 +126,7 @@ export async function copyForAgent(id) {
         document.execCommand("copy");
         ta.remove();
     }
-    return lines.length;
+    return count;
 }
 
 export const STN = { tree: null, id: null, data: null };

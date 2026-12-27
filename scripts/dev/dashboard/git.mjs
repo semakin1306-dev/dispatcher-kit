@@ -104,6 +104,7 @@ export async function git(cwd, args, timeout = 20000, raw = false) {
                     (err, stdout, stderr) =>
                         done({
                             ok: !err,
+                            ...(err?.killed || err?.code==="ETIMEDOUT" ? {hung:true} : {}),
                             out: raw ? String(stdout || "") : String(stdout || "").trim(),
                             err: String(stderr || "").trim(),
                         }),

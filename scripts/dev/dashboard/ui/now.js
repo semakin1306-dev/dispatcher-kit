@@ -143,7 +143,7 @@ export function nowPanel(items = []) {
 
         <div class="now-stop ${S.drain ? "on" : ""}">
             <div class="now-stop-txt">
-                <b>${S.drain ? "Движение остановлено" : "Безопасное состояние"}</b>
+                <b>${S.drain?.standby ? "Ожидание" : S.drain ? "Движение остановлено" : "Безопасное состояние"}</b>
                 <span>${S.drain ? `с ${esc(when(S.drain.since))} · ${esc(fl.text)}` : `Стоп всё: новое не стартует, идущее доигрывает. ${esc(fl.text)}`}</span>
             </div>
             <button class="sm ${S.drain ? "" : "danger"}" data-act="${S.drain ? "drainoff" : "drainon"}">${S.drain ? "▶ Снять" : "■ Стоп всё"}</button>

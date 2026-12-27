@@ -99,6 +99,19 @@ test("повтор журнала читает последнее состоян
     assert.equal((await replay(file,[a.epic],7)).waves[0].first,3)
     assert.equal(fs.readFileSync(file,"utf8"),input)
 })
+test("на истории не смешиваем очередь, обрыв после резерва и разрешённый разбор того же снимка",async t=>{
+    const file=tmp(t)
+    const first={...rejected,startedAt:1,reviewScope:"p",audit:{content:"copy"}}
+    const rows=[first,
+        {...first,id:"j8",endedAt:3,arbitration:{job:first.id},flashGate:{status:"disputed"}},
+        {...first,id:"j9",endedAt:4,review:null,flashReservation:"screen"},
+        {...first,id:"j10",endedAt:5,review:null},
+        {...first,id:"j11",queuedAt:6,startedAt:null,endedAt:7,status:"interrupted",review:null}]
+    fs.writeFileSync(file,rows.map(j=>JSON.stringify(j)).join("\n"))
+    const r=await replay(file,[a.epic],8)
+    assert.equal(r.jobs,4)
+    assert.deepEqual(r.waves[0].rows.map(j=>j.action),["author","engineer","verify","preflight"])
+})
 test("область настоящего ревью учитывает базу, план и границы, журнал докладов отделён",async t=>{
     const f=tmp(t),tree={...a,train:false}
     fs.writeFileSync(f,plan)

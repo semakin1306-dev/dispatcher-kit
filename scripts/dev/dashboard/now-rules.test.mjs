@@ -55,6 +55,9 @@ test("modeView: ручной, коммит, влив и стоп говорят,
     assert.equal(hold.id, "hold");
     assert.equal(hold.tone, "bad");
     assert.match(hold.next, /заморожены/);
+    const standby = modeView({ autoMerge: true }, { drain: { standby: true } });
+    assert.equal(standby.label, "Ожидание");
+    assert.match(standby.next, /не запускаются/);
 });
 
 test("healthView: свежий пульт зелёный, старый пульс и мало памяти — сбой", () => {

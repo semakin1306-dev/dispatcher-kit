@@ -86,7 +86,19 @@ const ALLOW = {
     sites: 1, rule: false,
     why: "Только неопубликованный временный каталог снимка из mkdtemp вне слотов, со сверкой устройства и inode",
   },
-  "scripts/dev/dashboard/worktree-hygiene.mjs": { sites: 1, rule: true, why: "уборка лишних папок слотов (кнопка страницы)" },
+  "scripts/dev/dashboard/audit-delta.mjs": {
+    sites: 1, rule: false,
+    why: "Приватная копия файлов сравнения из mkdtemp, со сверкой типа, устройства и inode",
+  },
+  "scripts/dev/dashboard/peer-merge.mjs": {
+    sites: 1, rule: false,
+    why: "Временный репозиторий пробного слияния из mkdtemp вне слотов, со сверкой типа каталога, устройства и inode",
+  },
+  "scripts/dev/dashboard/audit-archive.mjs": {
+    sites: 1, rule: false,
+    why: "Приватная папка mkdtemp, после сверки архива с манифестом и исходником, проверок занятости, устройства и inode",
+  },
+  "scripts/dev/dashboard/worktree-hygiene.mjs": { sites: 1, rule: true, why: "уборка лишних папок слотов с кнопки и по завершении" },
   "scripts/dev/dashboard/machines.mjs": {
     sites: 3, rule: false,
     why: "удалённая машина: папки прогонов <dir>-wt/<ключ>-p<N> создаёт и ведёт только диспетчерская; живые ключи — в команде",

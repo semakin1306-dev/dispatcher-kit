@@ -4,10 +4,14 @@ import { IN, S } from "./state.js";
 import { call } from "./core.js";
 import { inKey, inVal, treeOf } from "./data.js";
 
-export async function runAsk(p, ask = {}) {
-    const j = await call("/api/run", p);
+export async function runAsk(p, ask) {
+    // У пакетного запуска есть общий объект подтверждения. Только одиночная
+    // кнопка «Проверка типов» разрешает один прогон после двух ошибок.
+    const single = !ask && p.task === "typecheck";
+    const j = await call("/api/run", single ? { ...p, manualTypecheck: true } : p);
     if (!(j && j.gated && /закоммичена/.test(j.message || "")))
         return j;
+    ask ??= {};
     if (ask.ok === undefined)
         ask.ok = confirm(j.message + "\n\nВсё равно запустить?");
     return ask.ok ? call("/api/run", { ...p, force: true }) : j;

@@ -145,7 +145,7 @@ flowchart LR
 Своё у вашей установки живёт только здесь:
 
 - `dispatcher.project.json` — конфиг проекта;
-- `dispatcher.project.mjs` — необязательная код-надстройка: то, что не выразить конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput`, `checkScopes`, `sandboxProfile`, `remoteSandbox`, `reviewReferences`, `proofInputs`, `buildReady`, `previewDependencies`, `reviewFixture`, `regressionDelta`, `retryCase`, `separateSpec` (описания — в [рецептах](docs/recipes/README.md));
+- `dispatcher.project.mjs` — необязательная код-надстройка: то, что не выразить конфигом. Список функций закрытый: `buildSteps`, `slotPrepare`, `remoteCmd`, `parseOutput`, `checkScopes`, `sandboxProfile`, `remoteSandbox`, `reviewReferences`, `proofInputs`, `buildReady`, `previewDependencies`, `reviewFixture`, `regressionScope`, `vitestFilters`, `regressionDelta`, `retryCase`, `separateSpec` (описания — в [рецептах](docs/recipes/README.md));
 - папка `project/` — ответы настройки и всё прочее своё.
 
 Все три закрыты `.gitignore`. Код диспетчерской под проект не правится — поэтому её можно обновлять обычным `git pull`. После обновления — `node setup.mjs doctor`.
@@ -163,6 +163,12 @@ git describe --tags --always
 ```
 
 Правки, которые ещё не вошли в версию, собираются в разделе `[Unreleased]`. Если вы обновляетесь не по тегу, а с последнего коммита, смотрите и его.
+
+### Обновление до 0.14.0
+
+Чтобы при обновлении оставить эпики в ожидании, выполните `node tools/restart-dashboard.mjs restart --keep-drain`. После перезапуска проверьте состояние слотов и очереди. Нажмите ▶ в верхней панели, когда работа может продолжиться.
+
+Для нового эпика можно выбрать [работу с Flash и финальным ревью Astra](docs/recipes/flash.md). В инструкции описаны подготовка задач, бюджеты, выдача дополнительной попытки и перенос уже начатого поезда. Если несколько слотов работают параллельно, ознакомьтесь с [правилами обновления веток и проверки слияния](docs/factory-controls.md#параллельные-ветки).
 
 ### Обновление до 0.13.0
 
@@ -205,7 +211,7 @@ Worktree разделяет рабочие копии, но не изолиру�
 | `autoCommit` | Коммит слота ставится сам, когда ревью пройдено, а в слоте есть незакоммиченное. | выкл |
 | `autoMerge` | Влив в staging сам, когда проверки и ревью зелёные. | выкл |
 | `autoTrain` | Автопоезд: после прогона следующая станция слота запускается сама. | выкл |
-| `autoSyncConflict` | Если ветка слота конфликтует с ушедшим вперёд staging, подтягивание staging в слот запускается само. | выкл |
+| `autoSyncConflict` | Разрешает подтянуть staging при конфликте, а при автовливе и при пересечении правок. Само отставание независимого слота сохраняет его базу. [Как проверяется влив](docs/factory-controls.md#параллельные-ветки). | выкл |
 | `selfCommit` | Когда агент слота коммитит сам: `word` — только по слову человека, `station` — после каждой станции плана. | `word` |
 | `fullPermissions` | Агентам — полные разрешения без вопросов. | выкл |
 | `autoResults` | Итоги прогонов сами уходят агенту слота. | вкл |

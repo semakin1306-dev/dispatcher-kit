@@ -15,8 +15,14 @@ const sensitive = /(^|\/)(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|credentials\.json|
 export const privateFile = name => matchAny(name,PROJECT.deny.read || []) ||
   (sensitive.test(name) && !/\.env\.(example|sample|template)$/i.test(name))
 async function names(root,args) {
-  const r = await git(root,args,60000,true)
-  if (!r.ok || r.out.includes("\ufffd")) throw Error("Не удалось получить полный список файлов для аудита")
+  // При перегрузке диска повторяем только чтение списка. Ответ модели остаётся
+  // в текущем вызове, все сверки снимка по-прежнему обязательны.
+  let r = await git(root,args,60000,true)
+  if (!r.ok && r.hung) r = await git(root,args,90000,true)
+  if (!r.ok || r.out.includes("\ufffd")) {
+    const why=r.hung ? "дважды истекло время ожидания Git" : r.ok ? "некорректное имя файла" : "ошибка Git"
+    throw Error("Не удалось получить полный список файлов для аудита ("+args[0]+", "+why+")")
+  }
   return r.out.split("\0").filter(Boolean)
 }
 export const filesOf = root => names(root,["ls-files","-z","--cached","--others","--exclude-standard"])
@@ -122,13 +128,19 @@ export async function proofSnapshot(root,entries) {
     }
   })
 }
-export async function verifyCopy(snapshot) {
-  const current = await manifest(snapshot.dir,await listCopy(snapshot.dir))
+export async function verifyCopy(snapshot,index) {
+  const current = await manifest(snapshot.dir,await listCopy(snapshot.dir),undefined,[],index)
   if (current !== snapshot.content) throw Error("Снимок изменён во время проверки")
 }
 export async function freezeTree(data,root,scope,base) {
   const store = path.join(data,"audit","trees")
   await fs.mkdir(store,{recursive:true,mode:0o700})
+  // Не отдаём системному поиску полные копии каждого дерева. Маркер
+  // снаружи снимков не участвует в их проверке и не изменяет проект.
+  if (process.platform==="linux") {
+    await publishOnce(path.join(data,"audit",".trackerignore"),"")
+      .catch(e=>console.error("Маркер каталога аудита:",e.message))
+  }
   const content = await liveId(root)
   const dir = path.join(store,content)
   const snapshot = {dir,content,id:digest(JSON.stringify([scope,base,content]))}

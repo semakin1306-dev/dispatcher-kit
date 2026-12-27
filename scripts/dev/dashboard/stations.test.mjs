@@ -496,3 +496,14 @@ test("постоянный отказ до вызова модели не зац
         assert.equal(preflightBlock({...j,...delta},t),"")
     assert.match(preflightBlock({...j,summary:"✗ За границами волны: lib.ts"},t),/lib.ts/)
 })
+
+test("после правки красный гард устарел, текущий либо неизвестный снимок остаётся красным",async()=>{
+    const {guardStatus}=await import("./stations.mjs")
+    const j={status:"fail",fpStart:"old",fpEnd:"old"}
+    assert.equal(guardStatus(j,tree()),"stale")
+    assert.equal(guardStatus({...j,fpStart:null},tree()),"stale")
+    assert.equal(guardStatus({...j,fpEnd:FP},tree()),"stale")
+    assert.equal(guardStatus(j,tree({fp:"old"})),"fail")
+    assert.equal(guardStatus({status:"fail"},tree()),"fail")
+    assert.equal(guardStatus(undefined,tree()),"none")
+})

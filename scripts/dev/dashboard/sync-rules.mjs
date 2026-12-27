@@ -132,6 +132,7 @@ export const inEpic = (t, epic) => !epic || (!!t && t.epic === epic);
 
 // after задаёт порядок вливания. Для проверки контракта нужен сам код в ветке потребителя.
 export function dependencyWait(t) {
+    if (t?.train && t.missingWaves?.length) return "В ветке вагона нет "+t.missingWaves.join(", ")+". Нужна синхронизация со staging.";
     if (!t || t.train || !t.after?.length) return "";
     const pending = t.after.map(key => t.deps?.find(d => d.key === key) || {key})
         .filter(d => !d.present);
@@ -140,18 +141,35 @@ export function dependencyWait(t) {
         (d.merged ? " уже в staging, нужна синхронизация слота" : " пока нет в этой ветке")).join(", ");
 }
 
+// «Уже в staging» и «уже в ветке потребителя» — разные состояния.
+// Только подтверждённое расхождение требует переноса кода поставщика.
+export function readyDependency(t) {
+    if (t.train) return !!t.missingWaves?.length && !t.dependencyUnknown;
+    if (!t.after?.length) return false;
+    const deps=t.after.map(key=>t.deps?.find(d=>d.key===key));
+    return deps.every(d=>d?.merged) && deps.some(d=>d.present===false);
+}
+
 export function dependencyRoute(t, slot) {
     if (!dependencyWait(t) || !slot?.plannedBranch || t.branch !== slot.plannedBranch ||
         t.kind !== "slot" || t.readOnly || t.archived || t.verdict?.merged || !t.exists) return "wait";
-    const deps = t.after.map(key => t.deps?.find(d => d.key === key));
-    if (deps.some(d => !d)) return "wait";
-    if (deps.some(d => !d.merged)) return "preview";
-    return t.ahead === 0 && t.behind > 0 ? "ff" : "wait";
+    if (!t.train) {
+        const deps = t.after.map(key => t.deps?.find(d => d.key === key));
+        if (deps.some(d => !d)) return "wait";
+        if (deps.some(d => !d.merged)) return "preview";
+    }
+    if (!readyDependency(t) || !(t.behind>0) || t.dirtyTracked || t.dirtyUntracked) return "wait";
+    if (t.ahead===0) return "ff";
+    return t.ahead>0 && Array.isArray(t.conflict) && !t.conflict.length ? "merge" : "wait";
 }
 
 export function followingSlots(trees, branches) {
-    const keys = new Set(trees.filter(t => branches.has(t.branch)).map(t => t.key));
-    return trees.filter(t => keys.has(t.key) || t.after?.some(k => keys.has(k))).map(t => t.key);
+    const merged = trees.filter(t => branches.has(t.branch));
+    const keys = new Set(merged.map(t => t.key));
+    const needsTrain = t => t.train && t.issued && t.issued===t.wagon &&
+        t.wagons?.find(w=>w.wave===t.issued)?.after?.some(ref=>merged.some(m=>m.train && m.epic===t.epic &&
+            m.wagons?.some(w=>ref===w.wave+"@"+m.tag)));
+    return trees.filter(t => keys.has(t.key) || t.after?.some(k => keys.has(k)) || needsTrain(t)).map(t => t.key);
 }
 
 // Одинаковый путь — повод проверить совместимость через Git, но сам по себе не конфликт.

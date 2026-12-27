@@ -132,7 +132,8 @@ export function lastFreshOk(jobs, { tree, task, same = null, fresh = () => false
 export const NO_GATE = new Set(["review", "commit", "merge", "accept-run", "accept-ask", "slot-up", "train", "deploy-staging"]);
 const LIVE = ["queued", "waiting", "running"];
 
-export function runGate({ jobs, tree, task, input = "", fp, dist = false, missingBuild = false, covers = null, realFail = () => true, inherited = () => false, freshOk = () => false }) {
+export function runGate({ jobs, tree, task, input = "", fp, dist = false, missingBuild = false, covers = null,
+    realFail = () => true, inherited = () => false, freshOk = () => false, manualTypecheck = false }) {
     if (NO_GATE.has(task))
         return { run: true };
     const want = canonInput(task, input);
@@ -157,7 +158,7 @@ export function runGate({ jobs, tree, task, input = "", fp, dist = false, missin
     if (inh)
         return { run: false, job: inh, why: "на этом коде упало только известное красное staging (" + inh.id + "): повтор его не изменит" };
     const reds = jobs.filter((j) => same(j) && j.status === "fail" && onFp(j) && realFail(j));
-    if (reds.length >= 2)
+    if (reds.length >= 2 && !(task === "typecheck" && manualTypecheck === true))
         return { run: false, job: reds[reds.length - 1], why: "дважды красный на этом же коде (" + reds.map((j) => j.id).join(", ") + "): без правки повтор даст то же" };
     return { run: true };
 }

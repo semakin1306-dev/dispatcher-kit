@@ -137,9 +137,17 @@ export const SPEC_INPUT = {
 }
 
 /** Как строить ввод задачи из имён спек: { make, add, names } или null (задача без ввода, разбор не умеет). */
+let vitestFilters
+export function setVitestFilters(fn) { vitestFilters = fn }
+const csvFilter = {
+  make: specs => [...new Set(specs.map(baseName))].join(","),
+  add: (input,specs) => [input,...specs.map(baseName)].join(","),
+  names: input => String(input || "").split(/[,|]/).map(s=>s.trim()).filter(Boolean),
+}
 export function specInput(taskId) {
   const t = PROJECT.tasks[taskId]
   if (!t || !t.input || typeof t.parser !== "string") return null
+  if (t.parser === "vitest" && vitestFilters?.(taskId) === true) return csvFilter
   return SPEC_INPUT[t.parser] || null
 }
 

@@ -29,3 +29,30 @@ export function reviewCosts(events, since = 0, epic = "") {
     result.waves = touched.size;
     return result;
 }
+
+// У Flash и Astra один номер задания, но отдельные запросы и счётчики.
+export function reviewTraffic(events, since = 0, epic = "") {
+    const groups = new Map(), requests = [], pending = new Map();
+    for (const e of events) {
+        if (epic && e.epic !== epic) continue;
+        if (e.type==="agent.service" && e.purpose?.startsWith("review-") && e.jobId) {
+            const name = e.runtime+" / "+(e.model || "по умолчанию");
+            if (!groups.has(name)) groups.set(name,[]);
+            groups.get(name).push(e);
+            const key = JSON.stringify([e.epic,e.key,e.jobId,e.purpose]);
+            const r = pending.get(key);
+            if (r && e.measured && e.accounting?.basis!=="unverified") r.tokens=charge(e.runtime,e);
+            pending.delete(key);
+            continue;
+        }
+        const flash=e.type==="review.flash.request";
+        if ((!flash && e.type!=="review.request") || e.at<since || !e.id || !e.previous) continue;
+        const role=flash ? "flash" : e.reviewer;
+        const r={id:e.id,tree:e.tree,model:e.model,previous:e.previous,mode:e.mode,
+            patchChars:e.patchChars,chars:e.chars,fullChars:e.fullChars,tokens:null};
+        requests.push(r);
+        pending.set(JSON.stringify([e.epic,e.tree,e.id,"review-"+role]),r);
+    }
+    const providers=[...groups].map(([name,rows])=>({name,...reviewCosts(rows,since,epic)})).filter(p=>p.calls);
+    return {providers,requests:requests.slice(-10).reverse()};
+}

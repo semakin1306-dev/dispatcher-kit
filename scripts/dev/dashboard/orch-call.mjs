@@ -9,7 +9,7 @@ import { engineerPhase } from "./orch-exception.mjs"
 
 export async function callEngineer({data,t,key,model,id,cwd,readTrees,message,budget,current,apply,rt=runtime("codex"),log=logEvent}) {
     const wave=t.wagon || t.wave
-    const hold=budget.reserve({epic:t.epic,key,kind:"orch",chars:message.length,exception:true})
+    const hold=budget.reserve({epic:t.epic,key,kind:"orch",chars:message.length,exception:true,model,runtime:rt.name || "codex"})
     let op,session,sent=false,usage=null,timer,watch,ended=false
     try {
         op=claim(data,{key:t.key,wave,model,id,kind:"exception",input:message})

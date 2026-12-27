@@ -1,3 +1,4 @@
+import { confirmedDispute } from "./flash-dispute.mjs";
 import { saveRegression } from "./regression-checkpoint.mjs";
 import { returnedProof } from "./review-return.mjs";
 import { syncedReview } from "./synced-review.mjs";
@@ -10,7 +11,7 @@ import { specsForWave } from "./accept-rules.mjs";
 import { feature, waveAudit } from "./reliability.mjs";
 import { waveChecks } from "./wave-manifest.mjs";
 import { regressionReuse } from "./regression-delta.mjs";
-import { preflightBlock, belongsToWave, reviewScope, planReady } from "./review-scope.mjs";
+import { preparationRecovery, preflightBlock, belongsToWave, reviewScope, planReady } from "./review-scope.mjs";
 import { reviewDocs, sameDocs } from "./review-docs.mjs";
 // stations.mjs — станции волны: авто-отметки по git и истории прогонов, содержимое станции по клику, улики красного
 // теста. Набор тестов и гардов — из PROJECT.stations; гард нужен только при правке продуктового кода (пути областей
@@ -52,7 +53,7 @@ import { firstCommitAt, git, stagingTreeSha, untrackedShim, withGitPriority } fr
 import { addCard, ibId, inboxCards, addOwnerQuestion, ownerAnswers, saveInbox, waitsForOwner } from "./inbox.mjs";
 import { hasSafeDefault, ownerReuseText, recallAnswer } from "./inbox-rules.mjs";
 import { late } from "./late.mjs";
-import { verdictJob } from "./loops.mjs";
+import { staleRed, verdictJob } from "./loops.mjs";
 import { depsOf } from "./pipeline.mjs";
 import { prompt } from "../prompts.mjs";
 import {
@@ -383,6 +384,14 @@ export function afterSlotTurn(key, text, sourceId = "") {
 
 // ───────────────────────────── вливы и планы ─────────────────────────────
 
+// Красное относится к версии, на которой запустили гард. Смена кода
+// требует новой проверки и сама по себе не даёт зелёного результата.
+export function guardStatus(j, t) {
+    if (!j) return "none";
+    if (j.status !== "fail") return jobFresh(j, t);
+    return staleRed(j,t.fp) || (!j.fpStart && j.fpEnd && t.fp && j.fpEnd !== t.fp) ? "stale" : "fail";
+}
+
 /**
  * Вливы в staging, новые первыми: merge-коммиты первой линии плюс вливы веток с боковой линии staging за 45 дней (их видно
  * только без --first-parent). Боковые берутся лишь по STAGING_MERGE_RE, чтобы подтягивание staging в ветку не сошло за влив.
@@ -668,12 +677,12 @@ export async function withStages(t, merges) {
         catch (e) { t.planError = "План волны — " + e.message.slice(0,170); }
     }
     Object.defineProperty(t,"changedForMerge",{value:touched,configurable:true});
+    const diff = !touched.length ? null : await git(t.path, ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "-U0", base.out, "--"], 30000, true);
     t.touched = touched.filter((f) => !/__tests__\//.test(f));
     {
         // Станции-проверки по характеру правки: включаются, только когда файлы этого рода затронуты.
         // Не касается — станция пройдена с оговоркой; касается — стоит и ждёт отметки (авто-проверки у неё нет).
         const has = (re) => t.touched.some((f) => re.test(f));
-        const diff = !touched.length ? null : await git(t.path, ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "-U0", base.out, "--"], 30000, true);
         const patch = diff?.out || "";
         t.risk = changeRisk(touched, patch, { readOnly: t.readOnly, unknown: !!t.dirtyUntracked || diff?.ok === false });
         if (t.risk.elevated && !t.presets.length) t.defaultChecks = entries0;
@@ -704,7 +713,7 @@ export async function withStages(t, merges) {
     {
         // гард нужен только при правке продуктового кода (пути областей конфига) или спек приёмки
         const need = !!(t.prodTouched || t.accTouched || t.risk.elevated);
-        const gs = GUARDS.map((id) => answerOf(id)), gst = gs.map((j) => (!need ? "ok" : !j ? "none" : j.status === "fail" ? "fail" : jobFresh(j, t)));
+        const gs = GUARDS.map((id) => answerOf(id)), gst = gs.map(j => need ? guardStatus(j, t) : "ok");
         t.verdict.guards =
             t.readOnly || !GUARDS.length || (!need && !gs.some(Boolean))
                 ? "notneeded"
@@ -724,7 +733,7 @@ export async function withStages(t, merges) {
                 t.verdict.gfail = "гарды красные на этом коде (" + red.id + "): " + String(red.summary || "").replace(/\s+/g, " ").slice(0, 220);
             }
         }
-        t.verdict.gnote = t.verdict.guards === "stale" ? "гарды были зелёными на другом коде: файлы менялись после прогона. Прогоните заново." : "";
+        t.verdict.gnote = t.verdict.guards === "stale" ? "После проверки код изменился. Нужен новый прогон гардов." : "";
         if (t.verdict.guards === "green")
             auto.guards = need ? "гарды зелёные на текущем коде: " + GUARDS.map(label).join(", ")
                 : notRequired("продуктовый код не тронут — гарды не нужны (их проверит поезд влива)");
@@ -735,7 +744,9 @@ export async function withStages(t, merges) {
     {
         // Регресс — соседи по тронутым путям. Красное, которое есть и на самом staging (сверка прогоном staging), унаследовано и
         // ветке не вменяется; упавшие спеки, прошедшие позже на этом же коде, — зелёные.
-        const plan = t.readOnly || t.risk.kind === "docs" || (!t.risk.elevated && specOnlyOf(touched, hasCode)) ? [] : await regressForTree(touched, t.path, t.fp, t.risk.elevated);
+        // Риск определяет строгость ревью. Радиус регресса определяется связями кода.
+        const plan = t.readOnly || t.risk.kind === "docs" || (!t.risk.elevated && specOnlyOf(touched, hasCode))
+            ? [] : await regressForTree(touched, t.path, t.fp, {base:base.out, force:diff?.ok === false});
         // Идущий пакет задерживает ревью, но не отменяет доказательства других пакетов.
         const readyForReuse = pendingTest ? planReady({...t, verdict: {...t.verdict, tests: "green"}}) : planReady(t);
         const byTask = new Map();
@@ -855,11 +866,19 @@ export async function withStages(t, merges) {
             ? {
                   verdict: (rv && rv.verdict) || null,
                   fresh: rf,
+                  disputed: rf && confirmedDispute(rj),
                   // При уточнении плана передаём автору замечания к неизменному коду.
                   // Зачёт ревью по-прежнему требует совпадения плана и базы.
                   pendingFeedback: !sameSubject && sameSnapshot && !rj.reported && rj.status === "fail" && rv.verdict !== "ЗА",
+                  // Правка по ревью может вернуть код к более ранней версии с ошибкой типов.
+                  ...(rj.reported && !rj.cancelled && rj.status==="fail" && ["ВОПРОСЫ","ПРОТИВ"].includes(rv?.verdict) &&
+                      t.fp && rj.fpStart && rj.fpStart===rj.fpEnd && rj.fpEnd!==t.fp ? {afterFix:rj.id} : {}),
+                  ...(!sameSubject && sameSnapshot && rj.audit?.base && rj.audit.base===base?.out ? {feedbackBase:base.out} : {}),
                   jobId: rj.id,
+                  ...(!rv?.verdict && withVerdict?.review?.verdict==="ЗА" && withVerdict.audit?.base && rj.audit?.base &&
+                      withVerdict.audit.base!==rj.audit.base ? {previousBaseApproval:withVerdict.id} : {}),
                   preflightBlock: preflightBlock(rj,t),
+                  ...preparationRecovery(rj,t),
                   reported: !!rj.reported,
                   reportedAt: rj.reportedAt || null,
                   text: rv ? String(rv.text || "").slice(0, 1500) : "",

@@ -1,4 +1,6 @@
-import { automaticResults, deferredFailures, deferredReview } from "./automatic-results.mjs";
+import {checkedFormat} from "./flash-format.mjs";
+import {disputeCase} from "./flash-dispute.mjs";
+import { automaticResults, checkedGuard, deferredFailures, deferredReview, feedbackCheckpoint } from "./automatic-results.mjs";
 import { manualOrch } from "./settings.mjs";
 import { budget as tokenBudget } from "./service-usage.mjs";
 import { attest } from "./evidence.mjs";
@@ -7,7 +9,7 @@ import { stagingSlot } from "./settings.mjs";
 import { limitUntil } from "./balancer.mjs";
 import { factory } from "../factory.mjs";
 import { protect, guardedPath } from "./audit-tree.mjs";
-import { digestKey, lookup } from "./attempts.mjs";
+import { digestKey, lookup, resultsOperation } from "./attempts.mjs";
 import { feature } from "./reliability.mjs";
 import { enabledSaving } from "./economy-switches.mjs";
 // relay.mjs — текстовый протокол между агентами и человеком: передачи слот ↔ оркестратор, карточки «Ждут вашего
@@ -109,12 +111,13 @@ import { quarantine,
     SUITE_FAM, requestedRun, curSnapOf, failingSpecs, inheritedRed, jobCovers, knownRed, onStagingRed, onlyStagingRed, realFail, redCarryOf, specHistMap, stgRedMap, stgRedText } from "./regress.mjs";
 import { dropSnap, isSyncing, kick, rebuild, rebuildFresh, rebuildOne, snapNow } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
-import { slotError } from "./slot-error.mjs";
+import { buildFailure, guardFailure, slotError } from "./slot-error.mjs";
 import { mask } from "../factory.mjs";
 import { digestSession } from "./digest-ledger.mjs";
-import { DECISION_HELP, FACTS_RULES_FULL, FACTS_RULES_SHORT, RESULTS_BAD_MAX, RESULTS_MARK, RESULTS_MAX, VERDICT_WORDS, reportMessage, resultsMessage, slotStateLine } from "./prompt.mjs";
+import { DECISION_HELP, FACTS_RULES_FULL, FACTS_RULES_SHORT, RESULTS_BAD_MAX, RESULTS_MARK, RESULTS_MAX, VERDICT_WORDS,
+    flashRecheckReport, flashReviewFeedback, reportMessage, resultsMessage, slotStateLine } from "./prompt.mjs";
 import { STAGES_FILE, SUMMARY_FILE, afterSlotTurn, ownerQuestions, markStage, planExists, planFileOf, wagonPlanFile, planIsStubOf, setSummary } from "./stations.mjs";
-import { TASKS, matchAny } from "./tasks.mjs";
+import { TASKS, matchAny, PROJECT_HOOKS } from "./tasks.mjs";
 import { enabled } from "./modules.mjs";
 const reviewEnabled = () => enabled("review");
 import { BLOCK_RE, DECISION_RE, FENCE, TESTS_HEAD_RE, hasDecision, isReportBlock, reportBlockOf, summaryOf, waitsHead } from "./protocol.mjs";
@@ -126,7 +129,8 @@ import { isSyncAsk } from "./sync-rules.mjs";
 import { prompt } from "../prompts.mjs";
 
 // runner.mjs сам импортирует этот модуль (итоги прогонов → queueResult), поэтому очередь задач — поздней привязкой.
-const { enqueue, publicJob, pumpAll, save } = late("runner.mjs", ["enqueue", "publicJob", "pumpAll", "save"]);
+const { enqueue, publicJob, pumpAll, save, flushRuns } = late("runner.mjs", ["enqueue", "publicJob", "pumpAll", "save", "flushRuns"]);
+const { reviewCapped } = late("review.mjs", ["reviewCapped"]);
 
 // Задачи станций — из конфига проекта: гарды (ворота влива) и тесты. `build`, `review`, `commit` — свои задачи диспетчерской.
 export const GUARD_TASKS = new Set(PROJECT.stations.guards);
@@ -495,7 +499,7 @@ export async function commitStep(t, write, job = {}, proof = null) {
     if (proof && (!ready() || !proof.fp || br !== t.plannedBranch || proof.fp !== await codeFp(t.path, true)))
         throw new Error("автокоммит остановлен, изменились настройки, ветка, вагон или проверенный код");
     if (a.protecting) await a.protecting;
-    const native = a.runtimeName === "codex";
+    const native = a.runtimeName === "codex" || !!a.rt?.prepare;
     const wave = t.train ? trainWaveOf(t.key) : (br.match(/wv-\d+/i)?.[0] || "").toUpperCase();
     const prev = native ? lastAnswerItem(a)?.id : null;
     const stamp = native ? await fileStamp(t.path, work) : "";
@@ -1316,6 +1320,10 @@ export function inboxAfterTurn(a) {
     kick();
     // Агент освободился — отдать ему передачи, которые ждали в очереди, пока он отвечал.
     setTimeout(() => drainQueued(key), 1500);
+    // В этом ходе могли поменяться код или план. Сначала пересобираем снимок слота.
+    if (!DRY && !isOrch(key) && autoTrainActive(key) && hasPendingResults(key))
+        Promise.all([a.protecting,rebuildOne(key)]).then(() => retryDeferredResults(key))
+            .catch(e => console.error("результаты после хода:", key, e.message));
     if (!isOrch(key)) {
         const sm = summaryOf(text);
         if (sm)
@@ -2069,10 +2077,14 @@ export async function relayNow(from, to, text, rh, now = false, via = "auto") {
  * нестабильные спеки помечены, чтобы агент их не разбирал), у зелёных — подсказка следующей станции.
  */
 import { cycleHint } from "./review-cycle.mjs";
+import { reviewCommand, reviewDisplay } from "./slot-history.mjs";
+import { jobOutcome, reportExcerpt } from "./ui/job-report.js";
 import { authorReviewBlock, openCards, completeDelivery, compactBlockers, reviewThreads } from "./review-findings.mjs";
 
+const reportView = j => j.task==="review" ? {...j,...reviewDisplay(j)} : j;
+
 function reviewReport(j, ses, legacy, limit) {
-    if (!j.review?.text) return ses.log(j.id, legacy);
+    if (!j.review?.text) return reportExcerpt(j,ses.log(j.id, legacy));
     const text = ses.review(j.id, j.review.text, j.review.text);
     const rows = reviewThreads(j.review.findings || []).filter(f => f.severity === "blocking" && f.status === "open" && f.defect)
         .map(f => f.id + " " + f.file + ":" + f.line + (text.includes(f.defect) ? "" : " — " + f.body));
@@ -2091,21 +2103,21 @@ function reviewReport(j, ses, legacy, limit) {
     return short ? "Ревью " + j.id + " · " + j.review.verdict + "\n" + short : full;
 }
 
-export function resultsText(ids, { to = "", record = true } = {}) {
+export function resultsText(ids, { to = "", record = true, flash = false } = {}) {
     const js = ids.map((id) => jobList().find((j) => j.id === id)).filter(Boolean), key = to || (js[0] && js[0].tree) || "";
     const ses = digestSession({ to: key, kind: "results", seed: js.map((j) => j.id).join(","), settings, record });
     const legacy = (raw) => failureExcerpt(raw, 3500);
     const word = { ok: "ЗЕЛЁНЫЙ", fail: "УПАЛ", skipped: "НЕТ ТЕСТОВ (шаблон не совпал ни с одним сьютом)" };
     const singleReview=js.length===1 && js[0].task==="review" && js[0].status==="fail";
     const limit=singleReview ? 3500 : RESULTS_BAD_MAX;
-    const lines = js.map(
+    const lines = js.map(reportView).map(
         (j) =>
             "- " +
             j.label +
             (j.input ? " — " + j.input : "") +
             (((j.wagons && j.wagons.waves) || []).filter(Boolean).length ? " · " + j.wagons.waves.filter(Boolean).join(", ") : "") +
             ": " +
-            (j.na ? "НЕПРИМЕНИМО — тесты не запускались" : word[j.status] || j.status) +
+            (j.na ? "НЕПРИМЕНИМО — тесты не запускались" : j.task==="review" ? jobOutcome(j) : word[j.status] || j.status) +
             ", " +
             Math.round(((j.endedAt || Date.now()) - (j.startedAt || Date.now())) / 1000) +
             " с" +
@@ -2152,19 +2164,24 @@ export function resultsText(ids, { to = "", record = true } = {}) {
     for (let i = 0; i < bad.length; i++)
         if (bad[i].length > limit)
             bad[i] = bad[i].slice(0, limit) + "\n… (сокращено)";
+    // У повторного ревью Flash уже есть полный список с разделением по
+    // происхождению. Не обрезаем его общей выжимкой журнала прогона.
+    const recheck = flash && singleReview && js[0].auto && flashRecheckReport(js[0]);
     const msg = resultsMessage({
+      flash,
       findings:singleReview ? reviewThreads(js[0].review?.findings || []) : [],
       singleReview, hasReview:js.some(j=>j.task==="review" && j.status==="fail"), lines: lines.map(mask),
-      bad,
+      bad: recheck ? [mask(recheck), cycleHint(js[0].reviewCycle), js[0].reviewCollection && prompt("review-collection")].filter(Boolean) : bad,
       // Рамку отчёта выбираем по тому, кто поставил прогоны: «владелец» на автопрогонах — неправда. Флаг auto
       // надёжнее текста by: он есть у автопоезда, после влива и у просьбы оркестратора.
       auto: js.length > 0 && js.every((j) => j.auto === true),
       source: [...new Set(js.map((j) => j.by).filter(Boolean))].join("; "),
       hint: js.some((j) => j.status === "fail") ? "" : nextHint(snapNow() && js[0] && snapNow().trees.find((x) => x.key === js[0].tree)),
     });
-    const complete = completeDelivery(msg,openCards(js),RESULTS_MARK,RESULTS_MAX);
-    ses.close(complete);
-    return complete;
+    const complete = recheck ? msg : completeDelivery(msg,openCards(js),RESULTS_MARK,RESULTS_MAX);
+    const report = flash && js.some(j=>j.task==="review") ? flashReviewFeedback(complete,js) : complete;
+    ses.close(report);
+    return report;
 }
 
 
@@ -2275,13 +2292,17 @@ export function failAdvice(j) {
 // сообщением, а не ходом на каждый.
 export const resultQ = new Map();
 
-// Замечания ревью доставляет только autoSendReview. Общая очередь не повторяет эту работу.
+// Замечания передаём тем же обработчиком, отдельно от пакета тестов.
+// Адресом служит сохранённый вердикт, он же нужен для кнопки «+».
 export function dedicatedReview(job,automatic) {
     return automatic && job.task === "review" && job.status === "fail" && !!job.review?.verdict;
 }
 
 export function queueResult(job) {
-    if (dedicatedReview(job,settings.autoTrain || stagingSlot(settings,job.tree))) return;
+    if (dedicatedReview(job,settings.autoTrain || stagingSlot(settings,job.tree))) {
+        if (job.auto && !job.cancelled && !job.reported && job.review.verdict!=="ЗА") job.reviewPending=true;
+        return;
+    }
     if (job.status === "ok" && PROJECT.stations.beforeBuild.includes(job.task) && job.auto) {
         markReported([job.id], "автопоезд");
         return;
@@ -2291,17 +2312,39 @@ export function queueResult(job) {
     const t = treeByKey(job.tree);
     if (!t || /^orchestrator/.test(t.key) || !agentCwd(t.key))
         return;
+    // Маркер записывается вместе с итогом прогона. До подтверждения отправки
+    // или сохранения карточки он переживает и таймер, и ожидание запуска агента.
+    if (job.status === "fail" && !job.reported) job.resultPending = true;
     const q = resultQ.get(t.key) || { ids: [], timer: null };
-    q.ids.push(job.id);
+    if (!q.ids.includes(job.id)) q.ids.push(job.id);
     clearTimeout(q.timer);
     q.timer = setTimeout(() => flushResults(t.key, 0), 5000);
     resultQ.set(t.key, q);
+}
+
+// При старте ещё нет снимка веток. Восстанавливаем только карточки, отправку
+// после сверки кода, вагона, пауз и лимитов выполняет retryDeferredResults.
+export function restorePendingResults() {
+    const batches = new Map();
+    for (const j of jobList()) {
+        if (j.resultPending !== true || j.reported || j.status !== "fail" || !j.endedAt ||
+            j.cancelled || j.skipped || j.retryAt || j.dry || j.quarantine || j.splitOf ||
+            dedicatedReview(j, j.auto) || !j.tree) continue;
+        if (!batches.has(j.tree)) batches.set(j.tree, []);
+        batches.get(j.tree).push(j.id);
+    }
+    for (const [tree, ids] of batches) {
+        resultCard(tree, ids);
+        logEvent("results.recovered", { tree, ids });
+    }
 }
 
 export function markReported(ids, via = "button") {
     for (const id of ids) {
         const j = jobList().find((x) => x.id === id);
         if (j) {
+            delete j.resultPending;
+            delete j.reviewPending;
             j.reported = true;
             j.reportedAt = Date.now();
             j.reportedVia = via;
@@ -2310,22 +2353,36 @@ export function markReported(ids, via = "button") {
     save();
 }
 
-function deliverResults(a, ids) {
+function deliverResults(a, ids, formatRetry) {
     const wave = waveOfAgent(a.key);
-    const operationId = digestKey("results",wave,[...ids].sort());
+    const operationId = wave && feature("attempts") ? resultsOperation(DATA,a.key,wave,ids) : digestKey("results",wave,[...ids].sort());
     if (wave && feature("attempts") && lookup(DATA,a.key,operationId)?.state === "returned") return;
-    const message = resultsText(ids,{to:a.key});
-    const findingIds = openCards(jobList().filter(j=>ids.includes(j.id))).map(f=>f.id);
+    const jobs=jobList().filter(j=>ids.includes(j.id));
+    const cards=openCards(jobs),findingIds=cards.map(f=>f.id);
+    const single=a.rt?.prepare && ids.length===1 && !findingIds.length && jobs[0]?.tree===a.key;
+    const job=single && jobs[0];
+    const failure=job && (GUARD_TASKS.has(job.task) ? guardFailure(job,readLog(job.id),wave) :
+        ["build","typecheck"].includes(job.task) && buildFailure(job,readLog(job.id),a.cwd,wave,jobList()));
+    const message=failure?.message || resultsText(ids,{to:a.key,flash:!!a.rt?.prepare});
     const delivered = new Set(message.split("\n").map(line=>line.split(/\s/,1)[0]));
     if (findingIds.some(id=>!delivered.has(id))) throw Error("Не все замечания попали в отчёт, отправка отложена");
-    deliver(a,message,"results",{operationId,findingIds,resultJobs:ids});
+    const subject=snapNow()?.trees.find(x=>x.key===a.key);
+    const reviewCase=a.rt?.prepare && jobs.length===1 ? disputeCase(jobs[0],subject,PROJECT_HOOKS.reviewReferences) : undefined;
+    if (formatRetry && (!findingIds.includes(formatRetry.card) ||
+        (formatRetry.kind==="patch" ? jobs[0]?.flashReservation!==formatRetry.screen : !reviewCase)))
+        throw Error("Исходные замечания изменились");
+    const focus=findingIds.length ? {review:true,requiredIds:findingIds,cards} : failure?.focus ?? failure?.file;
+    deliver(a,message,"results",{operationId,findingIds,resultJobs:ids,focus,reviewCase,formatRetry});
 }
 
-export function resultCard(key, ids) {
+export function resultCard(key, ids, note) {
     const old = inboxCards().find((x) => x.kind === "result" && x.tree === key), all = [...new Set([...(old ? old.jobs : []), ...ids])];
     keepCards((x) => !(x.kind === "result" && x.tree === key));
-    addCard({ id: old ? old.id : ibId(), kind: "result", tree: key, jobs: all, at: Date.now() });
-    saveInbox();
+    addCard({ id: old ? old.id : ibId(), kind: "result", tree: key, jobs: all, note: note || old?.note, at: Date.now() });
+    const pending = jobList().filter(j => j.resultPending && j.tree === key && all.includes(j.id));
+    if (saveInbox(pending.length > 0) === false) return;
+    for (const j of pending) delete j.resultPending;
+    if (pending.length) save();
 }
 
 /**
@@ -2345,6 +2402,7 @@ function clearDeliveredResults(key,ids) {
     const old = inboxCards().find(x=>x.kind==="result" && x.tree===key);
     if (!old) return;
     const sent=new Set(ids);
+    if (old.jobs.some(id=>sent.has(id))) delete old.note;
     old.jobs=old.jobs.filter(id=>!sent.has(id));
     if (!old.jobs.length) keepCards(x=>x!==old);
     saveInbox();
@@ -2352,8 +2410,8 @@ function clearDeliveredResults(key,ids) {
 
 /**
  * Отдать накопленные итоги: пока у слота идут прогоны — ждём (до 20 минут), чтобы агент получил итог станции целиком.
- * Зелёное при автопоезде агенту не шлём (автопоезд едет сам); красное при мёртвом агенте — поднимаем агента; агент занят —
- * ждём до 10 минут, потом карточка; автоотчёты выключены — карточка.
+ * Автопоезд передаёт актуальное падение через сохранённую очередь. Для обычного чата
+ * без автопоезда остаётся пакетная доставка работающему агенту.
  */
 export function flushResults(key, tries) {
     const q = resultQ.get(key);
@@ -2367,6 +2425,13 @@ export function flushResults(key, tries) {
         q.timer = setTimeout(() => flushResults(key, tries + 1), 5000);
         return;
     }
+    // Отложенный таймер может пережить ручное отключение слота или паузу
+    // между ходами. Автоотчёт не должен сам возобновлять такого агента.
+    if (autoTrainOffFor(key) || agentSession(key)?.pausedTurn || pauseRefusalFor(key,"результаты")) {
+        resultCard(key,q.ids,"Маршрут приостановлен. Итоги сохранены до возобновления.");
+        resultQ.delete(key);
+        return;
+    }
     const a = agents.get(key);
     const curFp = ((snapNow() && snapNow().trees.find((x) => x.key === key)) || {}).fp || "";
     const fails = q.ids.map((id) => jobList().find((x) => x.id === id)).filter((j) => j && j.status === "fail");
@@ -2378,19 +2443,24 @@ export function flushResults(key, tries) {
         q.ids=q.ids.filter(id=>!held.has(id));
         if (!q.ids.length) { resultQ.delete(key); return; }
     }
-    const redNow = fails.some((j) => (!selected || selected.ready.includes(j.id)) && actionableFail(j, curFp));
-    if (redNow && autoTrainActive(key)) {
-        const why = automaticHold(snapNow()?.trees.find(t => t.key === key));
-        if (why) {
+    if (selected) {
+        const ready=selected.ready.filter(id=>actionableFail(fails.find(j=>j.id===id),curFp));
+        if (ready.length) {
+            // До первого пробуждения сохраняем только ошибки для исправления.
+            // Зелёное и уже устаревшее из этого же пакета повторно не всплывёт.
             resultQ.delete(key);
-            resultCard(key,q.ids);
-            logEvent("results.held",{tree:key,why,n:q.ids.length});
-            return;
+            const skipped=q.ids.filter(id=>!ready.includes(id));
+            if (skipped.length) {
+                markReported(skipped,"stale-auto");
+                clearDeliveredResults(key,skipped);
+            }
+            resultCard(key,ready);
+            return retryDeferredResults(key).catch(e => console.error("передача результатов:", key, e.message));
         }
     }
     // Красное только в staging, на устаревшем коде или уже неактуальное (код поезда целиком в staging) не считается:
     // агенту чинить нечего. Раньше такой отчёт всё равно уходил и просил «поправь каждое» — это была ложная работа.
-    if (autoTrainActive(key) && fails.length && !redNow) {
+    if (autoTrainActive(key) && fails.length) {
         resultQ.delete(key);
         markReported(q.ids, "stale-auto");
         logEvent("results.stale", { tree: key, n: q.ids.length });
@@ -2409,16 +2479,6 @@ export function flushResults(key, tries) {
             push(a, { id: "grn-" + a.rev, t: "status", text: "Итог прогонов зелёный (" + q.ids.length + "): агенту не отправляю — автопоезд едет дальше сам." });
         return;
     }
-    if (autoTrainActive(key) && redNow && (!a || a.dead || !a.busy && (settings.autoResults || stagingSlot(settings,key)))) {
-        resultQ.delete(key);
-        sendBatch(key, q.ids, {automatic:true}).then((r) => {
-            if (r.code !== 200)
-                resultCard(key, q.ids);
-            else
-                logEvent("results.sent", { tree: key, n: r.body.batched, via: "wake" });
-        }).catch(() => resultCard(key, q.ids));
-        return;
-    }
     if ((!settings.autoResults && !stagingSlot(settings,key)) || !a || a.dead) {
         resultCard(key, q.ids);
         resultQ.delete(key);
@@ -2433,22 +2493,21 @@ export function flushResults(key, tries) {
         }
         return;
     }
-    const old = inboxCards().find((x) => x.kind === "result" && x.tree === key);
-    const ids = autoTrainActive(key) ? fails.filter(j => selected?.ready.includes(j.id) && actionableFail(j,curFp)).map(j => j.id) : [...new Set([...(old ? old.jobs : []), ...q.ids])];
-    if (old && !autoTrainActive(key)) {
-        keepCards((x) => x !== old);
-        saveInbox();
-    }
-    resultQ.delete(key);
-    try { deliverResults(a,ids); }
-    catch (e) {
-        resultCard(key,ids);
-        logEvent("results.held",{tree:key,n:ids.length,why:String(e.message).slice(0,120)});
-        return;
-    }
-    markReported(ids, "auto");
-    logEvent("results.sent", { tree: key, n: ids.length, via: "auto" });
-    push(a, { id: "auto-" + a.rev, t: "status", text: "Автоотчёт: итог прогонов (" + ids.length + ") отправлен агенту одним сообщением." });
+    // Чат без автопоезда уже имеет свободного автора. Сохраняем прежний состав
+    // пакета, но отправляем под общей блокировкой с кнопкой владельца.
+    return sendBatch(key,[],{chat:true}).then(r=>{
+        if (r.code===200) {
+            logEvent("results.sent",{tree:key,n:r.body.batched,via:"auto"});
+            push(a,{id:"auto-"+a.rev,t:"status",text:"Автоотчёт: итог прогонов ("+r.body.batched+") отправлен агенту одним сообщением."});
+        } else if (resultQ.get(key)===q) {
+            resultQ.delete(key);
+            resultCard(key,q.ids,mask(r.body.error).slice(0,350));
+        }
+    }).catch(e=>{
+        if (resultQ.get(key)!==q) return;
+        resultQ.delete(key);
+        resultCard(key,q.ids,mask(e.message || "Не удалось передать итоги").slice(0,350));
+    });
 }
 
 // ───────────────────────────── карточки «Ждут вашего действия» ─────────────────────────────
@@ -2469,7 +2528,14 @@ export function inboxStale(x) {
         case "result": {
             const left = (x.jobs || []).filter((id) => {
                 const j = jobList().find((k) => k.id === id);
-                return j && !j.reported && !jobList().some((k) => k !== j && same(k, j) && (k.queuedAt || 0) > (j.queuedAt || 0));
+                if (!j || j.tree !== x.tree || j.reported) return false;
+                if (j.auto && j.status === "fail" && j.fpStart) {
+                    // Постановка повтора ещё ничего не доказала. Сверяем завершённые
+                    // результаты по тем же правилам, что и при выдаче автору.
+                    const selected = automaticResults(j.tree, [id], jobList(), j.fpStart);
+                    return selected.ready.length > 0 || selected.held.length > 0;
+                }
+                return !jobList().some((k) => k !== j && same(k, j) && (k.queuedAt || 0) > (j.queuedAt || 0));
             });
             if (!left.length)
                 return "эти прогоны уже у агента или перепрогнаны";
@@ -2559,67 +2625,161 @@ export function inboxPublic() {
     }));
 }
 
-const retryingResults = new Set();
+const sendingResults = new Set();
 const lastRetry = new Map();
-export async function retryDeferredResults() {
-    if (DRY || !tokenBudget || !snapNow() || drainState()) return;
-    const cards = new Map(inboxCards().filter(c=>c.kind==="result").map(c=>[c.tree,c.jobs]));
-    for (const t of snapNow().trees) {
-        const key=t.key;
-        if (!stagingSlot(settings,key) || !autoTrainActive(key)) continue;
-        const checkpoint=tokenBudget.config(t.epic).reviewAfter?.[(t.wagon || t.wave || "").toUpperCase()];
-        if (!checkpoint && !cards.has(key)) continue;
-        if (!t || retryingResults.has(key) || resultQ.has(key) || slotStarting(key) || agents.get(key)?.busy ||
-            pauseRefusalFor(key,"результаты") || automaticHold(t) ||
-            jobList().some(j=>j.tree===key && ["running","waiting","queued"].includes(j.status))) continue;
-        const ids=checkpoint && (t.review?.fresh || t.review?.pendingFeedback) ? deferredReview(t,checkpoint,jobList()) : deferredFailures(t,cards.get(key) || [],jobList());
+
+function hasPendingResults(key) {
+    return inboxCards().some(c=>c.kind==="result" && c.tree===key) ||
+        jobList().some(j=>j.tree===key && !j.reported && (j.reviewPending || j.resultPending));
+}
+
+function canSendResults(key) {
+    const a=agents.get(key);
+    return autoTrainActive(key) && !drainState() && !isSyncing(key) && !slotStarting(key) &&
+        !agentSession(key)?.pausedTurn && !pauseRefusalFor(key,"результаты") &&
+        !(a && !a.dead && (a.busy || a.switching || a.operation || a.tokenHold || a.protecting || a.protectedError || a.pending?.size)) &&
+        !jobList().some(j=>j.tree===key && ["running","waiting","queued"].includes(j.status));
+}
+
+// Общий вход для события, кнопки «+», восстановления и страховочного обхода.
+// Только отрицательный вердикт на текущем снимке разрешает доставку замечаний.
+// Обычная карточка с результатами не может подменить эту проверку.
+export async function retryDeferredResults(onlyKey) {
+    if (DRY || !snapNow() || drainState()) return;
+    const queued=new Set(inboxCards().filter(c=>c.kind==="result").map(c=>c.tree));
+    for (const j of jobList()) if (!j.reported && (j.reviewPending || j.resultPending)) queued.add(j.tree);
+    for (const {key} of snapNow().trees) {
+        if ((onlyKey && key!==onlyKey) || sendingResults.has(key)) continue;
+        const staging=stagingSlot(settings,key);
+        if (!queued.has(key) && !(staging && tokenBudget)) continue;
+        const t=snapNow()?.trees.find(x=>x.key===key);
+        if (!t || !autoTrainActive(key)) continue;
+        const j=t.review?.jobId && jobList().find(j=>j.id===t.review.jobId && j.tree===key);
+        const pendingReview=j?.reviewPending && !j.reported;
+        const ordinary=staging || settings.autoResults;
+        if (!ordinary && !pendingReview) continue;
+        const formatRetry=staging && tokenBudget && t.review?.reported && feature("attempts") ? checkedFormat(DATA,t,j) : undefined;
+        const checkpoint=formatRetry?.job || (pendingReview && j.id) || (staging && tokenBudget && feedbackCheckpoint(t,tokenBudget.config(t.epic)));
+        const guardRetry=staging && tokenBudget && !checkpoint && t.verdict?.gfailJob && feature("attempts") ?
+            checkedGuard(DATA,t,jobList().find(j=>j.id===t.verdict.gfailJob),GUARD_TASKS) : undefined;
+        const card=inboxCards().find(c=>c.kind==="result" && c.tree===key);
+        if (!checkpoint && !guardRetry && !queued.has(key)) continue;
+        if (!canSendResults(key) || t.fpHeldSince) continue;
+        const reviewIds=checkpoint ? deferredReview(t,checkpoint,deliveryJobs(formatRetry)) : [];
+        const b=tokenBudget?.status(t.epic,t.wagon || t.wave) || {};
+        if (reviewIds.length && pendingReview && (j.requiresFlash || staging) && tokenBudget &&
+            (b.review?.blocked || reviewCapped(key,jobList(),t,undefined,b))) {
+            const mark="лимит:"+j.id;
+            if (lastRetry.get(key)!==mark)
+                logEvent("review.no-retry",{tree:key,id:j.id,available:b.review?.available,need:b.review?.need});
+            lastRetry.set(key,mark);
+            continue;
+        }
+        if (automaticHold(t)) continue;
+        let ids=reviewIds;
+        if (!ids.length) {
+            if (!ordinary || resultQ.has(key)) continue;
+            const requested=new Set(card?.jobs || []);
+            const pending=jobList().filter(j=>j.tree===key && j.task!=="review" &&
+                (j.resultPending || requested.has(j.id))).map(j=>j.id);
+            ids=deferredFailures(t,guardRetry ? [guardRetry.job] : pending,deliveryJobs(guardRetry));
+        }
         if (!ids.length) continue;
-        const b=tokenBudget.status(t.epic,t.wagon || t.wave);
-        const mark=JSON.stringify([t.fp,ids,b.review?.available,b.review?.need,b.repairAvailable,b.turns]);
+        const mark=JSON.stringify([t.epic,t.branch,t.wagon || t.wave,t.fp,t.reviewScope,t.reviewDocs,ids,
+            b.review?.available,b.review?.need,b.repairAvailable,b.repair?.need,
+            b.turns,b.maxTurns,b.flash?.epic.unknown,b.epic?.unknown,b.review?.targets?.flashLimit,b.review?.targets?.astraLimit]);
         if (lastRetry.get(key)===mark) continue;
-        retryingResults.add(key);
         try {
-            const r=await sendBatch(key,ids,{automatic:true});
-            if (r.code===200) logEvent("results.sent",{tree:key,n:r.body.batched,via:"deferred"});
-            else if (r.body.held) lastRetry.set(key,mark);
-        } finally { retryingResults.delete(key); }
+            const r=await sendBatch(key,ids,{automatic:true,formatRetry:reviewIds.length ? formatRetry : undefined,guardRetry});
+            if (r.code===200) {
+                lastRetry.delete(key);
+                logEvent("results.sent",{tree:key,n:r.body.batched,via:"deferred"});
+                const a=agents.get(key);
+                if (a && reviewIds.length)
+                    push(a,{id:"rv-"+a.rev,t:"status",text:"Автопоезд: замечания ревьюера отданы агенту волны."});
+            }
+            else if (r.body.held && !r.body.transient) lastRetry.set(key,mark);
+        } catch (e) {
+            // Сбой запуска одного автора не блокирует выдачу остальным слотам.
+            const why=mask(e.message || "Не удалось запустить автора").slice(0,350);
+            resultCard(key,ids,why);
+            logEvent("results.held",{tree:key,why,n:ids.length});
+        }
     }
 }
 
 /** Отдать агенту слота все итоги из карточки и очереди одним сообщением (кнопка или пробуждение агента автопоездом). */
-export async function sendBatch(tree, extraIds = [], {automatic=false} = {}) {
+function deliveryJobs(retry) {
+    return retry ? jobList().map(j=>j.id===retry.job ? {...j,reported:false} : j) : jobList();
+}
+// Кнопка владельца и автоматическое событие могут совпасть, пока стартует автор.
+export async function sendBatch(tree,extraIds=[],options={}) {
+    if (sendingResults.has(tree)) return {code:409,body:{error:"Итоги уже передаются",transient:true}};
+    sendingResults.add(tree);
+    try { return await sendBatchOnce(tree,extraIds,options); }
+    finally { sendingResults.delete(tree); }
+}
+
+async function sendBatchOnce(tree, extraIds, {automatic=false,formatRetry,guardRetry,chat=false}) {
     const card = inboxCards().find((x) => x.kind === "result" && x.tree === tree), q = resultQ.get(tree);
+    const original=automatic && snapNow()?.trees.find(x=>x.key===tree);
+    const waveAtStart=original?.wagon || original?.wave;
+    const branchAtStart=original?.branch;
+    const scopeAtStart=original?.reviewScope;
+    const docsAtStart=original?.reviewDocs;
+    const review=automatic && jobList().some(j=>j.task==="review" && extraIds.includes(j.id));
     const check = () => {
         if (!automatic) return "";
         const t = snapNow()?.trees.find(x => x.key === tree);
-        if (!t || !autoTrainActive(tree) || drainState() || pauseRefusalFor(tree,"результаты")) return "Маршрут приостановлен";
+        if (waveAtStart!==(t?.wagon || t?.wave) || branchAtStart!==t?.branch ||
+            scopeAtStart!==t?.reviewScope || docsAtStart!==t?.reviewDocs) return "Сменился вагон, ветка или план";
+        if (!t || !canSendResults(tree) || t.fpHeldSince) return "Маршрут приостановлен";
+        if (!review && !settings.autoResults && !stagingSlot(settings,tree)) return "Автоотчёт отключён";
+        if (review && (extraIds.length!==1 || !deferredReview(t,extraIds[0],deliveryJobs(formatRetry)).length))
+            return "Вердикт устарел или уже передан";
+        if (guardRetry && (extraIds.length!==1 || extraIds[0]!==guardRetry.job ||
+            !checkedGuard(DATA,t,jobList().find(j=>j.id===guardRetry.job),GUARD_TASKS)))
+            return "Повтор гарда уже выдан или снимок изменился";
+        if (formatRetry && checkedFormat(DATA,t,jobList().find(j=>j.id===formatRetry.job))?.prior!==formatRetry.prior)
+            return "Повтор уже выдан или снимок изменился";
         const reason = automaticHold(t);
         if (reason || !tokenBudget) return reason;
         const wave = t.wagon || t.wave || waveOfAgent(tree);
         const b = tokenBudget.status(t.epic,wave), p = tokenBudget.config(t.epic);
-        const need = p.turn + (t.stages?.some(s => s.id === "review" && !s.done) ? b.review?.need || p.review : 0);
+        if (b.error) return "Сверьте журнал расходов";
+        const needsReview = t.stages?.some(s => s.id === "review" && !s.done);
+        if (b.flash) {
+            if (b.turns>=b.maxTurns || b.review?.capped) return "Исчерпан лимит ходов или ревью";
+            if (b.flash.epic.unknown) return "Нужно сверить расход Flash";
+            if (b.repair?.reason) return b.repair.reason;
+            if (needsReview && (b.epic.unknown || b.review.available<b.review.need)) return "Не хватает резерва Codex на финальное ревью";
+            return "";
+        }
+        const need = p.turn + (needsReview ? b.review?.need || p.review : 0);
         const enough = b.repairAvailable != null ? b.repairAvailable >= p.turn : (b.review?.available ?? 0) >= need;
         if (b.epic.unknown || !b.wave || b.turns >= b.maxTurns || !enough)
             return "Не хватает резерва на исправление и проверку";
         return "";
     };
     const hold = why => {
-        resultCard(tree,extraIds);
+        resultCard(tree,extraIds,why);
         logEvent("results.held",{tree,why,n:extraIds.length});
         return {code:409,body:{error:why,held:true}};
     };
     const reason = check();
     if (reason) return hold(reason);
     const fp = snapNow()?.trees.find(t => t.key === tree)?.fp;
-    const ids = automatic ? automaticResults(tree,extraIds,jobList(),fp).ready.filter(id => {
-        const j = jobList().find(x => x.id === id && x.tree === tree);
+    const eligible=deliveryJobs(formatRetry || guardRetry);
+    const ids = automatic ? automaticResults(tree,extraIds,eligible,fp).ready.filter(id => {
+        const j = eligible.find(x => x.id === id && x.tree === tree);
         return j && !j.reported && (j.task === "review" ? j.status === "fail" && !!j.review?.verdict && !staleRed(j,fp) : actionableFail(j,fp));
     }) : [...new Set([...(card ? card.jobs : []), ...(q ? q.ids : []), ...extraIds])];
     if (!ids.length)
         return { code: 404, body: { error: "нечего отправлять" } };
     let a = agents.get(tree);
     const saved = a && !a.dead ? a : agentSession(tree);
-    const clean = !!(automatic && tokenBudget && (!saved?.ctxTok || saved.ctxTok > tokenBudget.config(epicOfKey(tree)).turn));
+    const limits=tokenBudget?.config(epicOfKey(tree));
+    const clean = !!(automatic && limits && (!saved?.ctxTok || saved.ctxTok > (limits.flash?.turn ?? limits.turn)));
     if (!a || a.dead)
         a = await ensureAgent(tree,"",false,clean);
     else if (clean && !a.busy && !a.pending?.size && a.ctxTok)
@@ -2627,24 +2787,35 @@ export async function sendBatch(tree, extraIds = [], {automatic=false} = {}) {
     if (a.busy && !a.pinging)
         return { code: 409, body: { error: "агент сейчас отвечает: дождитесь конца ответа" } };
     const changed = check();
-    if (changed) return hold(changed);
-    if (automatic && (fp !== snapNow()?.trees.find(t => t.key === tree)?.fp || automaticResults(tree,ids,jobList(),fp).ready.length!==ids.length))
+    if (changed) {
+        const r=hold(changed);
+        // Ограничение появилось за время запуска агента. После снятия паузы
+        // проверим заново, даже если бюджет и снимок остались прежними.
+        r.body.transient=true;
+        return r;
+    }
+    if (automatic && (fp !== snapNow()?.trees.find(t => t.key === tree)?.fp || automaticResults(tree,ids,deliveryJobs(formatRetry || guardRetry),fp).ready.length!==ids.length))
         return {code:409,body:{error:"Итог уже передан или код изменился",held:true}};
-    if (q && !automatic) {
-        clearTimeout(q.timer);
-        resultQ.delete(tree);
-    }
-    if (card && !automatic) {
-        keepCards((x) => x !== card);
-        saveInbox();
-    }
-    try { deliverResults(a,ids); }
+    try { deliverResults(a,ids,formatRetry); }
     catch (e) {
+        if (automatic) return hold(mask(e.message || "Не удалось передать итоги").slice(0,350));
         resultCard(tree,ids);
-        return {code:409,body:{error:e.message,held:automatic}};
+        return {code:409,body:{error:e.message,held:false}};
     }
-    markReported(ids,automatic ? "auto" : "button");
-    if (automatic) clearDeliveredResults(tree,ids);
+    markReported(ids,automatic || chat ? "auto" : "button");
+    // Успех фиксируем до удаления карточки, включая перезапуск сразу после отправки.
+    flushRuns();
+    // Пока запускался агент, могли прийти другие итоги. Убираем лишь
+    // доставленные ID и только после передачи, включая отправку кнопкой.
+    if (!automatic && q && resultQ.get(tree)===q) {
+        const sent=new Set(ids);
+        q.ids=q.ids.filter(id=>!sent.has(id));
+        if (!q.ids.length) {
+            clearTimeout(q.timer);
+            resultQ.delete(tree);
+        }
+    }
+    clearDeliveredResults(tree,ids);
     return { code: 200, body: { ok: true, key: tree, batched: ids.length } };
 }
 
@@ -3402,14 +3573,16 @@ export function testReqsPublic() {
     return out;
 }
 
-/** Отчёт агенту о прогоне, который владелец запустил кнопкой: правила разбора, итог, команда, выжимка лога. */
+/** Отчёт агенту по кнопке для ручного или автоматического запуска. */
 export function buildReport(j, { to = "", record = false } = {}) {
     const t = TREES.find((x) => x.key === j.tree) || TREES[0], key = to || t.key;
     const ses = digestSession({ to: key, kind: "report", seed: j.id, settings, record });
-    const word = { fail: "УПАЛ", interrupted: "ПРЕРВАН", cancelled: "ОТМЕНЁН", ok: "ЗЕЛЁНЫЙ" }[j.status] || j.status;
+    const view = reportView(j);
+    const cmd = j.task==="review" ? reviewCommand(view.label) : (j.steps || []).map(x=>x.show).join(" → ");
+    const what = (j.auto ? "Автопрогон диспетчерской · " : "") + view.label + (j.input ? " — " + j.input : "");
     const secs = Math.round(((j.endedAt || Date.now()) - (j.startedAt || Date.now())) / 1000);
-    const summary = ses.log(j.id, (raw) => failureExcerpt(raw));
-    const msg = reportMessage({ word, what: j.label + (j.input ? " — " + j.input : ""), dir: fwd(t.path), cmd: (j.steps || []).map((x) => x.show).join(" → "),
+    const summary = reportExcerpt(j, ses.log(j.id, (raw) => failureExcerpt(raw)));
+    const msg = reportMessage({ word:jobOutcome(view), what, dir: fwd(t.path), cmd,
         exit: "Код выхода " + (j.code ?? "?") + ", " + secs + " с" + (j.peakMB ? ", пик памяти " + j.peakMB + " МБ" : "") + ".",
         excerpt: j.status === "fail" && j.task !== "review" ? slotError(readLog(j.id), summary) : summary });
     ses.close(msg);

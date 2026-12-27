@@ -435,6 +435,30 @@ test("ссылка останавливает всю группу проверо
   assert.equal((await proofSnapshot(root,[])).content,await liveId(root))
 })
 
+test("возврат замечания после сверки оборванной доставки повторяется один раз",async t=>{
+  setup(t)
+  const {returnProof,returnedProof}=await import("./review-return.mjs")
+  const {claim,progress,checked}=await import("./attempts.mjs")
+  const s={epic:"demo",key:"retry-slot",wagon:"WV-0002",fp:"v1",reviewScope:"p1",replyJob:"j102"}
+  const attempts=[]
+  const calls={prepare:async()=>({}),current:async()=>true,send:(_,input,id)=>{
+    attempts.push(claim(dir,{key:s.key,wave:s.wagon,kind:"results",input,id}))
+  }}
+  const send=()=>returnProof(dir,s,["rc-j102-0"],calls)
+  await send()
+  progress(attempts[0],"unknown")
+  await send()
+  assert.equal(attempts.length,1)
+  checked(dir,s.key,attempts[0].row.attempt,{retryResults:true})
+  assert.equal(returnedProof(dir,s),"")
+  await send()
+  progress(attempts[1],"returned")
+  await send()
+  assert.equal(attempts.length,2)
+  assert.notEqual(attempts[0].row.id,attempts[1].row.id)
+  assert.equal(returnedProof(dir,s),"rc-j102-0")
+})
+
 test("недостающие ответы досылаются раз на вердикт с последним ID после 2400 знаков",async t=>{
   setup(t)
   const {returnProof,returnedProof}=await import("./review-return.mjs")

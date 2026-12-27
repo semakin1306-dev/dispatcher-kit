@@ -1,4 +1,5 @@
 import { stagingSlot } from "./settings.mjs";
+import { readyDependency } from "./sync-rules.mjs";
 // auto-merge-rules.mjs — чистые правила автовлива: когда ветку можно влить в staging без слова человека (станции зелёные
 // на нынешнем коде, ревью «ЗА», конфликта нет, агент свободен и не держит влив «ЖДУ <причина>»; у вагона поезда — ещё
 // «ГОТОВО» вагона) и когда подтянуть staging в ветку при конфликте.
@@ -17,6 +18,25 @@ export function mergePin({ head = "", snapSha = "" } = {}) {
     if (!h.startsWith(s))
         return { ok: false, sha: "", why: "ветка ушла вперёд после снимка (" + s + " → " + h.slice(0, 10) + "): новый код ещё не проверен — решу на следующем снимке" };
     return { ok: true, sha: h, why: "" };
+}
+
+// Отказ проверки совместного дерева нельзя лечить очередным автовливом тех же коммитов.
+// Явный повтор владельца проходит отдельно, успешная проверка снимает ожидание.
+export function pendingCandidates(jobs) {
+    const pending = new Map();
+    for (const j of jobs) {
+        if (j.task!=="merge" || !j.slot) continue;
+        const proof = j.mergeCandidate;
+        if (j.status==="ok" || proof?.status==="ok") pending.delete(j.slot);
+        else if (proof?.status==="failed" && proof.source && proof.base && proof.branch) pending.set(j.slot,j);
+    }
+    return pending;
+}
+
+export function failedCandidate(jobs, key, pin) {
+    if (!pin?.source || !pin.base || !pin.branch) return;
+    const job = pendingCandidates(jobs).get(key), proof = job?.mergeCandidate;
+    if (proof?.source===pin.source && proof.base===pin.base && proof.branch===pin.branch) return job.id;
 }
 
 export const NOT_DONE_WHY = "агент ещё не доложил «ГОТОВО»";
@@ -44,7 +64,7 @@ export function autoMergeAct({ on = true, drain = false, t, final = false, merge
         return { act: "", why: "уже в staging" };
     if (!(t.ahead > 0))
         return { act: "", why: "вливать нечего" };
-    if (t.dirtyTracked)
+    if (t.dirtyTracked || t.dirtyUntracked)
         return { act: "", why: "в папке незакоммиченные правки" };
     if (t.conflict == null)
         return { act: "", why: "конфликт со staging ещё считается" };
@@ -128,26 +148,24 @@ export function wagonUnfinished(t, final = false) {
     return !!(t && t.train && t.wagon && !final && !wagonDone(t));
 }
 
-export function autoSyncAct({ on = true, t, busy = false, tried = false, red = false } = {}) {
+export function autoSyncAct({ on = true, t, busy = false, tried = false } = {}) {
     if (!on)
         return { act: "", why: "автоподтягивание выключено" };
-    if (!t || t.kind !== "slot" || !t.exists || t.readOnly)
+    if (!t || t.kind !== "slot" || !t.exists || t.readOnly || t.archived)
         return { act: "", why: "не ветка волны" };
     if (t.verdict && t.verdict.merged)
         return { act: "", why: "уже в staging" };
     if (!(t.ahead > 0) || !(t.behind > 0))
         return { act: "", why: "своих коммитов нет или staging не ушёл вперёд" };
     const conflict = Array.isArray(t.conflict) && t.conflict.length > 0;
-    if (!conflict && !(red && Array.isArray(t.conflict)))
-        return { act: "", why: red ? "конфликт со staging ещё считается" : "конфликта нет" };
-    if (t.dirtyTracked)
+    if (!conflict)
+        return { act: "", why: t.conflict == null ? "конфликт со staging ещё считается" : "конфликта нет" };
+    if (t.dirtyTracked || t.dirtyUntracked)
         return { act: "", why: "в папке незакоммиченные правки (агент разбирает?)" };
     if (busy)
         return { act: "", why: "агент или прогоны заняты" };
     if (tried)
         return { act: "", why: "на этом staging уже подтягивали — конфликт у агента" };
-    if (!conflict)
-        return { act: "sync", why: "станция красная на этом коде, а staging ушёл вперёд на " + t.behind + " — подтягиваю staging и перепрогоняю" };
     return { act: "sync", why: "конфликт со staging: " + t.conflict.slice(0, 3).join(", ") + " — подтягиваю staging, конфликт агенту" };
 }
 
@@ -178,8 +196,12 @@ export function conflictTellText(t) {
 }
 
 // Синхронизация до проверок допустима лишь для чистой ветки с разрешённым автовливом.
-export function syncBeforeChecks(t, slot) {
+export function canUpdateBase(t, slot) {
     return !!(slot?.plannedBranch && t?.kind === "slot" && t.exists && !t.readOnly && !t.archived &&
         t.branch === slot.plannedBranch && t.ahead > 0 && t.behind > 0 && !t.dirtyTracked && !t.dirtyUntracked &&
         Array.isArray(t.conflict) && !t.conflict.length && !t.verdict?.merged && !(t.deps || []).some(d => !d.merged));
+}
+
+export function syncBeforeChecks(t, slot, relation = "unknown") {
+    return canUpdateBase(t,slot) && (readyDependency(t) || relation === "overlap");
 }

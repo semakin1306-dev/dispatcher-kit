@@ -1,3 +1,6 @@
+import { FLASH } from "./flash.mjs"
+import { repairChars } from "./token-budget.mjs"
+import { flashSlot } from "./flash-slot.mjs"
 import { engineerBusy } from "./orch-exception.mjs"
 import { manualOrch, orchRequest } from "./settings.mjs";
 import { budget, reserveBudget } from "./service-usage.mjs"
@@ -105,6 +108,7 @@ export function epicAgentOf(key) {
   const id = epicOfKey(key)
   if (!id) return {}
   const e = (loadEpics().epics || []).find((x) => x.id === id)
+  if (e?.decomposition) return {...e.agent,decomposed:true}
   return e && e.agent && typeof e.agent === "object" ? e.agent : {}
 }
 
@@ -274,7 +278,7 @@ const sessions = () => S.agentSessions || (S.agentSessions = {})
  *  перезапуск диспетчерской процесс убивает, а отметка остаётся — после старта такие агенты продолжают сами (resumeInterrupted). */
 export function markMid(key, at) {
   const s = S.agentSessions && S.agentSessions[key]; if (!s || DRY) return
-  if (at) { if (s.mid === at) return; if (s.pausedTurn?.resetAt) delete s.pausedTurn; s.mid = at } else { if (!s.mid) return; delete s.mid }
+  if (at) { if (s.mid === at) return; if (s.pausedTurn?.resetAt) delete s.pausedTurn; delete s.formatStop; s.mid = at } else { if (!s.mid) return; delete s.mid }
   saveSessions()
 }
 export const RESUME_TEXT = prompt("resume")
@@ -620,6 +624,7 @@ export function onAgentMsg(a, ev) {
       if (ev.replaced) { a.resumed = false; a.ctxTok = 0 }
       a.sessionId = ev.id; if (ev.model) a.model = ev.model
       sessions()[a.key] = { id: ev.id, at: Date.now(),
+        ...(o?.formatStop && !a.busy ? {formatStop:o.formatStop} : {}),
         ...(resumedContext(o, ev.id) ? { ctxTok: o.ctxTok } : {}),
         ...(o?.id === ev.id && o.usageTotal ? {usageTotal:o.usageTotal} : {}),
         ...(o?.pausedTurn && o.id === ev.id ? { pausedTurn: o.pausedTurn } : {}), ...(prev.length ? { prev } : {}),
@@ -865,8 +870,9 @@ function finishOperation(a, ev) {
   const op = a.operation
   if (!op) return false
   a.operation = null
-  const state = ev.outcomeUncertain ? "unknown" : outcome(ev, a.turnTools || a.turnOutput || a.permissionSeen)
-  const fb = !limitUntil(a.limitWindows) && a.turnKind !== "discussion" && state === "rejected" && !a.stopping && !op.row.previous && fallbackModel("slot",epicAgentOf(a.key))
+  const format=(ev.formatFailed || ev.flashBlocked) && op.row.model===FLASH && !a.turnTools && !a.turnOutput && !a.permissionSeen
+  const state = ev.outcomeUncertain ? "unknown" : format ? "rejected" : outcome(ev, a.turnTools || a.turnOutput || a.permissionSeen)
+  const fb = !format && !limitUntil(a.limitWindows) && a.turnKind !== "discussion" && state === "rejected" && !a.stopping && !op.row.previous && fallbackModel("slot",epicAgentOf(a.key))
   if (fb && a.rt.confirmModel && fb !== op.row.model && op.row.wave === waveOfAgent(a.key)) {
     progress(op,"refused")
     reserve(op,fb)
@@ -914,7 +920,8 @@ export function quotaResume(a,ev,session,epic,now=Date.now()) {
 }
 
 function turnEnded(a, ev) {
-  settleBudget(a,ev.usage)
+  const repair=a.tokenHold?.id
+  settleBudget(a,ev.usage,ev.flashInterrupted ? {basis:"flash-interrupted"} : undefined)
   const guarded = !!a.operation
   if (guarded && (ev.foreignSession || a.operation.row.wave !== waveOfAgent(a.key))) ev = {ok:false,why:"Сменилась сессия или волна"}
   if (guarded) {
@@ -952,6 +959,10 @@ function turnEnded(a, ev) {
     // Отменённый ход (прервали сами: ротация контекста, остановка агента, слово владельца) — не сбой рантайма:
     // повторять нечего, и тревога тут была бы ложной (03.12.2026: ротация оркестратора дала «cancelled»).
     const why = String(ev.why || "");
+    if (guarded && (ev.formatFailed || ev.flashBlocked) && !DRY && sessions()[a.key]) {
+      sessions()[a.key].formatStop={wave:a.turnWave || waveOfAgent(a.key),why:short(mask(why),160)}
+      saveSessions()
+    }
     const wait = quotaResume(a,ev,sessions()[a.key],epicOfKey(a.key))
     if (wait && !DRY && settings.autoResume !== false) {
       sessions()[a.key].pausedTurn = wait
@@ -1014,14 +1025,22 @@ function turnEnded(a, ev) {
     if (ev.ok && ["results","owner"].includes(a.turnKind) && a.turnFindingIds?.length && !DRY) {
       const report = reportBlockOf(text) || text
       const matched = recordReviewReply(jobList().filter(j => a.turnResultJobs?.includes(j.id)), a.key, a.turnFindingIds, factory("redact") ? mask(report) : report)
-      if (matched) saveReviewReply()
+      if (ev.dispute && repair && !a.tokenHold && a.model===FLASH && a.turnKind==="results" && matched===a.turnFindingIds.length) {
+        const j=jobList().find(x=>x.id===ev.dispute.job && x.tree===a.key && a.turnResultJobs?.includes(x.id))
+        if (j?.flashOnly && j.reported && j.flashReservation===ev.dispute.screen && j.audit?.id===ev.dispute.snapshot) {
+          j.flashDispute={...ev.dispute,repair}
+          logEvent("review.disputed",{key:a.key,id:j.id,wave:a.turnWave,matched})
+        }
+      }
+      // Сохраняем также явный отказ автора. Он остаётся открытым после перезапуска.
+      saveReviewReply()
       logEvent("review.reply", {key:a.key, wave:a.turnWave, matched, expected:a.turnFindingIds.length})
     }
     logEvent("agent.turn", {
       key: a.key, runtime: a.runtimeName, model:a.model, wave: a.targetWave || a.turnWave || undefined,
       kind: a.turnKind, activeWave: a.turnWave || undefined, turnId: a.turnId, reason: a.turnReason, tools: a.turnTools, measured: !!ev.usage,
       session: a.sessionId ? fingerprint(a.sessionId) : undefined, reads: a.reads, rereads: a.rereads, repeated: a.turnRepeated,
-      edits: turnEdits(a), findingIds: a.turnFindingIds, decision: decisionOf(text)?.word, action: turnAct(text),
+      edits: ev.flashFiles?.length ?? turnEdits(a), files: ev.flashFiles, findingIds: a.turnFindingIds, decision: decisionOf(text)?.word, action: turnAct(text),
       sec, contextBefore: a.contextBefore, rotationCandidate: a.contextBefore > SLOT_ROTATE_TOKENS,
       ok: !!ev.ok,
       in: u.in || 0,
@@ -1147,18 +1166,20 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
   const cwd = agentCwd(key); if (!cwd) throw new Error("у слота нет папки")
   diskGate(DATA)
   diskGate(cwd)
-  const rt = runtime(runtimeNameFor(key))
+  const isolated = slotAgentKey(key) && !!epicAgentOf(key).decomposed
+  if (isolated && (!factory("sandbox") || !factory("proof") || !budget)) throw Error("Для Flash нужны изоляция, доказательства и бюджет")
+  const rt = runtime(isolated ? "opencode" : runtimeNameFor(key))
   let mem = null; try { mem = await memInfo() } catch { /* монитора машины нет — без проверки памяти */ }
   if (mem && mem.freeCommitGB < 1.5) throw new Error(`мало памяти для агента: свободно ${mem.freeCommitGB.toFixed(1)} ГБ лимита выделения (нужно ~1,5)`)
   if (slotAgentKey(key)) makeRoom(key)
   const prevS = sessions()[key]
   // Пульт не подхватывает чужую сессию из папки репозитория: только свою запись в agents.json.
-  const latest = isDesk(key) ? null : slotHistory(rt.latestSession(cwd))
-  const sid = resume && !process.env.DASH_TEST_NO_RESUME ? (prevS && prevS.id) || (latest || {}).id || null : null // DASH_TEST_NO_RESUME — пробы не трогают настоящие сессии
+  const latest = isolated || isDesk(key) ? null : slotHistory(rt.latestSession(cwd))
+  const sid = !isolated && resume && !process.env.DASH_TEST_NO_RESUME ? (prevS && prevS.id) || (latest || {}).id || null : null // DASH_TEST_NO_RESUME — пробы не трогают настоящие сессии
   const wave = waveOfAgent(key)
   const hidden = wave && !DRY && factory("proof") ? await protect(DATA,cwd,true) :
     slotAgentKey(key) && !DRY && factory("sandbox") ? await protectedPaths(cwd) : []
-  if (slotAgentKey(key) && factory("sandbox") && rt.name !== "codex") throw Error("Строгая песочница слота поддерживает только Codex")
+  if (!isolated && slotAgentKey(key) && factory("sandbox") && rt.name !== "codex") throw Error("Строгая песочница слота поддерживает только Codex")
   const pinned = !!(model || slotModel(key) || epicModelOf(key) || process.env.DASH_TEST_MODEL)
   let pool = []
   if (wave && feature("route") && !sid && !model && !slotModel(key) && !epicModelOf(key) && !process.env.DASH_TEST_MODEL) {
@@ -1181,6 +1202,7 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
     } catch (e) { console.error("Маршрут модели:",e.message) }
   }
   model = modelFor(key, model)
+  if (isolated && model!==FLASH) throw Error("Для этой задачи нужен Flash через OpenCode Go")
   if (factory("routing") && !DRY && rt.name === "codex" && (wave || isOrch(key))) {
     const role = wave ? "slot" : "orch"
     const wanted = model, row = await probe()
@@ -1253,7 +1275,37 @@ async function launchAgent(key, { resume = false, model = "", discussion = false
     const options = roleOpts(key)
     a.fencedRead = !!(options.readOnly && slotAgentKey(key) && factory("sandbox"))
     const usageTotal = sid && prevS?.id === sid ? prevS.usageTotal : undefined
-    a.rt = rt.start({ monitorBudget:!!budget, usageTotal, cwd, model, resume:sid, systemPrompt:agentSystemPrompt(key), ...options, ...limits, env:proxyEnv() },
+    if (isolated) {
+      if (options.readOnly || !wave) throw Error("Нужен рабочий слот с активной волной")
+      a.rt = flashSlot({
+        room({epic,wave}) {
+          return repairChars(budget?.status(epic.id,wave).repairAvailable)
+        },
+        context() {
+          const t=treeByKey(key), wave=waveOfAgent(key)
+          const {planFileOf,wagonPlanFile}=late("stations.mjs",["planFileOf","wagonPlanFile"])
+          const planFile=t.train ? wagonPlanFile(t,wave) : planFileOf({...t,wave})
+          return {root:cwd,key,wave,planFile,project:PROJECT,epic:loadEpics().epics.find(e=>e.id===epicOfKey(key))}
+        },
+        active:w=>!a.stopping && !a.dead && agents.get(key)===a && a.operation?.row.state==="sent" &&
+          a.operation.row.wave===w && !pauseRefusalFor(key,"Flash") && pending(DATA,key)?.attempt===a.operation.row.attempt,
+        renew(chars,error,format) {
+          const op=a.operation.row, old=a.tokenHold
+          if (!old || a.model!==FLASH) throw Error("Нет резерва Flash")
+          old.finish("opencode",format?.usage,format ? undefined : {basis:"flash-interrupted"})
+          a.tokenHold=null
+          const info={wave:op.wave,attempt:op.attempt}
+          logEvent(format ? "flash.format.failed" : "flash.interrupted",{key,...info,reserved:old.amount,why:error.message,usage:format?.usage})
+          a.tokenHold=reserveBudget(key,op.wave,"turn",chars,0,false,FLASH,"",op.kind==="results",
+            op.attempt+"-retry-"+old.id,a.turnReason==="wagon",undefined,"opencode",format && old.id)
+          logEvent(format ? "flash.format.retry" : "flash.retry",{key,...info,reservation:a.tokenHold.id,round:format?.round})
+          const text=format ? "Flash исправляет формат ответа. Повтор "+format.round+" из 2. "+error.message :
+            "OpenCode Go оборвался. Резерв учтён. Повторяю один раз."
+          push(a,{id:"flash-retry-"+a.rev,t:"status",text})
+        },
+        emit:ev=>onAgentMsg(a,ev)
+      })
+    } else a.rt = rt.start({ monitorBudget:!!budget, usageTotal, cwd, model, resume:sid, systemPrompt:agentSystemPrompt(key), ...options, ...limits, env:proxyEnv() },
       { spawn:slotAgentKey(key) ? fenced(spawn,{cwd,key,hidden,agent:true,data:DATA,readOnly:options.readOnly},logEvent) : spawn,
         kill:killTree, onEvent:ev => onAgentMsg(a,ev) })
     a.proc = a.rt.proc || null
@@ -1307,7 +1359,8 @@ export async function ensureAgent(key, model = "", discussion = false, clean = f
   if (DRY) throw new Error("сухой режим: агенты не запускаются")
   let a = agents.get(key)
   if (a && !a.dead) return a
-  const hadSession = !clean && (!!sessions()[key] || (!isDesk(key) && !!latestSession(agentCwd(key))))
+  const hadSession = !clean && !(slotAgentKey(key) && epicAgentOf(key).decomposed) &&
+    (!!sessions()[key] || (!isDesk(key) && !!latestSession(agentCwd(key))))
   a = await startAgent(key, { resume: hadSession, model, discussion })
   if (hadSession && !process.env.DASH_TEST_NO_RESUME) {
     // Codex сам отличает занятую беседу от отсутствующей. При занятой не теряем контекст.
@@ -1497,25 +1550,44 @@ export function agentActivity(a) {
 }
 
 /** Состояние агента для страницы (/api/state): без ленты и без процесса — только то, что рисует карточка. */
+// Незакрытый ход нельзя считать простоем, в том числе после перезапуска.
+export function operationHold(key) {
+  if (DRY || !key || !feature("attempts") || !slotAgentKey(key)) return ""
+  const a=agents.get(key)
+  if (a && !a.dead && (a.busy || a.switching)) return ""
+  if (pending(DATA,key)) return "Исход хода не подтверждён. Сверьте процесс агента и изменения в папке слота перед повтором."
+  const stop=agentSession(key)?.formatStop
+  return stop && stop.wave===waveOfAgent(key) ?
+    "Автоповтор Flash остановлен. "+stop.why+". Проверьте ответ в чате слота и уточните задание." : ""
+}
+
 export const agentPublic = (key) => {
   const a = agents.get(key),
     cwd = agentCwd(key),
     last = cwd ? sessions()[key] || (isDesk(key) ? null : latestSession(cwd)) : null,
     live = !!a && !a.dead
   const committing = live && a.busy && !!a.commitUntil && a.commitUntil > Date.now()
+  const isolated=slotAgentKey(key) && !!epicAgentOf(key).decomposed
+  const provider=live ? a.runtimeName : isolated ? "opencode" : runtimeNameFor(key)
+  const selected=live ? a.model : isolated ? FLASH : modelFor(key)
   let caps = null
   try {
-    caps = runtime().caps
+    caps = runtime(provider).caps
   } catch {
     /* рантайм не настроен */
   }
   return {
     running: live,
+    operationHold: operationHold(key),
     quotaResetAt: last?.pausedTurn?.resetAt || limitUntil(a?.limitWindows) || null,
     busy: live && a.busy,
+    fixingGuards: !!(live && a.busy && a.turnKind === "results" && a.turnResultJobs?.length &&
+      jobList().some(j => j.tree===key && j.status==="fail" && a.turnResultJobs.includes(j.id) && PROJECT.stations.guards.includes(j.task))),
     fixingReview: !!(live && a.busy && a.turnKind === "results" && a.turnFindingIds?.length),
+    reviewBlock: live && !a.busy ? a.reviewBlock : undefined,
     pending: live ? a.pending.size : 0,
     model: a ? a.model : "",
+    route: {runtime:provider,model:selected,locked:isolated},
     rev: a ? a.rev : 0,
     hasLast: !!last,
     lastAt: last ? last.at : null,
@@ -1685,13 +1757,13 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   const wave = waveOfAgent(a.key)
   // Прямой чат сохраняет сессию и оставляет накопленные материалы следующему автоматическому ходу.
   const direct = kind === "owner" && opt.owner && !opt.by
-  if (opt.discussion && direct && a.runtimeName === "codex" && runtime("codex").caps.permissionHook) {
+  if (opt.discussion && direct && (a.rt?.prepare || a.runtimeName === "codex" && runtime("codex").caps.permissionHook)) {
     if (a.busy || a.switching) throw Error("Дождитесь завершения хода слота")
     kind = "discussion"
   }
   if (wave) { diskGate(DATA); diskGate(a.cwd) }
   let attachedPlan = ""
-  if (!direct && kind !== "discussion" && wave && factory("sandbox") && !DRY && !opt.reserveOp) {
+  if (!a.rt?.prepare && !direct && kind !== "discussion" && wave && factory("sandbox") && !DRY && !opt.reserveOp) {
     const t = treeByKey(a.key)
     const { planFileOf, wagonPlanFile } = late("stations.mjs", ["planFileOf","wagonPlanFile"])
     const file = trainWaveOf(a.key) ? wagonPlanFile(t,wave) : planFileOf({...t,wave})
@@ -1746,9 +1818,20 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   const by = opt.by !== undefined ? opt.by : opt.owner ? "auto-owner" : ""
   try {
     if (budget && a.resumed && !a.contextBefore) throw Error("Нет размера продолженной сессии, нужен чистый контекст")
-    a.tokenHold = reserveBudget(a.key,a.turnWave || a.targetWave,isOrch(a.key) ? "orch":"turn",msg.length,a.contextBefore,false,"","",kind==="results",opt.operationId,opt.reason==="wagon")
+    let chars=msg.length
+    if (a.rt?.prepare) {
+      const feedback=opt.reason==="wagon" || kind==="fresh" ? "" : operationInput
+      a.reviewBlock=undefined
+      chars=a.rt.prepare(kind,feedback,opt.focus,opt.reviewCase,opt.formatRetry)
+      if (kind==="results") msg=feedback
+      a.contextBefore=0
+    }
+    a.tokenHold = reserveBudget(a.key,a.turnWave || a.targetWave,isOrch(a.key) ? "orch":"turn",chars,a.contextBefore,false,
+      a.model,"",kind==="results",opt.operationId,opt.reason==="wagon",undefined,a.runtimeName,opt.formatRetry?.prior)
   } catch (e) {
     Object.assign(a,previous)
+    if (e.code==="FLASH_REVIEW_SCOPE" && opt.resultJobs?.length)
+      a.reviewBlock={jobs:opt.resultJobs,reason:short(mask(e.message),350)}
     push(a,{id:"budget-"+a.rev,t:"status",bad:true,text:e.message})
     throw e
   }
@@ -1764,6 +1847,7 @@ export function deliver(a, msg, kind = "msg", opt = {}) {
   logEvent("agent.message", { key: a.key, kind, turnId: a.turnId, reason: a.turnReason, wave: a.targetWave || undefined,
     chars: msg.length, brief: brief(msg), ...(by ? { by } : {}) })
   push(a, { id: "u-" + a.rev, t: "user", text: msg, ...(opt.owner ? { owner: true } : {}), ...(by ? { by } : {}) })
+  if (opt.reviewCase) logEvent("review.delivery",{key:a.key,job:opt.reviewCase.job,turnId:a.turnId,ids:opt.findingIds,sources:opt.reviewCase.sources.map(x=>x.id)})
   a.preparedOnly = false
   a.turnKind = kind; a.busy = true
   // Агент слота должен знать, КТО с ним говорит: слово владельца из чата слота помечаем явно (оркестратор и диспетчерская

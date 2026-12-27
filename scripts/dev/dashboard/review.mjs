@@ -1,4 +1,6 @@
+import { supportingFacts, verifyDispute, confirmedDispute } from "./flash-dispute.mjs";
 import { exceptionMode } from "./orch-exception.mjs";
+import { epicPaused } from "./epic-pause.mjs";
 import { readScope } from "./plan-scope.mjs";
 import { stagingSlot } from "./settings.mjs";
 import { dependencyWait } from "./sync-rules.mjs";
@@ -8,7 +10,7 @@ import { probe, choose } from "./factory-health.mjs";
 import { factory, mask } from "../factory.mjs";
 import { returnedProof } from "./review-return.mjs";
 import { waitRegression } from "./regression-checkpoint.mjs";
-import { inspectWave, planGaps, proofNeeds, proofState, receipts, reviewReceipts } from "./evidence.mjs";
+import { inspectWave, planGaps, proofNeeds, proofState, receipts, reviewReceipts, reviewProof } from "./evidence.mjs";
 import { xray, summary, oversizeReason } from "./xray.mjs";
 import { prompt } from "../prompts.mjs";
 import { matchAny, PROJECT_HOOKS } from "./tasks.mjs";
@@ -23,6 +25,9 @@ import { snapshotDelta } from "./audit-delta.mjs";
 import { readEventJournalAsync } from "./event-journal.mjs";
 import { auditSession, expensiveResume, digest, fragments, followup, reviewRound, sessionKey } from "./review-session.mjs";
 import { earlyState } from "./early-checks.mjs";
+import { gatePassed,screenPacket,reviewDeltas,flashReviewText,flashCheckIds } from "./flash-review.mjs";
+import { runCheckedFlash } from "./flash-checkpoint.mjs";
+import { FLASH,ASTRA,flash,flashRetry } from "./flash.mjs";
 import { meter, paidCall, budget as tokenBudget } from "./service-usage.mjs";
 // review.mjs — независимое ревью правки слота перед вливом: разовый агент-ревьюер читает план и дифф и выносит вердикт
 // ЗА, ВОПРОСЫ или ПРОТИВ. Число кругов с вопросами ограничено; вердикт уходит агенту слота, упор в потолок — человеку.
@@ -46,22 +51,21 @@ import { codeFp, snapCache } from "./fingerprint.mjs";
 import { exists, git, waveOf } from "./git.mjs";
 import { addCard, ibId, inboxCards, saveInbox } from "./inbox.mjs";
 import { late, lateObject } from "./late.mjs";
-import { sendBatch } from "./relay.mjs";
 import { planFileOf, wagonPlanFile } from "./stations.mjs";
 
-const { enqueue, killTree } = late("runner.mjs", ["enqueue", "killTree"]);
+const { enqueue, killTree, flushRuns } = late("runner.mjs", ["enqueue", "killTree", "flushRuns"]);
 const { epicAgentOf } = late("agents.mjs", ["epicAgentOf"]);
 const procs = lateObject("runner.mjs", "procs");
 
 import { charge } from "./token-budget.mjs";
 import { reviewForecast } from "./review-forecast.mjs";
 import { firstReview } from "./review-focus.mjs";
-import { reviewPrompt } from "./prompt.mjs";
+import { flashReviewFeedback, reviewPrompt } from "./prompt.mjs";
 import { changedRoutes, runVisual, shotsDir, shotsSummary, shortVisualError, takeShots, visualPrompt } from "./visual.mjs";
 import { fallbackModel, runWithFallback } from "./balancer.mjs";
 import { reviewBudget, reviewRisky, reviewVerdict, secondOpinion, visualNeeded } from "./review-plan-rules.mjs";
 import { reviewCycle, cycleHint, collectionHint, changedExamples } from "./review-cycle.mjs";
-import { withPlanReply, unanswered, compactBlockers, referencedIds, reviewThreads, findingCards, evidenceFor, cardText, authorEvidence } from "./review-findings.mjs";
+import { openCards, withPlanReply, unanswered, compactBlockers, referencedIds, reviewThreads, findingCards, evidenceFor, cardText, authorEvidence } from "./review-findings.mjs";
 
 /** Обрыв по связи (код 255, ssh) — не вердикт: такой прогон ревьюера повторяем один раз, а не красим слот. */
 export const retryableSsh = (code, err) => code === 255 || /kex_exchange_identification|Connection reset by peer|ssh: connect|Broken pipe|banner exchange/i.test(String(err || ""));
@@ -92,6 +96,7 @@ export const REVIEW_MODELS = (key = "") => {
  * годится. Codex A без модели не пропускается: пустая модель — штатное умолчание CLI (PR #2).
  */
 export function configuredReviewers(epic, agent) {
+    if (epic.decomposed) return [{name:"A",model:ASTRA,rt:runtime("codex")}];
     const reviewers = [];
     for (const [role, name] of [["review", "A"], ["reviewB", "B"]]) {
         const baseRuntime = agent.runtimes?.[role] || agent.runtime;
@@ -207,11 +212,11 @@ function blocking(review) {
     return reviewThreads(review?.findings || []).filter(f => f.id && f.severity === "blocking" && f.status === "open");
 }
 
-export function unchecked(ids, votes, cards = []) {
+export function unchecked(ids, votes, cards = [], allowed) {
     // Строка «ПРОВЕРЕНО» может относиться только к одному из нескольких примеров.
     const contested = new Set(cards.filter(f => f.severity === "blocking" && f.status === "open")
         .flatMap(f => referencedIds(f.defect)));
-    return (ids || []).filter(id => contested.has(id) || !votes.length || !votes.every(v => v.verdict &&
+    return (ids || []).filter(id => (allowed && !allowed.has(id)) || contested.has(id) || !votes.length || !votes.every(v => v.verdict &&
         v.text.split("\n").some(s => s.trim().startsWith("ПРОВЕРЕНО " + id + " ") && s.trim().length > id.length + 15)));
 }
 
@@ -315,7 +320,7 @@ export function startReview(key, force = false, options = {}) {
     return q;
 }
 
-const reviewPreflightFailed = j => j.reviewPreflight ||
+const reviewPreflightFailed = j => j.reviewPreflight || j.flashCheckFailed ||
     /^✗ (?:За границами волны: |В правках найдены заглушки или возможные секреты)/.test(j.summary || "");
 
 // Сбой провайдера не относится к коду. Не переносим паузу со старого маршрута на новый.
@@ -337,6 +342,20 @@ export function reviewDelay(jobs, route, now = Date.now()) {
     return Math.max(0, (last.endedAt || 0) + pause * 60000 - now);
 }
 
+// Разрешаем новый независимый аудит после продвижения staging. Старый
+// вердикт не засчитывается. Историю замечаний и расход не сбрасываем.
+export async function advancedReviewBase(cwd, diff, job) {
+    const a=job?.audit;
+    if (!a || !job.reviewScope || !job.requiresFlash || job.cancelled || job.dry || job.force ||
+        !job.fpStart || job.fpStart!==job.fpEnd || reviewProof(job,job.reviewScope) ||
+        !a.votes.some(x=>x.role==="A" && x.runtime==="codex" && x.model===ASTRA && x.total===1) ||
+        a.id!==digest(JSON.stringify([job.reviewScope,a.base,a.content])) ||
+        !/^[a-f0-9]{64}$/.test(a.content) || !/^[a-f0-9]{40,64}$/.test(a.base) ||
+        !/^[a-f0-9]{40,64}$/.test(diff.base) || diff.common!==diff.base || diff.base===a.base) return false;
+    const current=await git(cwd,["merge-base","--all","staging","HEAD"]);
+    return current.ok && current.out===diff.base && (await git(cwd,["merge-base","--is-ancestor",a.base,diff.base])).ok;
+}
+
 export async function startReviewNow(key, force, { onIncomplete } = {}) {
     const slotTree = treeByKey(key);
     const t = slotTree?.train ? { ...slotTree, wagon: trainWaveOf(key) } : slotTree && { ...slotTree, wave: waveOf(slotTree.plannedBranch || "") };
@@ -347,6 +366,11 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
     const dup = jobList().find((j) => j.tree === key && j.task === "review" && ["queued", "waiting", "running"].includes(j.status));
     if (dup)
         return dup;
+    const limited = !!epicAgentOf(key).decomposed;
+    if (limited) {
+        if (!tokenBudget || !factory("proof") || !factory("sandbox")) throw Error("Нужны бюджет, доказательства и изоляция");
+        force = false;
+    }
     const state = snapNow()?.trees.find(x => x.key === key);
     const waiting = dependencyWait({...t,deps:state?.deps});
     if (waiting) throw Error(waiting);
@@ -367,7 +391,7 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
     }
     // Предпроверка без запуска модели: если ревью только что умерло из-за маршрута (нет ключа/профиля), новое
     // повторит ту же ошибку. Ждём починки маршрута, а не плодим провалы каждые полчаса.
-    const reviewers = REVIEW_MODELS(key);
+    const reviewers = limited ? configuredReviewers({decomposed:true},PROJECT.agent) : REVIEW_MODELS(key);
     const reviewRoute = JSON.stringify(reviewers.map(r => [r.name, r.rt.name, r.model]));
     {
         const ag = agents.get(key);
@@ -375,6 +399,7 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
             throw new Error(t.tag + ": агент сейчас правит код — ревью на меняющемся коде бесполезно, оно запустится автопоездом после его хода");
     }
     const planPath = () => t.train ? wagonPlanFile(t, t.wagon) : planFileOf(t);
+    if (limited && !planPath()) throw Error("План задачи не найден");
     const scope = await reviewScope(t, planPath());
     const auditing = feature("audit");
     if (auditing && factory("proof") && planPath()) {
@@ -389,12 +414,14 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
         if (missing.length) {
             subject.replyJob = last.id;
             subject.replyIds = missing.map(f=>f.id);
+            subject.replyCards = missing;
             const priorReturn = returnedProof(DATA,subject);
             if (priorReturn) throw Error("После возврата нет ответа по " + subject.replyIds.join(", "));
             const block = compactBlockers(missing.map(f=>({...f,related:[],defect:f.defect || f.body || "Проверь место"})),
                 Math.max(2100,missing.reduce((n,f)=>n+f.id.length+String(f.file).length+180,0)));
             if (!block) throw Error("Не удалось собрать пропущенные пункты " + subject.replyIds.join(", "));
-            gaps.unshift("Заверши правки. В блоке text по строке на ID: <id> ИСПРАВЛЕНО: место и проверка, <id> ВОЗРАЖЕНИЕ: доказательство или <id> ОТКРЫТО: причина.\n"+block);
+            gaps.unshift(limited ? flashReviewFeedback(block,[last]) :
+                "Заверши правки. В блоке text по строке на ID: <id> ИСПРАВЛЕНО: место и проверка, <id> ВОЗРАЖЕНИЕ: доказательство или <id> ОТКРЫТО: причина.\n"+block);
         }
         if (gaps.length) {
             if (!onIncomplete) throw Error("До ревью исправьте: "+mask(gaps.join("; ")).slice(0,1200));
@@ -409,10 +436,13 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
     if (delay > 0)
         throw new Error("нет ответа ревьюеров, повтор через " + Math.ceil(delay / 60000) + " мин");
 
+    let arbitration;
     {
         const fp = await codeFp(t.path, true), last = [...jobList()].reverse().find((j) => belongsToWave(j, t) && ["ok", "fail"].includes(j.status) && j.review);
-        if (last && last.reviewScope === scope && last.review?.verdict &&
-            (!auditing || (last.audit?.complete && last.audit.content === await liveId(t.path))) && sameDocs(last, docs) && last.fpStart === last.fpEnd && last.fpEnd === fp)
+        if (limited && confirmedDispute(last) && last.reviewScope===scope && last.fpEnd===fp && sameDocs(last,docs))
+            arbitration=verifyDispute(last,state,PROJECT_HOOKS.reviewReferences);
+        if (!arbitration && last && last.reviewScope === scope && last.review?.verdict &&
+            (!auditing || ((last.audit?.complete || last.flashOnly) && last.audit.content === await liveId(t.path))) && sameDocs(last, docs) && last.fpStart === last.fpEnd && last.fpEnd === fp)
             throw new Error(
                 t.tag +
                     ": ревью на этом коде уже есть (вердикт " +
@@ -430,17 +460,20 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
     const diff = await reviewDiff(t.path, { wave: t.wagon || "" });
     if (!diff) throw new Error("Не удалось собрать дифф для ревью");
     const ctx = reviewContext({ ...t, fp: reviewedFp }, br, diff.foreign);
+    if (arbitration) {
+        if (!ctx.ids.length || openCards([jobList().find(j=>j.id===arbitration.job)]).some(c=>!ctx.ids.includes(c.id))) throw Error("Не все спорные пункты в задании Astra");
+        ctx.prev+="\n"+prompt("flash-arbitration",{packet:mask(JSON.stringify({reply:arbitration.report,sources:arbitration.sources}))});
+    }
     const fullPrompt = reviewPrompt({ br, plan: ctx.plan, prev: ctx.prev, diff });
     const parts = diff?.parts || [];
     const report = short(authorReply(t).reply || "", 1200);
     const prior = jobList().findLast(j => belongsToWave(j, t) && j.review?.verdict && !j.cancelled);
-    const who = "ревьюер" + (reviewers.length > 1 ? "ы (" + reviewers.map((r) => r.name + " " + r.model).join(", ") + ")" : reviewers[0] && reviewers[0].model ? " " + reviewers[0].model : "");
     logEvent("review.start", { tree: key, force: !!force });
     // Ревьюер — разовый запуск рантайма: дерево только на чтение, из оболочки — только просмотр истории git.
     // Его ответ пишется в лог прогона, вердикт оттуда достаёт parseReview. Вывод рантайма (stderr) — только когда он
     // объясняет провал: у DSH там поток рассуждений, и в удачном прогоне он забивает лог (тысячи строк) и подсовывает
     // разбору собственные «ВЕРДИКТ:» из черновика — вердикт и замечания тогда берутся не из ответа.
-    const step = { cwd: t.path, show: "разовый агент (" + who + ", только чтение)", js: async (write, job) => {
+    const step = { cwd: t.path, show: "разовый агент (ревью, только чтение)", js: async (write, job) => {
             job.reviewPreflight = true;
             job.preflightSession = preflightSession;
             job.preflightScope = scope;
@@ -450,6 +483,7 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
             if (await reviewScope(t, planPath()) !== scope) throw Error("План или база изменились в очереди ревью");
             let frozen, source = "", scan = "", references = "", projectReferences = "", focus, proofInputs, deltaPromise, usagePromise;
             const strict = factory("proof");
+            let checks=[],auditFiles=[];
             const packets = [...parts];
             if (auditing) {
                 const files = await changedFiles(t.path,diff.base);
@@ -457,6 +491,7 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
                 const policy = slotPolicy(t);
                 const deny = [...policy.deny.edit,...policy.editDeny,...(policy.deny.read || [])].map(g => g.replace(/^\//,""));
                 scopeCheck(planPath() ? fs.readFileSync(planPath(),"utf8") : "",t.wagon || t.wave,files,deny);
+                auditFiles=files;
                 if (strict && !planPath()) throw Error("Для строгой проверки нужен план");
                 const plan = planPath() ? fs.readFileSync(planPath(),"utf8") : "";
                 if (exceptionMode()) job.exceptionScope=readScope(plan,t.wagon || t.wave)?.allowed;
@@ -474,6 +509,7 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
                     const subject = {...t,...current};
                     receipts(key,jobList(),[...proofNeeds(plan,subject),...inspected.links],frozen.content,readLog,t.wagon || t.wave,proofInputs);
                     const records = reviewReceipts(subject,plan,inspected.links,jobList(),frozen.content,readLog,proofInputs);
+                    checks=records;
                     scan += "\n\n" + prompt("review-receipts",{
                         records:mask(JSON.stringify(records)), phase:"после тестов",
                     });
@@ -506,7 +542,6 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
                 }
                 job.audit = {strict,scan:analysis,base:diff.base,content:frozen.content,proofInputs,id:frozen.id,complete:false,progress:{}};
             }
-            delete job.reviewPreflight;
             job.recheckIds = ctx.ids;
             job.reviewCards = ctx.findings;
             job.reviewCycle = ctx.cycle;
@@ -515,6 +550,33 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
             job.reviewScope = scope;
             const list = reviewers.length ? reviewers : [{ name: "A", model: "", rt: runtimeFor("review") }];
             const answers = [], stderrNotes = [];
+            // Сверяем обе базы до первого платного вызова. Сессия модели для
+            // повторной проверки не нужна, историю целиком не перечитываем.
+            let repeats={};
+            if (limited) {
+                try {
+                    repeats=await reviewDeltas(jobList().filter(j=>belongsToWave(j,t) && j.epic===t.epic),
+                        {frozen,base:diff.base,scope,arbitration,files:auditFiles,reviewCards:ctx.findings,targets:tokenBudget.status(t.epic,job.reviewWave).review?.targets,
+                            newBase:approved=>advancedReviewBase(t.path,diff,approved)});
+                } catch (e) {
+                    if (e.reviewBaseError) job.reviewBaseError=e.reviewBaseError;
+                    throw e;
+                }
+                if (repeats.newBaseAfter) {
+                    job.reviewNewBaseAfter=repeats.newBaseAfter;
+                    logEvent("review.new-base",{tree:key,id:job.id,wave:job.reviewWave,previous:repeats.newBaseAfter,base:diff.base});
+                }
+            }
+            const repeat = repeats.astra;
+            if (repeat) {
+                const paths=deltaRuleFiles(repeat.patch);
+                const rules=paths ? snapshotRules(frozen.dir,paths,true)+projectReferences : references;
+                const phase=prompt("review-clean",{vote:repeat.vote})+(repeat.replan ? "\n"+prompt("review-replan") : "");
+                const text=reviewPrompt({br,plan:ctx.plan,prev:ctx.prev,correction:!repeat.replan,
+                    references:rules,phase,diff:{what:"с предыдущим снимком Astra "+repeat.id,patch:repeat.patch}})+"\n"+scan;
+                repeat.text=factory("redact") ? mask(text) : text;
+            }
+            delete job.reviewPreflight;
             const { size = 0, risky = true, routes = [], truncated = false, untracked = 0 } = diff || {};
             const budget = reviewBudget(strict || auditing && risky ? Math.max(size,8000) : size);
             let firstVerdict = "";
@@ -522,6 +584,70 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
             if (auditing) Object.assign(job.reviewPlan,{sentSize:packets.reduce((n,x) => n+x.block.length,0),truncated:false});
             job.reviewPlan.required = (risky || ctx.ids.length ? list : list.slice(0,1)).map(rv => rv.name);
             logEvent("review.plan", { tree: key, id: job.id, wave: t.wagon || t.wave, ...job.reviewPlan });
+            if (arbitration) {
+                if (!limited || !strict || !frozen || frozen.id!==arbitration.snapshot || prior?.id!==arbitration.job ||
+                    !confirmedDispute(prior) || prior.flashDispute.repair!==arbitration.repair) throw Error("Сменился предмет разбора Astra");
+                const current=verifyDispute(prior,state,PROJECT_HOOKS.reviewReferences);
+                if (current?.evidence!==arbitration.evidence) throw Error("Изменились материалы спора");
+                job.flashReservation=arbitration.screen;
+                job.arbitration=arbitration;
+                job.flashGate={model:FLASH,status:"disputed",snapshot:frozen.id,scope};
+                job.summary="Разбор возражений и финальное ревью Astra";
+                logEvent("review.arbitration",{tree:key,id:job.id,previous:prior.id,wave:job.reviewWave,ids:ctx.ids});
+            } else if (limited) {
+                job.requiresFlash=true;
+                if (!frozen || !strict) throw Error("Для Flash требуется проверенный снимок");
+                const wave=job.reviewWave, controller=new AbortController();
+                const cancelled=()=>job.cancelled || job.status!=="running" || epicPaused(t.epic);
+                const timer=setInterval(()=>{ if (cancelled()) controller.abort(); },500);
+                try {
+                    const files=await changedFiles(t.path,diff.base);
+                    if (cancelled() || files.some(privateFile)) throw Error("Проверка Flash отменена");
+                    if (JSON.stringify(files)!==JSON.stringify(auditFiles)) throw Error("Список файлов изменился при подготовке ревью Flash");
+                    job.summary=repeats.flash ? "Повтор Flash по изменениям после "+repeats.flash.id : "Первое ревью — Flash";
+                    const sources=supportingFacts(PROJECT_HOOKS.reviewReferences,t.path,files);
+                    const {input,fullChars}=screenPacket({files,plan:ctx.plan,packets,previous:ctx.prev,checks,sources,repeat:repeats.flash,reviewCards:ctx.findings});
+                    const policy=digest(JSON.stringify(slotPolicy(t)));
+                    const signal=controller.signal;
+                    const result=await runCheckedFlash({job,budget:tokenBudget,files,input,cancelled,
+                        subject:[br,frozen.id,frozen.content,diff.base,scope,docs,policy],
+                        previous:jobList().findLast(j=>j.id!==job.id && belongsToWave(j,t) && j.epic===t.epic),
+                        onResume:from=>logEvent("review.flash.verify",{tree:key,id:job.id,wave,from}),
+                        run:store=>flashRetry(()=>paidCall(async opts=>{
+                            const r=await flash(opts.prompt,signal);
+                            let screenReceipt;
+                            try { screenReceipt=store(r.text); }
+                            finally { opts.onUsage({runtime:"opencode",model:FLASH,usage:r.usage,ok:true,screenReceipt}); }
+                        },{prompt:input,model:FLASH,onUsage:meter(key,"review-flash",wave,job.id)},key,wave,"screen",id=>{
+                            job.flashReservation=id;
+                            flushRuns();
+                            logEvent("review.flash.request",{tree:key,id:job.id,wave,model:FLASH,mode:repeats.flash ? "delta" : "full",
+                                previous:repeats.flash?.id,patchChars:repeats.flash?.patch.length,chars:input.length,fullChars,open:ctx.ids.length});
+                        }),signal,async error=>{
+                            if (cancelled() || await liveId(t.path)!==frozen.content || await reviewScope(t,planPath())!==scope ||
+                                (t.train && trainWaveOf(key)!==wave) || cancelled()) throw Error("Повтор Flash отменён");
+                            logEvent("review.flash.interrupted",{tree:key,id:job.id,wave,why:error.message});
+                        }),
+                        verify:async()=>{
+                            await verifyCopy(frozen);
+                            await protect(DATA,t.path);
+                            if (await liveId(t.path)!==frozen.content || await reviewScope(t,planPath())!==scope ||
+                                await reviewDocs(t.path)!==docs || (await git(t.path,["branch","--show-current"])).out!==br ||
+                                (t.train && trainWaveOf(key)!==wave) || digest(JSON.stringify(slotPolicy(treeByKey(key))))!==policy)
+                                throw Error("Снимок или права изменились во время ревью Flash");
+                        }});
+                    job.flashGate={model:FLASH,status:result.status,snapshot:frozen.id,scope};
+                    logEvent("review.flash",{tree:key,id:job.id,wave,status:result.status,findings:result.findings.length});
+                    write((repeats.flash ? "Повтор Flash после "+repeats.flash.id : "Первое ревью Flash")+" — "+(result.status==="red" ? "возврат в слот" : "допуск к Astra")+"\n");
+                    if (result.status==="red") {
+                        job.flashOnly=true;
+                        job.reviewPlan.required=["F"];
+                        write(flashReviewText(result));
+                        return;
+                    }
+                    job.summary="Flash одобрил снимок. Финальное ревью Astra";
+                } finally { clearInterval(timer); }
+            }
             // Промежуточный статус: на 5-й минуте карточка говорит, что ревью идёт, а не молчит до таймаута.
             const tick = setInterval(() => {
                 if (job.status !== "running" || Date.now() - t0 > budget.timeoutMs + 60e3) {
@@ -544,7 +670,7 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
                 }
             })();
             // Малый дифф — быстрая модель, если роль reviewFast задана; иначе остаётся основная.
-            if (budget.fast && list.length) {
+            if (!limited && budget.fast && list.length) {
                 const fm = (epicAgent.models && epicAgent.models.reviewFast) || (PROJECT.agent.models && PROJECT.agent.models.reviewFast) || "";
                 if (fm && fm !== list[0].model) {
                     write("малый дифф: быстрая модель " + fm + " вместо " + list[0].model + "\n");
@@ -554,6 +680,7 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
             }
             // Пробный вызов каждой модели кворума: упавшую заменяем резервом роли и говорим об этом в вердикте (BL-0211).
             for (const rv of list) {
+                if (limited) continue;
                 const role = rv.name === "B" ? "reviewB" : "review";
                 if (factory("routing") && rv.rt.name === "codex") {
                     const wanted = rv.model, row = await probe();
@@ -592,6 +719,7 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
                 useDefault: rv.name === "A" && rv.rt.name === "codex",
                 epic: epicAgent,
                 run: async (m) => {
+                    if (limited && (m!==ASTRA || rv.rt.name!=="codex" || !frozen)) throw Error("Для ревью требуется Astra на снимке");
                     const slot = rv.name === "A" ? job.id : job.id + ":" + rv.name;
                     const session = frozen && auditSession(t,br,scope,strict,diff.base,rv,m,prior);
                     const identity = session?.key ?? sessionKey(t,br,scope,rv,m);
@@ -606,10 +734,10 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
                         ? {segmented:true,content:prior.audit.content,references:digest(references)} : null;
                     const candidate = frozen ? session.candidate || saved : prior?.reviewSessions?.[rv.name];
                     const mixed = diff?.foreign?.length && (frozen || candidate?.files?.some(p => diff.foreign.some(f => p.file.endsWith(" b/" + f))));
-                    const previous = !mixed && candidate && (frozen || candidate.key === identity) && br && br !== "HEAD" && diff && reviewedFp ? candidate : null;
+                    const previous = !repeats.newBaseAfter && !mixed && candidate && (frozen || candidate.key === identity) && br && br !== "HEAD" && diff && reviewedFp ? candidate : null;
                     const next = !frozen && previous && enabledSaving("delta") && followup(previous, parts, report, ctx.prev, REVIEW_DIFF_MAX, diff.loose);
                     let clean = requestedClean, forecast, measuredContext, freshCost = previous?.freshCost, predict = false;
-                    if (frozen && previous && !force && enabledSaving("delta") && enabledSaving("review-cost")) {
+                    if (!repeat && frozen && previous && !force && enabledSaving("delta") && enabledSaving("review-cost")) {
                         usagePromise ??= readEventJournalAsync(EVENTS_JSONL, 4000000).then(r => r.rows).catch(() => []);
                         // Проверяем перерасход продолжений по истории этой волны.
                         predict = rv.rt.name === "codex" && !previous.segmented;
@@ -618,7 +746,10 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
                         });
                     }
                     const run = (prompt, resume, isolated = false) => {
+                        if (limited && (job.cancelled || job.status!=="running" || !gatePassed(job))) throw Error("Нет зелёной проверки Flash");
+                        if (limited && job.reviewInvoked) throw Error("Один вызов на ревью");
                         return paidCall(runOnce,{
+                            screenId:arbitration ? {screen:arbitration.screen,repair:arbitration.repair} : job.flashReservation,
                             resume, reviewContext: forecast?.context, replan: !!session?.replan, captureSession: true, reviewIdentity: session?.profile || "",
                             onUsage: data => {
                                 measuredContext = data.accounting?.context;
@@ -638,12 +769,13 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
                             job.reviewReservation = reservation;
                             job.reviewInvoked = true;
                             logEvent("review.request",{tree:key,id:job.id,reviewer:rv.name,model:m,
-                                mode:isolated ? "clean" : resume ? "delta" : "full",chars:prompt.length,open:ctx.ids.length,
-                                replan:!!(resume && session?.replan),previousChars:ctx.prev?.length || 0,
+                                mode:repeat ? "delta" : isolated ? "clean" : resume ? "delta" : "full",chars:prompt.length,open:ctx.ids.length,
+                                previous:repeat?.id,patchChars:repeat?.patch.length,isolated,
+                                replan:!!(repeat?.replan || resume && session?.replan),previousChars:ctx.prev?.length || 0,
                                 planChars:resume && !session?.replan ? 0 : ctx.plan?.length || 0,scanChars:frozen ? scan.length : 0});
                         }).finally(() => procs.delete(slot));
                     };
-                    if (frozen) return audit({
+                    if (frozen) return audit({singleCall:limited,repeat,
                         clean, preferClean: () => forecast?.isolated,
                         previous: enabledSaving("delta") && prior?.audit?.complete && previous?.content === prior?.audit?.content &&
                             previous?.references === digest(references) && sameDocs(prior,prior.reviewDocs) ? previous : null,
@@ -767,7 +899,7 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
             const runtimeName = epicAgent.runtimes?.visual || baseVisual;
             const visualModel = epicAgent.models?.visual;
             const vModel = (typeof visualModel === "string" && visualModel.trim()) || (runtimeName === baseVisual && PROJECT.agent.models?.visual);
-            if (vModel && visualNeeded({ routes, firstVerdict })) {
+            if (!limited && vModel && visualNeeded({ routes, firstVerdict })) {
                 const shots = await takeShots(t.path, routes, shotsDir(job.id)).catch(() => []);
                 let vr = null;
                 if (shots.length) {
@@ -799,13 +931,16 @@ export async function startReviewNow(key, force, { onIncomplete } = {}) {
             if (stderrNotes.length)
                 write("── вывод рантайма (stderr) ──\n" + stderrNotes.join("\n") + "\n");
         } };
-    return enqueue({ treeKey: key, cwd: t.path, label: "Ревью: независимый " + who, taskId: "review", input: "", lane: "review", steps: [step],
-        extra: { auto: true, reviewRoute, reviewDocs: docs, ...(auditing ? {audit:{complete:false},reviewWave:t.wagon || t.wave} : {}) } });
+    return enqueue({ treeKey: key, cwd: t.path, label: "Независимое ревью", taskId: "review", input: "", lane: "review", steps: [step],
+        extra: { auto: true, ...(limited ? {requiresFlash:true} : {}), reviewRoute, reviewDocs: docs,
+            ...(state?.review?.preflightRetryAt && state.fp===reviewedFp && state.reviewScope===scope && state.reviewDocs===docs ?
+                {preflightRetryOf:state.review.jobId} : {}),
+            ...(auditing ? {audit:{complete:false},reviewWave:t.wagon || t.wave} : {}) } });
 }
 
 /** Ревьюер умер за первые секунды (нет профиля/ключа, обрыв) — это не вердикт и не «вопросы к коду». */
 export const reviewFastDeath = (j) => !!(j && j.task === "review" && j.status === "fail" && !j.review &&
-    !String(j.summary || "").includes("Бюджет токенов") && !reviewPreflightFailed(j) && (j.endedAt || 0) - (j.startedAt || 0) < 15e3);
+    !/Бюджет токенов|Лимит ревью|Лимит автора/.test(j.summary || "") && !reviewPreflightFailed(j) && (j.endedAt || 0) - (j.startedAt || 0) < 15e3);
 
 /** Повтор быстрой смерти: не чаще раза в 30 мин на дерево, чтобы не зациклиться на сломанном рантайме. */
 export const reviewFastRetry = new Map();
@@ -818,22 +953,39 @@ export function reviewFastRetryDue(tree, now = Date.now()) {
 }
 
 // Смена файлов или плана не обнуляет бюджет волны. Отказ до вызова модели бесплатен.
-export function reviewCapped(key, jobs = jobList(), t = {}, policy = tokenBudget?.config(t.epic)) {
-    const wave = {...t,key};
-    const at = policy?.reviewAfter?.[(t.wagon || t.wave || "").toUpperCase()];
-    const history = jobs.filter(j => belongsToWave(j,wave) && (j.review?.verdict || j.reviewInvoked));
-    // Точка возобновления фиксируется владельцем. Предыдущий вердикт и карточки остаются у reviewContext.
+export function reviewCapped(key, jobs = jobList(), t = {}, policy = tokenBudget?.config(t.epic), balance) {
+    const wave = {...t,key}, w=(t.wagon || t.wave || "").toUpperCase();
+    const at = policy?.reviewAfter?.[w], migrated=policy?.astraWaves?.includes(w);
+    const history=jobs.filter(j=>belongsToWave(j,wave) && (!j.epic || !t.epic || j.epic===t.epic) &&
+        !j.flashOnly && (!migrated || j.requiresFlash) && (j.review?.verdict || j.reviewInvoked));
     if (at) return history.at(-1)?.id !== at;
-    return history.length >= (policy?.reviewCalls?.[(t.wagon || t.wave || "").toUpperCase()] ?? 2);
+    const anchor=policy?.reviewRoundAfter?.[w];
+    const i=anchor ? history.findIndex(j=>j.reviewReservation===anchor && j.review?.verdict==="ВОПРОСЫ" && !j.cancelled) : -1;
+    if (anchor && i<0) return true;
+    const used=history.length-i-1, limit=policy?.reviewCalls?.[w] ?? 2;
+    if (used<Math.min(2,limit)) return false;
+    const shots=(balance ?? (w && tokenBudget?.status(t.epic,w)))?.review?.targets;
+    return used >= (shots?.astraLimit ?? (anchor ? Math.min(2,limit) : limit));
 }
 
 export function reviewStop(t, balance, jobs = jobList(), policy = tokenBudget?.config(t.epic)) {
     if (!t?.stages?.some(s => s.id === "review" && !s.done) || t.verdict?.merged || t.readOnly) return "";
+    if (balance?.unassigned) return "Сверьте провайдера старых записей бюджета";
+    if (balance?.flash?.epic?.unknown) return "Ревью ждёт сверки расхода Flash";
     if (balance?.error || balance?.epic?.unknown) return "Ревью ждёт сверки расхода";
     const r = balance?.review;
-    const capped = r?.capped || reviewCapped(t.key,jobs,t,policy);
+    if (r?.targets?.exhausted) return "Исчерпаны попытки "+r.targets.exhausted+
+        (t.reviewAttempt ? ". Добавьте попытку кнопкой «+» в слоте." : ". Проверьте последнее ревью и доступный бюджет.");
+    if (!r?.targets && r?.astra>=2) return "Два вызова Astra использованы. Разберите оставшиеся замечания вручную.";
+    const capped = r?.capped || reviewCapped(t.key,jobs,t,policy,balance);
+    if (!capped && t.review?.disputed && r && r.available>=r.need) return "";
+    if (!capped && t.review?.fresh && !t.review.reported && t.review.verdict && t.review.verdict!=="ЗА" && balance?.repair?.reason) return balance.repair.reason;
+    if (!capped && balance?.flash?.blocked && !t.review?.disputed && !r?.pendingScreen)
+        return "Недостаточно бюджета Flash для первого ревью. Не хватает "+Math.max(0,balance.flash.screen-balance.flash.available)+" токенов";
+    if (!capped && r?.available<r?.need && balance?.flash)
+        return "Недостаточно бюджета Codex на финальное ревью. Не хватает "+(r.need-r.available)+" токенов";
     if (!capped && !r?.blocked) return "";
-    const detail = r ? " Доступно "+r.available+", резерв "+r.need+"." : "";
+    const detail = r ? (balance.flash ? " Codex · доступно " : " Доступно ")+r.available+", резерв "+r.need+"." : "";
     const resume=capped && t.review?.jobId ? " Нужен допуск на одну перепроверку после "+t.review.jobId+"." : "";
     return (capped ? "Разрешённые вызовы ревью исчерпаны." : "Недостаточно бюджета ревью.") + detail + resume;
 }
@@ -867,47 +1019,6 @@ export function reviewEscalate(t) {
     }
 }
 
-export function autoSendReview(job, tries = 0) {
-    if ((!settings.autoTrain && !stagingSlot(settings,job.tree)) || job.reported || job.status !== "fail" || !job.review)
-        return;
-    {
-        const t = treeByKey(job.tree);
-        if (t && exists(t.path) && job.fpEnd && snapNow()) {
-            const st = snapNow().trees.find((x) => x.key === job.tree);
-            if (st && st.fp && st.fp !== job.fpEnd)
-                return;
-        }
-    }
-    if (jobList().some((j) => j !== job && j.tree === job.tree && j.task === "review" && (j.queuedAt || 0) > (job.queuedAt || 0)))
-        return;
-    if (stagingSlot(settings,job.tree) && tokenBudget) {
-        const tree = treeByKey(job.tree);
-        const b = tokenBudget.status(tree.epic,job.reviewWave || waveOf(tree.plannedBranch || ""));
-        if (b.review?.blocked || reviewCapped(job.tree,jobList(),{...tree,wave:job.reviewWave || waveOf(tree.plannedBranch || "")})) {
-            logEvent("review.no-retry",{tree:job.tree,id:job.id,available:b.review?.available,need:b.review?.need});
-            return;
-        }
-    }
-    const a = agents.get(job.tree), retry = () => {
-        if (tries < 90)
-            setTimeout(() => autoSendReview(job, tries + 1), 20000);
-    };
-    if (a && !a.dead && a.busy && !a.pinging)
-        return retry();
-    sendBatch(job.tree, [job.id], {automatic:true}).then((r) => {
-        if (r.code === 200) {
-            const x = agents.get(job.tree);
-            if (x)
-                push(x, { id: "rv-" + x.rev, t: "status", text: "Автопоезд: замечания ревьюера отданы агенту волны." });
-        }
-        else if (r.code === 409 && !r.body?.held)
-            retry();
-    }).catch((e) => {
-        console.error("ревью → агенту:", e.message);
-        retry();
-    });
-}
-
 export const REVIEW_NOTES_FILE = path.join(DATA, "review-notes.json");
 
 export function loadReviewNotes() {
@@ -933,7 +1044,11 @@ export function reviewToChat(job) {
 }
 
 export function parseReview(job) {
-    if (job.audit && (!job.audit.complete || job.cancelled || job.status !== "ok")) return;
+    if (job.requiresFlash && (job.flashOnly ? job.flashGate?.status!=="red" : !gatePassed(job))) {
+        if (job.status==="ok") job.status="fail";
+        return;
+    }
+    if (job.audit && ((!job.audit.complete && !job.flashOnly) || job.cancelled || job.status !== "ok")) return;
     // Разбор идёт только по ответу: блок вывода рантайма отрезаем, иначе «ВЕРДИКТ:» из рассуждений модели (в stderr)
     // перебивает настоящий, и в замечания слотам уходит черновик из мыслей, а не ревью.
     const log = readLog(job.id).replace(ANSI, "").split(/^── вывод рантайма \(stderr\) ──$/m)[0];
@@ -956,6 +1071,7 @@ export function parseReview(job) {
     })();
     const ms = [...q].filter((v) => v.verdict), uniq = [...new Set(ms.map((v) => v.verdict))];
     const absent = (job.reviewPlan?.required || []).filter(name => !ms.some(v => v.name === name));
+    if (job.flashOnly && (ms.length!==1 || ms[0].name!=="F" || ms[0].verdict!=="ВОПРОСЫ")) { job.status="fail"; return; }
     if (!ms.length || (absent.length && uniq.length === 1 && uniq[0] === "ЗА")) {
         job.status = job.cancelled ? "cancelled" : "fail";
         job.summary = "ревьюер не дал вердикта: " + (absent.join(", ") || job.summary || "");
@@ -966,7 +1082,8 @@ export function parseReview(job) {
     // а воздержание видно в голосах и в summary. Расхождение живых голосов по-прежнему уходит автору вопросами.
     const missing = q.filter((v) => !v.verdict && !v.skipped);
     const freshCards = findingCards(q, job);
-    const pending = unchecked(job.recheckIds, q.filter(v => !v.skipped), freshCards);
+    const allowed = job.flashOnly ? new Set(flashCheckIds(job.reviewCards)) : null;
+    const pending = unchecked(job.recheckIds, q.filter(v => !v.skipped), freshCards, allowed);
     // Незакрытый пункт блокирует одобрение, но не смягчает отказ.
     const verdict = uniq.length > 1 || (pending.length && uniq[0] === "ЗА") ? "ВОПРОСЫ" : uniq[0];
     const probe = (job.probeNotes || []).length ? "Модели кворума заменены после пробы: " + (job.probeNotes || []).join("; ") + "." : "";
@@ -1003,6 +1120,8 @@ export function parseReview(job) {
         }
     }
     job.status = verdict === "ЗА" ? "ok" : "fail";
+    if (verdict!=="ЗА" && job.requiresFlash && job.reviewReservation && job.reviewWave)
+        tokenBudget?.verdict(treeByKey(job.tree)?.epic,job.reviewWave,job.reviewReservation,"red");
     if (verdict === "ЗА" && job.reviewReservation && job.reviewWave) tokenBudget?.accepted(treeByKey(job.tree)?.epic,job.reviewWave,job.reviewReservation);
     if (verdict!=="ЗА" && job.reviewReservation && job.reviewWave && tokenBudget &&
         stagingSlot(settings,job.tree) && job.audit?.complete && job.audit.votes?.length===1 && enabledSaving("delta")) {

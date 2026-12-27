@@ -1,12 +1,13 @@
 import { engineerBusy } from "./orch-exception.mjs"
 import {priority} from "./efficiency.mjs";
 import { proofState } from "./evidence.mjs";
+import { stampCheck } from "./check-replay.mjs";
 import { childEnv, prepHelperEnv } from "../runtimes/child-env.mjs";
 import { createHash } from "node:crypto";
 import { fenced } from "./sandbox.mjs";
 import { protectedPaths, filesOf, privateFile } from "./audit-tree.mjs";
 import { protect } from "./audit-tree.mjs";
-import { factory, diskGate, safeLines, scrub } from "../factory.mjs";
+import { factory, diskGate, safeLines, scrub, mask } from "../factory.mjs";
 import { reviewDocs } from "./review-docs.mjs";
 // runner.mjs — очередь и запуск прогонов: дорожки и их пределы, выбор места (эта машина или удалённая через модуль
 // машин), службы этой машины перед прогоном (services.mjs), запуск шагов, разбор вывода, итог прогона, защита от дублей,
@@ -32,10 +33,11 @@ import { reviewDocs } from "./review-docs.mjs";
 // (agentHold); тяжёлые служебные прогоны (поезд) идут по одному (conflicted); при подготовке к перезапуску (drainState)
 // новые прогоны не стартуют, кроме дорожек ops и commit.
 import { drainReason } from "./status-scope.mjs";
+import { reviewCommand, reviewDisplay } from "./slot-history.mjs";
 import { MAIN, PROJECT, WT, fwd } from "../slots.mjs";
 import { canonInput, reviewRouteError, runGate } from "./loops.mjs";
 import { killTree as killTreeW, lowerPriority, spawn } from "./spawner.mjs";
-import { technicalRetry, restoreReason, restoreViaChain } from "./recovery-rules.mjs";
+import { checkOnly, scheduleTechnical, technicalRetry, restoreReason, restoreViaChain } from "./recovery-rules.mjs";
 import { classifyInfra, distGate, infraAdvice, preflight } from "./preflight.mjs";
 import fs from "node:fs";
 import { rewriteJsonl } from "./store.mjs";
@@ -44,11 +46,12 @@ import { S } from "./state.mjs";
 import { shardApi } from "./shard.mjs";
 import { localServices, usesServices } from "./services.mjs";
 import { inboxCards } from "./inbox.mjs";
-import { addJob, jobList, keepLastJobs, nextSeq } from "./jobs.mjs";
+import { addJob, jobList, keepLastJobs, nextSeq, withinRestoreWindow } from "./jobs.mjs";
 import { afterAcceptance, acceptAsk, acceptAutoRun, archiveStandReminders, remCheck, remJobDone } from "./accept.mjs";
-import { agents, push, recordRelay, slotOf } from "./agents.mjs";
-import { kickStalled, autoChain, autoTrain, autoTrainActive, manualChain, runTask } from "./autochain.mjs";
+import { agents, agentSession, push, recordRelay, slotOf } from "./agents.mjs";
+import { automaticHold, kickStalled, autoChain, autoTrain, autoTrainActive, autoTrainOffFor, manualChain, runTask } from "./autochain.mjs";
 import { afterMergeDone, afterMergeRuns } from "./after-merge.mjs";
+import { mergeEnabled } from "./auto-merge-rules.mjs";
 import { SPLIT_LANE, coordinatorStep, envPrefix, planSplit, procsEnv, recordTimes, splitCfg } from "./split.mjs";
 import { singleFailedCase } from "./case-retry.mjs";
 import { readLog, ANSI, DATA, DRY, FINAL, HERE, KEEP_JOBS, RUNS, RUNS_JSONL, jobNum, logEvent, logPath, settings } from "./config.mjs";
@@ -59,6 +62,7 @@ import { epicPaused } from "./epic-pause.mjs";
 import { TREES, epicOfKey, isOrch, trainWaveOf, treeByKey } from "./trees.mjs";
 import { repeatInfo } from "./check-scopes.mjs";
 import { checks, DIST_TASKS, TASK_AREA, buildAvailable, buildStampOf, codeFp, setBuildStamp } from "./fingerprint.mjs";
+import { ensurePackages, packageCheck, packageReadiness } from "./build-packages.mjs";
 import { exists, git, waveOf, withGitPriority } from "./git.mjs";
 import { markTrain, saveTrain, trainFinished, trainNow } from "./pipeline.mjs";
 import {
@@ -77,8 +81,8 @@ import {
     stagingRedCard,
     stagingRedClear,
 } from "./regress.mjs";
-import { afterBuild, queueResult } from "./relay.mjs";
-import { autoSendReview, parseReview, reviewFastDeath, reviewFastRetryDue, reviewToChat } from "./review.mjs";
+import { afterBuild, queueResult, resultCard, retryDeferredResults } from "./relay.mjs";
+import { parseReview, reviewFastDeath, reviewFastRetryDue, reviewToChat } from "./review.mjs";
 import { importReviewFindings } from "./annot.mjs";
 import { kick, markMergedNow, rebuildFresh, rebuildMerged, rebuildOne, snapNow, touchSnap } from "./snapshot.mjs";
 import { bumpVer } from "./events.mjs";
@@ -229,41 +233,28 @@ const localBusy = () => Object.entries(running).filter(([l]) => isProjectLane(l)
 export const laneMax = (lane) => laneCap(lane, availMem() / 2 ** 30) ?? LANE_MAX[lane] ?? LOCAL.workers;
 const laneFree = (lane) => (isProjectLane(lane) ? localServes(lane) && localBusy() < LOCAL.workers : running[lane] < laneMax(lane));
 
-/**
- * Дописать в runs.jsonl изменившиеся прогоны и обрезать память до KEEP_JOBS последних. sync — при остановке сервера:
- * асинхронная запись могла бы не успеть до выхода процесса.
- */
-export function flushRuns(sync = false) {
-    if (DRY)
-        return;
-    const out = [];
+// Пакеты пишутся строго по порядку. Асинхронная дозапись старого состояния
+// могла завершиться после срочной и при старте затереть ожидающий отчёт.
+export function flushRuns() {
+    if (DRY) return;
+    const changed = new Map();
     for (const j of jobList()) {
-        const s = JSON.stringify(factory("redact") ? scrub(j) : j);
-        if (runsSeen.get(j.id) !== s) {
-            runsSeen.set(j.id, s);
-            out.push(s);
-        }
+        const line = JSON.stringify(factory("redact") ? scrub(j) : j);
+        if (runsSeen.get(j.id) !== line) changed.set(j.id,line);
     }
-    if (jobList().length > KEEP_JOBS) {
-        for (const j of jobList().slice(0, jobList().length - KEEP_JOBS))
-            runsSeen.delete(j.id);
-        keepLastJobs(KEEP_JOBS);
-    }
-    if (!out.length)
-        return;
-    if (sync) {
+    if (changed.size) {
         try {
-            fs.appendFileSync(RUNS_JSONL, out.join("\n") + "\n");
-        }
-        catch (e) {
+            fs.appendFileSync(RUNS_JSONL, [...changed.values()].join("\n") + "\n");
+        } catch (e) {
+            // До успешной записи держим старую отметку и не вырезаем прогоны.
             console.error("журнал прогонов:", e.message);
+            clearTimeout(S.saveTimer);
+            S.saveTimer = setTimeout(flushRuns,5000).unref();
+            return;
         }
+        for (const [id,line] of changed) runsSeen.set(id,line);
     }
-    else
-        fs.appendFile(RUNS_JSONL, out.join("\n") + "\n", (e) => {
-            if (e)
-                console.error("журнал прогонов:", e.message);
-        });
+    keepLastJobs(KEEP_JOBS,inboxCards(),runsSeen);
 }
 
 // Отметить изменение прогонов: страница узнаёт сразу (версия «jobs»), запись в журнал — пачкой через 200 мс.
@@ -286,15 +277,15 @@ export const killJobProcs = (id) => {
 };
 
 /** Запуск шага: строка — в оболочку; команда с аргументами — без оболочки (на Windows пускатель .cmd — через bash, tasks.mjs launchOf). */
-export async function spawnStep(job, step, write) {
+export async function spawnStep(job, step, write, candidate = null) {
     let run = spawn;
-    if (factory("sandbox") && (TASKS[job.task] || job.task === "build") && treeByKey(job.tree)?.kind === "slot") {
+    if (factory("sandbox") && (candidate || (TASKS[job.task] || job.task === "build") && treeByKey(job.tree)?.kind === "slot")) {
         try {
-            const cwd = treeByKey(job.tree).path;
+            const cwd = candidate?.cwd || treeByKey(job.tree).path;
             const relative = path.relative(fs.realpathSync(cwd),fs.realpathSync(step.cwd));
             if (relative.startsWith("..") || path.isAbsolute(relative)) throw Error("Шаг выходит за пределы слота");
-            const hidden = await protectedPaths(cwd);
-            run = fenced(spawn,{cwd,key:job.tree,hidden,data:DATA,task:job.task},logEvent);
+            const hidden = candidate?.hidden || await protectedPaths(cwd);
+            run = fenced(spawn,{cwd,key:candidate?.key || job.tree,hidden,data:DATA,task:candidate?.task || job.task,candidate},logEvent);
         } catch (e) { write(e.message+"\n"); return 127; }
     }
     return new Promise((resolve) => {
@@ -569,6 +560,11 @@ export const conflicted = (j) => HEAVY.has(j.task) && jobList().some((x) => x !=
 // сейчас поменяется. Держится только этот слот; «всё равно» (force) снимает.
 export const HOLD_FREE = new Set(["slot-up"]);
 export function agentHold(j) {
+    if (j.requiresBuild && jobList().some(x => x.id === j.requiresBuild && !FINAL.includes(x.status)))
+        return "ждёт сборку " + j.requiresBuild;
+    // Сборка заменяет файлы dist. Даже принудительная проверка не должна читать их в этот момент.
+    if (packageCheck(j.task) && jobList().some(x => x !== j && x.tree === j.tree && !x.splitParent && x.picked && !FINAL.includes(x.status) &&
+        (x.task === "build" || j.task === "build" && packageCheck(x.task)))) return "ждёт завершения сборки или проверки этого слота";
     if (j.force || HOLD_FREE.has(j.task) || /^orchestrator/.test(j.tree))
         return "";
     const a = agents.get(j.tree), tag = (treeByKey(j.tree) || {}).tag || j.tree;
@@ -643,8 +639,9 @@ export function queueView() {
 
 // Дорожки, которые идут и при подготовке к перезапуску: влив, выкат и коммит, начатые владельцем, не должны зависнуть.
 export const DRAIN_PASS = new Set(["ops", "commit"]);
+const laneHeld = (lane, drain) => drain && (drain.standby || !DRAIN_PASS.has(lane));
 export function drainWait(j, drain = drainState()) {
-    return ["queued", "waiting"].includes(j.status) && !DRAIN_PASS.has(j.lane) ? drainReason(drain) : "";
+    return ["queued", "waiting"].includes(j.status) && laneHeld(j.lane, drain) ? drainReason(drain) : "";
 }
 
 /** Места через модуль машин: короткие прогоны (меньше спек во вводе) — раньше; поезд — после всех. */
@@ -720,12 +717,12 @@ async function runPicked(job) {
  * (pumpRemote), сюда — те, что идут на этой машине.
  */
 export function pump(lane) {
-    if (DRY || (drainState() && !DRAIN_PASS.has(lane)))
+    if (DRY || laneHeld(lane, drainState()))
         return;
     pumpRemote();
     const qq = laneQ(lane);
     while (qq.length && laneFree(lane)) {
-        const i = qq.findIndex((j) => !j.targetMachine && !remoteEligible(j) && holdOk(j) && !conflicted(j));
+        const i = qq.findIndex((j) => (!j.targetMachine || j.targetMachine === "local") && !remoteEligible(j) && holdOk(j) && !conflicted(j));
         if (i < 0)
             return;
         const next = qq.splice(i, 1)[0];
@@ -741,6 +738,31 @@ export function pump(lane) {
             pump(lane);
         });
     }
+}
+
+function scheduleCheckRetry(job) {
+    if (!autoTrainActive(job.tree) ||
+        !scheduleTechnical(job, PROJECT.stations, treeByKey(job.tree), trainWaveOf(job.tree))) return false;
+    logEvent("job.retry.scheduled", { tree: job.tree, id: job.id, why: job.envFail });
+    save();
+    return true;
+}
+
+// Дешёвый отказ до старта команды тоже должен иметь конечный результат.
+// Не будим автора кода из-за диска или отсутствующего инструмента.
+async function preflightFailed(job) {
+    const tree = treeByKey(job.tree);
+    if (tree?.kind === "slot" && job.auto && checkOnly(job, PROJECT.stations)) {
+        job.preflightStop = true;
+        if (!job.fpStart) job.fpStart = await codeFp(tree.path, true).catch(() => null);
+        job.fpEnd = job.fpStart;
+        job.factoryWave ||= (trainWaveOf(job.tree) || waveOf(tree.plannedBranch || "")).toUpperCase();
+        if (job.fpStart && !scheduleCheckRetry(job)) queueResult(job);
+        touchSnap(job.tree);
+        kick();
+        if (job.resultPending || job.retryAt) flushRuns();
+    }
+    save();
 }
 
 // ───────────────────────────── прогон ─────────────────────────────
@@ -779,8 +801,7 @@ export async function runJob(job) {
             job.envFail = pf.kind || "prepare";
             job.summary = "инфраструктура: " + pf.problems[0] + (infraAdvice(job.envFail) ? " — " + infraAdvice(job.envFail) : "");
             logEvent("job.preflight", { id: job.id, tree: job.tree, task: job.task, kind: job.envFail, problem: pf.problems[0] });
-            save();
-            return;
+            return preflightFailed(job);
         }
     }
     try { diskGate(DATA); if (job.cwd) diskGate(job.cwd); }
@@ -790,8 +811,7 @@ export async function runJob(job) {
         job.envFail = "disk";
         job.summary = e.message;
         logEvent("factory.disk",{id:job.id,tree:job.tree,why:e.message});
-        save();
-        return;
+        return preflightFailed(job);
     }
     job.status = "running";
     job.startedAt = Date.now();
@@ -803,6 +823,11 @@ export async function runJob(job) {
     // у части полного прогона своя папка прогона на sha (full-run.mjs RUN_DIR): с неё и отпечаток, и снимок для удалённой машины
     const stgPath = job.runDir && exists(job.runDir) ? job.runDir : MAIN;
     const trJob = treeByKey(job.tree), trPath = trJob && exists(trJob.path) ? trJob.path : job.tree === "orchestrator-staging" ? stgPath : null;
+    if (trJob?.kind === "slot" && job.auto && checkOnly(job,PROJECT.stations)) {
+        // Привязка очереди нужна и при отключённой проверке полного снимка.
+        job.resultWave = (job.trizWave || waveOf(trJob.plannedBranch || "")).toUpperCase();
+        job.resultBranch = trJob.plannedBranch;
+    }
     if (trPath) {
         job.fpStart = await codeFp(trPath, true);
         if (!DRY && factory("proof") && trJob?.kind === "slot" && (TASKS[job.task] || job.task === "build")) {
@@ -811,14 +836,16 @@ export async function runJob(job) {
                 job.factoryWave = (trainWaveOf(job.tree) || waveOf(trJob.plannedBranch || "")).toUpperCase();
                 const proof = await proofState(trPath,[job]);
                 job.factoryStart = proof.content;
+                if (job.task==="typecheck" && !PROJECT.machines.local?.procs) job.checkStampStart=stampCheck(job,trPath);
                 if (Object.keys(proof.inputs).length) job.proofInputsStart = proof.inputs;
             } catch (e) {
                 job.status = "fail";
                 job.endedAt = Date.now();
-                job.summary = "Нет исходного снимка — "+e.message;
+                job.factoryError = mask(String(e.message)).slice(0,240);
+                job.envFail = "snapshot";
+                job.summary = "Нет исходного снимка — "+job.factoryError;
                 logEvent("factory.protected",{key:job.tree,why:job.summary});
-                save();
-                return;
+                return preflightFailed(job);
             }
         }
         if (TASKS[job.task]) job.repeatInfo = repeatInfo(job, jobList(), job.fpStart);
@@ -829,17 +856,18 @@ export async function runJob(job) {
         }
     }
     // Сборка (dist) не на этом коде — дешёвый отказ «собери» вместо восьми красных, которых нет в коде (BL-0224).
-    if (!job.force && (!job.runOn || (job.runOn==="local" && trJob?.kind==="slot")) && DIST_TASKS.has(job.task) && job.task !== "build") {
+    if ((!job.force || job.requiresBuild) && (!job.runOn || (job.runOn==="local" && trJob?.kind==="slot")) && DIST_TASKS.has(job.task) && job.task !== "build") {
         const tSnap = (snapNow() || { trees: [] }).trees.find((x) => x.key === job.tree), bs = buildStampOf(job.tree,trPath) || {};
-        const dg = distGate({ task: job.task, distTask: true, buildNeeded: !!(tSnap && tSnap.buildNeeded), buildFp: bs.fp || "", fp: job.fpStart || "", carriedFp: bs.carried ? bs.fp || "" : "" });
-        if (!dg.ok) {
+        const dg = distGate({ task: job.task, distTask: true, buildNeeded: !!(tSnap?.buildNeeded || job.requiresBuild), buildFp: bs.fp || "",
+            fp: job.fpStart || "", carriedFp: bs.carried ? bs.fp || "" : "" });
+        const failed = job.requiresBuild && (!job.fpStart || jobList().find(x => x.id === job.requiresBuild)?.status !== "ok");
+        if (failed || !dg.ok) {
             job.status = "fail";
             job.endedAt = Date.now();
             job.envFail = "build";
-            job.summary = "инфраструктура: " + dg.why;
-            logEvent("job.preflight", { id: job.id, tree: job.tree, task: job.task, kind: "build", problem: dg.why });
-            save();
-            return;
+            job.summary = failed ? "Не завершена сборка " + job.requiresBuild + ". Проверка не запускалась." : "инфраструктура: " + dg.why;
+            logEvent("job.preflight", { id: job.id, tree: job.tree, task: job.task, kind: "build", problem: job.summary });
+            return preflightFailed(job);
         }
     }
     {
@@ -921,22 +949,47 @@ export async function runJob(job) {
     const away = onRemote(job), remoteRun = away && !!REMOTE_TASKS[job.task];
     // у родителя деления предела нет: части ждут мест в очереди, у каждой — свой предел
     const limMin = job.splitParent ? 0 : limitOf(job.task);
-    const limTimer = limMin ? setTimeout(() => {
+    const timerFor = minutes => minutes ? setTimeout(() => {
         if (markHung(Math.round((Date.now() - (job.lastOutAt || job.startedAt)) / 60000)))
             return;
-        job.timedOut = limMin;
+        job.timedOut = minutes;
         job.cancelled = true;
-        write("\n⏱ СНЯТ ПО ВРЕМЕНИ: прошло " + limMin + " мин — предел для «" + job.task + "». Процесс остановлен.\n");
+        write("\n⏱ СНЯТ ПО ВРЕМЕНИ: прошло " + minutes + " мин — предел для «" + job.task + "». Процесс остановлен.\n");
         if (away)
             shardApi().slotCancel(job.id, job.runOn).catch(() => { });
         try {
             killTree(procs.get(job.id));
         }
         catch { }
-    }, limMin * 60000) : null;
+    }, minutes * 60000) : null;
+    let limTimer=timerFor(limMin);
     let code = 0, softFail = 0, si = 0;
+    const localPackages = !DRY && !away && !job.splitParent && trPath && trJob?.kind === "slot" && !trJob.readOnly && !trJob.archived &&
+        !job.runDir && packageCheck(job.task);
+    if (localPackages && job.task !== "build") {
+        try {
+            const result = await ensurePackages({
+                dir: trPath,
+                cancelled: () => job.cancelled || job.timedOut || job.hung || epicPaused(trJob.epic),
+                report: why => write("\nПодготовка пакетов до проверки — " + why + "\n"),
+                run: step => {
+                    write("\n$ " + step.show + "\n");
+                    return spawnStep({...job,task:"build"}, step, write);
+                },
+            });
+            if (result.built) {
+                job.packagesBuilt = true;
+                if (!job.fpStart || await codeFp(trPath,true) !== job.fpStart) throw Error("Код изменился при подготовке пакетов");
+            }
+        } catch (e) {
+            job.envFail = "build";
+            job.preflightStop = true;
+            code = 1;
+            write("\n✗ Подготовка пакетов — " + e.message + ". Проверка не запускалась.\n");
+        }
+    }
     // службы этой машины (machines.local.services) — перед прогоном, которому они нужны; удалённая машина поднимает свои сама
-    const svcRun = !away && !job.splitParent && usesServices(job, TASKS) ? { jobId: job.id, key: job.tree, cwd: trPath || MAIN } : null;
+    const svcRun = !code && !away && !job.splitParent && usesServices(job, TASKS) ? { jobId: job.id, key: job.tree, cwd: trPath || MAIN } : null;
     if (svcRun) {
         code = await localServices().up(svcRun, write, (c) => procs.set(job.id, c));
         procs.delete(job.id);
@@ -949,7 +1002,7 @@ export async function runJob(job) {
     const runEnv = { ...(job.env || {}), ...(job.splitParent ? {} : job.workerEnv || procsEnv(job) || {}) };
     if (Object.keys(runEnv).length && !job.splitParent)
         write("переменные прогона: " + Object.entries(runEnv).map(([k, v]) => k + "=" + v).join(" ") + "\n");
-    if (!job.factoryStart && trPath && job.auto && !remoteRun && !away && steps.length === 1 && steps[0].cmd && !steps[0].requireBase &&
+    if (!code && !job.packagesBuilt && !job.factoryStart && trPath && job.auto && !remoteRun && !away && steps.length === 1 && steps[0].cmd && !steps[0].requireBase &&
         TASKS[job.task]?.argv && !DIST_TASKS.has(job.task) && !job.runDir && !job.env && !job.stagesDef) {
         const parts = checks.plan(job, jobList());
         if (parts.length) {
@@ -1019,6 +1072,28 @@ export async function runJob(job) {
         }
         write(`\n$ ${step.show}\n  (в ${fwd(step.cwd)})\n`);
         // Между постановкой и стартом в очереди другая ветка могла изменить staging.
+        if (step.requireBase) {
+            try {
+                const branch = await git(step.cwd, ["branch", "--show-current"]);
+                const base = await git(step.cwd, ["merge-base", "--is-ancestor", "staging", step.requireBase]);
+                if (!branch.ok || branch.out !== "staging") throw Error("Основная папка сменила ветку. Откройте проверку влива заново.");
+                if (!base.ok) {
+                    // Сборке и проверкам состава нужен бюджет поезда. После них возвращаем короткий предел самого git merge.
+                    const extended = job.task==="merge" && !process.env.DASH_LIMIT_MERGE;
+                    if (extended) {
+                        clearTimeout(limTimer);
+                        limTimer=timerFor(limitOf("train"));
+                    }
+                    if (!await step.independentBase?.(job,write))
+                        throw Error("Не удалось подтвердить совместимость со staging. Откройте проверку влива заново.");
+                    if (extended) {
+                        clearTimeout(limTimer);
+                        limTimer=timerFor(limMin);
+                    }
+                }
+            } catch (e) { write("\n✗ " + e.message + "\n"); code = 1; break; }
+        }
+        // Проверка копии может занять время. Сверяем доказательства непосредственно перед вливом.
         if (step.requireBase && factory("proof")) {
             try {
                 if (!step.verifyProof) throw Error("Нет проверки доказательств для влива");
@@ -1027,19 +1102,16 @@ export async function runJob(job) {
                 write("Проверены доказательства для "+sha+"\n");
             } catch (e) { write(e.message+"\n"); code = 1; break; }
         }
-        if (step.requireBase) {
-            const branch = await git(step.cwd, ["branch", "--show-current"]);
-            const base = await git(step.cwd, ["merge-base", "--is-ancestor", "staging", step.requireBase]);
-            if (branch.out !== "staging" || (!base.ok && !(await step.independentBase?.()))) {
-                write("\nСостав staging изменился. Сначала синхронизируйте слот и повторите проверки.\n");
-                code = 1;
-                break;
-            }
-        }
         if (step.verifyPin) {
             try { await step.verifyPin(job); }
             catch (e) { write("\n✗ " + e.message + "\n"); code = 1; break; }
         }
+        if (step.requireBase && job.auto && job.slot &&
+            (drainState() || epicPaused(epicOfKey(job.slot)) || !mergeEnabled(settings,job.slot))) {
+            write("\nАвтовлив приостановлен. Ветки сохранены без изменений.\n");
+            job.cancelled=true;
+        }
+        if (job.cancelled) { code = 130; break; }
         if (step.js) {
             try {
                 await step.js(write, job);
@@ -1103,9 +1175,11 @@ export async function runJob(job) {
             const checks = snapNow()?.trees.find(t => t.key === job.tree)?.proofChecks || [];
             const proof = await proofState(trPath,[job,...checks]);
             job.factoryEnd = proof.content;
+            if (job.checkStampStart) job.checkStampEnd=stampCheck(job,trPath);
             if (Object.keys(proof.inputs).length) job.proofInputsEnd = proof.inputs;
         } catch (e) {
-            job.factoryError = e.message;
+            job.factoryError = mask(String(e.message)).slice(0,240);
+            job.envFail = "snapshot";
             logEvent("factory.protected",{key:job.tree,why:e.message});
             write("Ошибка проверки снимка — "+e.message+"\n");
             job.code = code = 1;
@@ -1118,10 +1192,11 @@ export async function runJob(job) {
         const plans = snapNow()?.trees.find(t => t.key === job.tree)?.regress || [];
         job.affectedPlans = plans.map(({ task, input }) => ({ task, input }));
     }
+    const packageIssue = !code && localPackages && job.task === "build" && (await packageReadiness({dir:trPath})).issues[0];
     job.status = job.timedOut || job.hung ? "fail" : job.cancelled ? "cancelled" : code === 0 ? "ok" : "fail";
     if (job.prog?.kind === "slotup") finishSlot(job.prog, job.status);
     // подключение к удалённой машине не состоялось — не красный код: прогон вернётся в очередь, когда она снова на связи
-    if (job.status === "fail" && !job.cancelled && !job.timedOut) {
+    if (job.status === "fail" && !job.preflightStop && !job.cancelled && !job.timedOut) {
         const f = infraFailure(tail, { runOn: remoteRun ? job.runOn : "", code });
         if (f) {
             job.status = "interrupted";
@@ -1132,11 +1207,11 @@ export async function runJob(job) {
         }
     }
     // фильтр не совпал ни с одной спекой: тестов по волне ещё нет — не поломка кода (skipped не просит починки)
-    if (job.status === "fail" && !["accept-shard", "accept-run"].includes(job.task) &&
+    if (job.status === "fail" && !job.preflightStop && !["accept-shard", "accept-run"].includes(job.task) &&
         /0 matches|No tests found|No test files found|no tests ran|не совпал[аои]?\s+ни с одним/i.test(tail))
         job.status = "skipped";
     // задаче дали несуществующее имя (часть, пакет, набор) — «неприменимо»: тестов не было, код ни при чём (na-rules.mjs)
-    if (job.status === "fail" && !job.timedOut && !job.hung && TASKS[job.task] && TASKS[job.task].naLog) {
+    if (job.status === "fail" && !job.preflightStop && !job.timedOut && !job.hung && TASKS[job.task] && TASKS[job.task].naLog) {
         // признак обычно в НАЧАЛЕ вывода (до каталога имён), а tail — последние 6000 знаков: читаем лог прогона
         const na = naOfLog(naLogText(job.id) || tail, TASKS[job.task]);
         if (na) {
@@ -1147,18 +1222,17 @@ export async function runJob(job) {
     }
     // отметка сборки — только если код за время сборки не менялся: иначе собран не тот код, что сейчас в папке
     const localBuild = trPath && job.task === "build" && (!job.runOn || job.runOn === "local") && job.status === "ok";
-    const missingOutput = localBuild && !buildAvailable(trPath);
+    const missingOutput = localBuild && (packageIssue || !buildAvailable(trPath));
     if (missingOutput) {
         job.status = "fail";
         job.envFail = "build";
     } else if (localBuild && job.fpStart && job.fpStart === job.fpEnd)
         setBuildStamp(job.tree, { fp: job.fpEnd, at: Date.now(), job: job.id });
-    setTimeout(() => withGitPriority(() => rebuildOne(job.tree)).catch(() => { }), 50);
     const lines = tail.replace(ANSI, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const totals = specAware(job.task) ? parseTaskLog(tail, job.task).totals : [];
     const key = totals.length ? totals : lines.filter((l) => /(Tests?:|Test Suites:|Test Files|passed|failed|FAIL|✗|OK —)/.test(l));
     job.summary = (key.length ? key.slice(-2) : lines.slice(-2)).join("  ·  ").slice(0, 260);
-    if (missingOutput) job.summary = "Сборка завершилась без ожидаемых файлов. Проверьте buildReady и шаги сборки.";
+    if (missingOutput) job.summary = packageIssue || "Сборка завершилась без ожидаемых файлов. Проверьте buildReady и шаги сборки.";
     // Провал по инфраструктуре (ENOENT, dk_prepare, потолок памяти) — не красный код: помечаем, чтобы станция и
     // статистика отличали его от дефекта в правке.
     if (job.status === "fail" && !job.envFail && !job.infra) {
@@ -1170,6 +1244,7 @@ export async function runJob(job) {
     }
     if (job.infra)
         job.summary = "удалённая машина недоступна: " + job.infraWhy + " — не поломка кода, прогон вернётся в очередь сам" + ((job.infraTry || 0) >= 3 ? " (повторов исчерпано)" : "");
+    if (job.factoryError) job.summary = "Нет итогового снимка — "+job.factoryError;
     if (job.na)
         job.summary = naSummary({ line: job.na });
     if (job.timedOut)
@@ -1199,6 +1274,17 @@ export async function runJob(job) {
             job.summary = "Не удалось разобрать отчёт ревьюера";
             console.error("разбор ревью:", e.message);
         }
+    }
+    // Отсекаем устаревшую проверку соседнего набора до записи итога.
+    try {
+        if (job.afterMerge) await afterMergeDone(job);
+        if (job.task==="merge" && job.status==="ok") afterMergeRuns(job);
+    } catch (e) {
+        if (job.afterMerge) {
+            job.status="interrupted";
+            job.summary="Не удалось подтвердить состояние staging";
+        }
+        console.error("регресс staging:",e.message);
     }
     logEvent("job.end", {
         id: job.id,
@@ -1292,20 +1378,13 @@ export async function runJob(job) {
         console.error("история спек:", e.message);
     }
     try {
-        if (!part && technicalRetry(job, PROJECT.stations) && treeByKey(job.tree)?.kind === "slot" && autoTrainActive(job.tree)) {
-            job.pausedEpic = treeByKey(job.tree).epic;
-            job.pausedBranch = treeByKey(job.tree).plannedBranch;
-            job.pausedWave = trainWaveOf(job.tree);
-            job.retryAt = Date.now() + 15000;
-            save();
-            logEvent("job.retry.scheduled", { tree: job.tree, id: job.id, why: job.envFail });
-        } else if (!part && !job.envRetryOf) autoRetry(job);
+        if (!part && !job.preflightStop && !job.factoryError && !scheduleCheckRetry(job) && !job.envRetryOf && !autoTrainOffFor(job.tree) && !agentSession(job.tree)?.pausedTurn) autoRetry(job);
     }
     catch (e) {
         console.error("автоповтор:", e.message);
     }
     try {
-        if (!part)
+        if (!part && !job.preflightStop)
             foreignRedBaseline(job);
     }
     catch (e) {
@@ -1325,12 +1404,16 @@ export async function runJob(job) {
     try {
         if (!part && !job.retryAt)
             queueResult(job);
+        if (job.resultPending || job.reviewPending || job.retryAt) flushRuns();
     }
-    catch { }
+    catch (e) { console.error("очередь результатов", job.id, e.message); }
     if (job.pipeline && job.status === "ok")
         rebuildFresh().catch((e) => console.error("снимок после git-операции:", e.message));
-    if (job.task === "review")
-        setTimeout(() => autoSendReview(job), 3000);
+    // Снимок должен уже включать вердикт и записанный в журнал адрес доставки.
+    // Если агент занят, тот же обработчик вернётся к замечаниям по окончании хода.
+    setTimeout(() => withGitPriority(() => rebuildOne(job.tree)).then(() => {
+        if (job.reviewPending) return retryDeferredResults(job.tree);
+    }).catch(e => console.error("снимок и передача итогов:", job.id, e.message)), 50);
     try {
         if (!job.quarantine && job.baseline && ["ok", "fail"].includes(job.status))
             stagingRedClear(job);
@@ -1350,15 +1433,6 @@ export async function runJob(job) {
                 for (const x of list)
                     runTask(job.tree, x.task, x.input).catch((e) => console.error("перезапуск после сборки:", e.message));
             }, 1500);
-    }
-    try {
-        afterMergeDone(job);
-        // соседние наборы после влива (stations.afterMerge) — независимо от автопоезда: это проверка staging, а не ветки
-        if (job.task === "merge" && job.status === "ok")
-            setTimeout(() => afterMergeRuns(job).catch((e) => console.error("наборы после влива:", e.message)), 5000);
-    }
-    catch (e) {
-        console.error("наборы после влива:", e.message);
     }
     if (job.status === "ok" && !part)
         setTimeout(() => autoTrain(job), 3000);
@@ -1446,6 +1520,28 @@ export function enqueue(args) {
     return p;
 }
 
+// Полная сборка остаётся отдельной задачей со своими доказательствами, лимитом времени и журналом.
+// Повтору проверки не нужно занимать воркер, пока выполняется сборка, даже если воркер всего один.
+async function requiredBuild(key, cwd, task, extra) {
+    if (DRY || !TASKS.build || task === "build" || !DIST_TASKS.has(task) || extra.runDir || extra.splitParent ||
+        extra.pipeline || extra.gate || extra.targetMachine && extra.targetMachine !== "local" || extra.only?.length && !extra.only.includes("local")) return;
+    const tree = treeByKey(key);
+    if (tree?.kind !== "slot" || tree.readOnly || tree.archived || tree.path !== cwd) return;
+    const t = snapNow()?.trees.find(x => x.key === key);
+    if (!t?.buildNeeded && !t?.proofChecks?.some(p => p.task === "build")) return;
+    const fp = await codeFp(cwd,true);
+    if (!fp) return;
+    const pending = jobList().find(j => j.tree === key && j.task === "build" && !j.cancelled && !FINAL.includes(j.status) &&
+        !onRemote(j) && (!j.targetMachine || j.targetMachine === "local"));
+    if (pending) return pending;
+    if (buildStampOf(key,cwd)?.fp === fp) return;
+    const build = TASKS.build;
+    const steps = build.dynamic ? await build.dynamic(cwd) : [stepOfTask(build,cwd,"")];
+    if (!steps?.length) throw Error("Нет шагов обязательной сборки для проверки");
+    return enqueue({treeKey:key,cwd,label:build.label,taskId:"build",input:"",lane:build.lane,steps,
+        extra:{by:"подготовка к проверке " + task,only:["local"],noSplit:true}});
+}
+
 async function enqueueRun({ treeKey, cwd, label, taskId, input, steps, lane, profile, extra = {} }) {
     {
         const tw = liveTwin(treeKey, taskId, input, extra);
@@ -1494,6 +1590,8 @@ async function enqueueRun({ treeKey, cwd, label, taskId, input, steps, lane, pro
             label = label + " · по машинам ×" + plan.parts.length;
         }
     }
+    const required = await requiredBuild(treeKey,cwd,taskId,extra);
+    if (required) extra = {...extra,requiresBuild:required.id};
     // Дерево кода и чистота папки при постановке: по ним видно, на каком коде прогон ставили и были ли незакоммиченные правки.
     const [tree, st] = await Promise.all([git(cwd, ["rev-parse", "HEAD^{tree}"]), git(cwd, ["status", "--porcelain"])]);
     const job = {
@@ -1624,6 +1722,70 @@ export async function sweepPhantomStations({ now = Date.now() } = {}) {
 // машиной, ставятся в очередь заново (один раз). Выкат, влив и коммит заново сами не запускаются.
 export const isBaselineJob = (j) => !!(j && (j.baseline || (j.tree === "orchestrator-staging" && j.by === "сверка со staging")));
 
+// Не ставим отметку requeued перед асинхронными проверками. При остановке
+// между ними следующий сервер должен увидеть всё ещё ожидающий повтор.
+async function restoreNeedsBuild(j,tree,fp) {
+    if (tree?.kind !== "slot" || tree.readOnly || tree.archived || j.targetMachine && j.targetMachine !== "local") return false;
+    const needsDist = j.task === "build" || DIST_TASKS.has(j.task) && snapNow()?.trees.find(t => t.key === j.tree)?.buildNeeded;
+    return !!(needsDist && buildStampOf(j.tree,tree.path)?.fp !== fp || packageCheck(j.task) && !(await packageReadiness({dir:tree.path})).ready);
+}
+
+const recovering = new Set();
+async function restoreTechnicalCheck(j) {
+    if (recovering.has(j.tree) || j.requeued) return;
+    const current = () => snapNow()?.trees.find(t => t.key === j.tree);
+    const busy = () => !current() || drainState() || epicPaused(jobEpic(j)) || !autoTrainActive(j.tree) ||
+        agentSession(j.tree)?.pausedTurn || agents.get(j.tree)?.busy || agents.get(j.tree)?.pending?.size ||
+        jobList().some(k=>k.tree===j.tree && !FINAL.includes(k.status));
+    if (busy()) return;
+    recovering.add(j.tree);
+    const finish = (why, error = false) => {
+        if (error) {
+            j.restoreError = why;
+            resultCard(j.tree,[j.id],why);
+        }
+        j.requeued = true;
+        logEvent(error ? "job.restore.error" : "job.restore.skip", {id:j.id,tree:j.tree,why});
+        save();
+    };
+    try {
+        const tree=treeByKey(j.tree);
+        const reason=restoreReason(j,tree,trainWaveOf(j.tree));
+        if (reason) return finish(reason);
+        if (!j.auto || !technicalRetry(j,PROJECT.stations) || !TASKS[j.task] || !j.fpStart || j.fpStart!==j.fpEnd ||
+            j.factoryStart && j.factoryEnd!==j.factoryStart || current().verdict?.merged)
+            return finish("Нет подтверждения для безопасного повтора проверки");
+        if (jobList().some(k=>k.requeuedFrom===j.id || k.envRetryOf===j.id)) return finish("Повтор уже выдан");
+        if (automaticHold(current())) return;
+        const branch=await git(tree.path,["branch","--show-current"]);
+        if (busy()) return;
+        if (!branch.ok) return finish("Не удалось сверить текущую ветку. Проверьте доступ к Git",true);
+        if (branch.out!==j.pausedBranch) return finish("Ветка сменилась");
+        const fp=await codeFp(tree.path,true);
+        if (busy() || automaticHold(current())) return;
+        if (!fp) return finish("Проверьте доступ к рабочей папке перед повтором",true);
+        if (fp!==j.fpStart || restoreReason(j,treeByKey(j.tree),trainWaveOf(j.tree))) return finish("Вагон или код изменился");
+        if (current().fp!==fp) { touchSnap(j.tree); kick(); return; }
+        const input=j.input || "";
+        const newer=jobList().slice(jobList().indexOf(j)+1).find(k=>k.tree===j.tree && k.task===j.task &&
+            (k.input || "")===input && !k.splitOf && !k.dry && !k.quarantine);
+        if (newer) return finish("Уже есть более новый запуск "+newer.id);
+        const gate=runGate({jobs:jobList().filter(k=>k!==j),tree:j.tree,task:j.task,input,fp,
+            dist:DIST_TASKS.has(j.task),missingBuild:await restoreNeedsBuild(j,tree,fp),
+            covers:k=>jobCovers(k,{task:j.task,input}),realFail,inherited:k=>onlyStagingRed(k.id)});
+        if (!gate.run) return finish(gate.why);
+        const next=await runTask(j.tree,j.task,input,"технический повтор",{
+            requeuedFrom:j.id, envRetryOf:j.id, targetMachine:j.targetMachine, proofCheck:j.proofCheck,
+        });
+        if (!next) return;
+        j.requeued=true;
+        logEvent("job.restore",{id:j.id,tree:j.tree,next:next.id,why:j.envFail});
+        save();
+    } catch (e) {
+        if (!busy()) finish("Повтор не запущен. "+mask(String(e.message)).slice(0,240),true);
+    } finally { recovering.delete(j.tree); }
+}
+
 /**
  * Вернуть в очередь прогоны, оборванные перезапуском сервера или недоступностью удалённой машины (когда она снова на связи).
  * Не возвращаются: конвейер (влив, выкат), прогоны старше 6 ч, слоты без папки и прогоны, которые на нынешнем коде уже
@@ -1642,17 +1804,17 @@ export async function requeueInterrupted() {
     const chains = new Set();
     for (const j of jobList().filter(x => !x.requeued && (x.bootInterrupted || (x.pausedAt && FINAL.includes(x.status)) ||
         (x.retryAt && Date.now() >= x.retryAt) || infraRequeueDue(x, { hostUp: hostBack() })))) {
-        if (epicPaused(jobEpic(j)) || j.requeued) continue;
-        if (j.pausedAt || j.retryAt) {
+        if (epicPaused(jobEpic(j)) || j.requeued || drainState()) continue;
+        if (j.auto && (autoTrainOffFor(j.tree) || agentSession(j.tree)?.pausedTurn)) continue;
+        if (j.retryAt) { await restoreTechnicalCheck(j); continue; }
+        if (j.pausedAt) {
             const tree = treeByKey(j.tree);
             let reason = restoreReason(j, tree, trainWaveOf(j.tree));
-            if (!reason && !j.pausedAt && !autoTrainActive(j.tree)) reason = "автопоезд выключен";
             if (!reason && (await git(tree.path, ["branch", "--show-current"])).out !== tree.plannedBranch) reason = "ветка сменилась";
             if (j.requeued || epicPaused(jobEpic(j))) continue;
             if (reason || jobList().some(k => k.requeuedFrom === j.id)) {
                 j.requeued = true;
                 logEvent("job.restore.skip", { id: j.id, tree: j.tree, why: reason || "уже восстановлено" });
-                if (j.retryAt && reason) queueResult(j);
                 save();
                 continue;
             }
@@ -1663,7 +1825,7 @@ export async function requeueInterrupted() {
             continue;
         const task = TASKS[j.task], isStg = j.tree === "orchestrator-staging", tree = isStg ? null : treeByKey(j.tree);
 
-        if (!task || j.pipeline || (isBaselineJob(j) && !STAGING_BASELINE_RUNS) || (!j.pausedAt && (Date.now() - (j.queuedAt || 0)) > 6 * 3600e3) || (!isStg && (!tree || !exists(tree.path))))
+        if (!task || j.pipeline || (isBaselineJob(j) && !STAGING_BASELINE_RUNS) || !withinRestoreWindow(j) || (!isStg && (!tree || !exists(tree.path))))
             continue;
         if (restoreViaChain(j, tree, factory("proof"))) {
             logEvent("job.restore.chain", { id: j.id, tree: j.tree, task: j.task });
@@ -1683,7 +1845,7 @@ export async function requeueInterrupted() {
                         input: inp,
                         fp: restoreFp,
                         dist: DIST_TASKS.has(j.task),
-                        missingBuild: j.task === "build" && buildStampOf(j.tree,cwd)?.fp !== restoreFp,
+                        missingBuild: await restoreNeedsBuild(j,tree,restoreFp),
                         covers: (k) => jobCovers(k, { task: j.task, input: inp }),
                         realFail,
                         inherited: (k) => onlyStagingRed(k.id),
@@ -1693,18 +1855,20 @@ export async function requeueInterrupted() {
                     continue;
                 }
             }
-            if (j.pausedAt || j.retryAt) {
-                if (epicPaused(jobEpic(j)) || drainState()) { j.requeued = false; continue; }
-                const r = await runTask(j.tree, j.task, j.input || "", j.pausedAt ? "после паузы" : "технический повтор", {
-                    requeuedFrom: j.id, targetMachine: j.targetMachine, ...(j.retryAt || j.envRetryOf ? { envRetryOf: j.envRetryOf || j.id } : {}),
+            const paused=()=>epicPaused(jobEpic(j)) || drainState() || j.auto && (autoTrainOffFor(j.tree) || agentSession(j.tree)?.pausedTurn);
+            if (paused()) { j.requeued=false; continue; }
+            if (j.pausedAt) {
+                const r = await runTask(j.tree, j.task, j.input || "", "после паузы", {
+                    requeuedFrom: j.id, targetMachine: j.targetMachine, ...(j.envRetryOf ? { envRetryOf: j.envRetryOf } : {}),
                 });
-                logEvent("job.restore", { id: j.id, tree: j.tree, next: r?.id || "", why: j.pausedAt ? "пауза" : j.envFail });
+                logEvent("job.restore", { id: j.id, tree: j.tree, next: r?.id || "", why: "пауза" });
                 save();
                 continue;
             }
             const steps = task.dynamic ? await task.dynamic(cwd) : [stepOfTask(task, cwd, j.input || "")];
             if (!steps)
                 continue;
+            if (paused()) { j.requeued=false; continue; }
             await enqueue({
                 treeKey: j.tree,
                 cwd,
@@ -1715,6 +1879,8 @@ export async function requeueInterrupted() {
                 steps,
                 extra: {
                     requeuedFrom: j.id, targetMachine: j.targetMachine,
+                    ...(j.auto ? {auto:true} : {}),
+                    ...(j.envRetryOf ? {envRetryOf:j.envRetryOf} : {}),
                     by: j.by || "",
                     ...(j.baseline ? { baseline: true, auto: true } : {}),
                     ...(j.infra ? { infraTry: (j.infraTry || 0) + 1 } : {}),
@@ -1723,9 +1889,8 @@ export async function requeueInterrupted() {
             console.log("снова в очереди после перезапуска:", j.id, j.task, j.tree);
         }
         catch (e) {
-            if (j.pausedAt || j.retryAt) {
+            if (j.pausedAt) {
                 logEvent("job.restore.error", { id: j.id, tree: j.tree, why: e.message });
-                if (j.retryAt) queueResult(j);
             }
             console.error("не поставил заново", j.id, e.message);
         }
@@ -1741,6 +1906,11 @@ export const liveTail = new Map();
 // Списки сьютов и текст ревью уходят только для идущих прогонов и по отдельному запросу (full): ответ /api/state лёгкий.
 export const publicJob = (j, full = false) => {
     const { steps, snap, suiteDone, suiteExp, review, reviewSessions, reviewReply, ...rest } = j;
+    if (j.task === "review") {
+        const { label, reviewStatus } = reviewDisplay(j);
+        rest.label = label;
+        if (reviewStatus) rest.reviewStatus = reviewStatus;
+    }
     const hold = drainWait(j);
     if (hold) Object.assign(rest, { waitReason: hold, drainBlocked: true });
     if (j.task === "slot-up" && !j.prog && ["queued", "waiting"].includes(j.status)) rest.prog = preparation(j);
@@ -1750,6 +1920,7 @@ export const publicJob = (j, full = false) => {
     const live = full || !FINAL.includes(j.status);
     // место выбрано — шаги этого места; ждёт места — все варианты
     const shown = j.picked && Array.isArray(steps) ? stepsFor(j) : steps || [];
-    return { ...rest, epic: jobEpic(j), cmd: shown.map((s) => s.show).join(" → "), pos: i >= 0 ? i + 1 : undefined, tailLines,
+    const cmd = j.task === "review" ? reviewCommand(rest.label) : shown.map((s) => s.show).join(" → ");
+    return { ...rest, epic: jobEpic(j), cmd, pos: i >= 0 ? i + 1 : undefined, tailLines,
         ...(live ? { suiteDone, suiteExp } : { suiteN: suiteExp ? suiteExp.length : undefined }), ...(review ? { review: full ? review : { verdict: review.verdict } } : {}) };
 };

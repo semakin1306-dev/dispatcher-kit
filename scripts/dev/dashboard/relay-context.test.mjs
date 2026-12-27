@@ -389,17 +389,127 @@ test("разведке не нужны права записи и системн
     } finally { slot.readOnly = prev; }
 });
 
+test("копия старого автоотчёта и передача агенту показывают замечания Flash, исходный журнал остаётся прежним",async()=>{
+    const {logPath}=await import("./config.mjs")
+    const {publicJob}=await import("./runner.mjs")
+    const {copiedReport}=await import("./ui/job-report.js")
+    const {FLASH,ASTRA}=await import("./flash.mjs")
+    const stale="разовый агент (ревьюер "+ASTRA+", только чтение)"
+    const original=["$ "+stale,"  (в /tmp/slot)","Повтор Flash после j3 — возврат в слот","── ревьюер F · "+FLASH+" ──",
+        "ВЕРДИКТ: ВОПРОСЫ","- app.ts:2 — нет проверки","── fail (код 0) за 20 с ──"].join("\n")
+    const j={id:"j4",tree:A,task:"review",auto:true,status:"fail",code:0,label:"Ревью: независимый ревьюер "+ASTRA,steps:[{show:stale}],
+        startedAt:100,endedAt:20100,summary:"ВЕРДИКТ: ВОПРОСЫ",review:{verdict:"ВОПРОСЫ",text:"- app.ts:2 — нет проверки",votes:[{name:"F",model:FLASH,verdict:"ВОПРОСЫ"}]}}
+    fs.mkdirSync(path.dirname(logPath(j.id)),{recursive:true})
+    fs.writeFileSync(logPath(j.id),original)
+    loadJobs([j])
+    const copy=copiedReport(publicJob(j),null,original,"20 с")
+    assert.match(copy.text,/Код выхода процесса: 0/)
+    assert.match(copy.text,/Повтор Flash после j3 — возврат в слот/)
+    assert.ok(copy.text.includes("── ревьюер F · "+FLASH))
+    for (const text of [copy.text,R.buildReport(j,{to:A})]) {
+        assert.match(text,/Автопрогон диспетчерской/)
+        assert.match(text,/Команда: разовый агент \(Ревью · Flash, только чтение\)/)
+        assert.match(text,/Итог: ЗАМЕЧАНИЯ · ВОПРОСЫ/)
+        assert.doesNotMatch(text,/astra|от владельца|УПАЛ/i)
+        assert.match(text,/нет проверки/)
+    }
+    const auto=R.resultsText([j.id],{to:A,record:false})
+    assert.match(auto,/Ревью · Flash: ЗАМЕЧАНИЯ · ВОПРОСЫ/)
+    assert.doesNotMatch(auto,/astra|УПАЛ/i)
+    assert.equal(fs.readFileSync(logPath(j.id),"utf8"),original)
+    assert.equal(j.steps[0].show,stale)
+})
+
 test("одиночное ревью передаёт автору ID, причины, сценарии и фильтры без дубля сводки",()=>{
     const findings=Array.from({length:5},(_,i)=>({id:"rc-j5-"+i,severity:"blocking",status:"open",file:"app.ts",line:i+1,
         defect:"ошибка "+i+"!".repeat(190),reproduce:"пример "+i,check:"задача=test=scope"+i}))
     const text=findings.map(f=>"- app.ts:"+f.line+" — "+f.defect+" ¦ "+f.reproduce+" ¦ "+f.check).join("\n")
     loadJobs([{id:"j5",tree:A,task:"review",auto:true,status:"fail",label:"Ревью",summary:"Дубликат",review:{verdict:"ВОПРОСЫ",text,findings}}])
     const msg=R.resultsText(["j5"],{to:A,record:false})
+    const isolated=R.resultsText(["j5"],{to:A,record:false,flash:true})
+    assert.ok(isolated.length<msg.length)
+    assert.doesNotMatch(isolated,/ДАЛЬШЕ:|блоке .*text/)
     for(const f of findings) {
+        assert.ok(isolated.includes(f.id) && isolated.includes(f.reproduce) && isolated.includes(f.check.slice(7)))
+        assert.equal(isolated.split(f.defect).length,2)
         assert.ok(msg.includes(f.id) && msg.includes(f.reproduce) && msg.includes(f.check.slice(7)))
         assert.equal(msg.split(f.defect).length,2)
     }
     assert.doesNotMatch(msg,/Дубликат/)
+    assert.ok(msg.length<=P.RESULTS_MAX)
+})
+
+test("повтор Flash отделяет новый дефект от 13 прежних, сохраняет все ID и не возвращает подтверждённое",()=>{
+    const make=(id,n)=>({id,file:"app.ts",line:n,status:"open",severity:"blocking",defect:"причина "+n+"!".repeat(500),
+        reproduce:"пример "+n,criterion:"условие "+n})
+    const old=Array.from({length:13},(_,i)=>make("rc-j5-"+i,i+1))
+    const latest=make("rc-j6-0",14)
+    const closed={...make("rc-j4-0",15),confirmed:true}
+    const findings=[...old,latest,{...make("rc-j6-1",16),severity:"note",defect:"уточнить пример"}]
+    const job={id:"j6",tree:A,task:"review",auto:true,status:"fail",label:"Ревью",flashOnly:true,
+        review:{text:"ВЕРДИКТ: ВОПРОСЫ",verdict:"ВОПРОСЫ",findings,rechecked:[...old,closed]}}
+    loadJobs([job])
+    const msg=R.resultsText([job.id],{to:A,record:false,flash:true})
+    const [fresh,prior]=msg.split("Из прошлых ревью · без подтверждения · 13")
+    assert.match(fresh,/Подтверждено исправлений 1 из 14/)
+    assert.match(fresh,/Новые замечания · 1\nrc-j6-0 .*пример 14.*условие 14/)
+    assert.doesNotMatch(fresh,/rc-j5-/)
+    assert.ok(prior)
+    for (const f of old) assert.equal(prior.split(f.id+" ").length,2)
+    assert.doesNotMatch(msg,/rc-j4-0|блоке text|ДАЛЬШЕ:/)
+    assert.match(msg,/\[ЗАМЕТКА\].*уточнить пример/)
+})
+
+test("Flash получает блокер и рекомендации Astra, обязательный ответ нужен только на блокер",async()=>{
+    const {findingCards,openCards,unanswered}=await import("./review-findings.mjs")
+    const job={id:"j15",tree:A,task:"review",auto:true,status:"fail",label:"Ревью",reviewWave:"WV-0001"}
+    const text=["ВЕРДИКТ: ВОПРОСЫ",
+        "- erase.ts:586 — Не проверен остаток ¦ полная страница ¦ jest=erase ¦ проверить остаток после удаления",
+        "- [ЗАМЕТКА] accept.spec.ts:377 — Добавить пробелы в lateReason и failedReason",
+        "- [ЗАМЕТКА] accept.spec.ts:391 — Сравнить соседнюю запись"].join("\n")
+    const verdict="ВОПРОСЫ", findings=findingCards([{name:"A",model:"astra",text,verdict}],job)
+    job.review={text,verdict,findings}
+    loadJobs([job])
+    const msg=R.resultsText([job.id],{to:A,record:false,flash:true})
+    assert.match(msg,/rc-j15-0 erase.ts:586 .*проверить остаток после удаления/)
+    assert.match(msg,/\[ЗАМЕТКА\] accept.spec.ts:377 .*lateReason и failedReason/)
+    assert.match(msg,/\[ЗАМЕТКА\] accept.spec.ts:391 .*Сравнить соседнюю запись/)
+    assert.equal(msg.split("lateReason").length,2)
+    assert.deepEqual(openCards([job]).map(f=>f.id),["rc-j15-0"])
+    const again=P.flashReviewFeedback("rc-j15-0 erase.ts:586 Не проверен остаток",[job])
+    assert.match(again,/\[ЗАМЕТКА\] accept.spec.ts:377 .*lateReason и failedReason/)
+    assert.equal(P.flashReviewFeedback(again,[job]),again)
+    assert.deepEqual(unanswered({...job,reported:true,reviewReply:"rc-j15-0 ИСПРАВЛЕНО: проверен остаток"}),[])
+    assert.ok(msg.length<=P.RESULTS_MAX)
+})
+
+test("в сводке Flash замечания к одобренному коду остаются рекомендациями",async()=>{
+    const {findingCards,openCards}=await import("./review-findings.mjs")
+    const job={id:"j17",tree:A,task:"review",auto:true,status:"ok",label:"Ревью"}
+    const text="ВЕРДИКТ: ЗА\n- [ЗАМЕТКА] a.ts:1 — Уточнить пример для b.ts:2, token=hidden"
+    const verdict="ЗА",findings=findingCards([{name:"A",model:"astra",text,verdict}],job)
+    job.review={text,verdict,findings}
+    loadJobs([job])
+    const msg=R.resultsText([job.id],{to:A,record:false,flash:true})
+    assert.match(msg,/\[ЗАМЕТКА\] a.ts:1, b.ts:2 — Уточнить пример/)
+    assert.doesNotMatch(msg,/token=hidden|rc-j17-0/)
+    assert.deepEqual(openCards([job]),[])
+})
+
+test("при повторной сборке длинного отчёта Flash видит все открытые заметки, включая последнюю",async()=>{
+    const {findingCards}=await import("./review-findings.mjs")
+    const job={id:"j19",tree:A,task:"review",auto:true,status:"fail",label:"Ревью"}
+    const text=["ВЕРДИКТ: ВОПРОСЫ",
+        ...[1,2,3,4].map(n=>"- a.ts:"+n+" — причина"+n+"!".repeat(2200)+" ¦ сценарий"+n+" ¦ test=x ¦ результат"+n),
+        ...[5,6,7,8].map(n=>"- [ЗАМЕТКА] b.ts:"+n+" — рекомендация"+n+"!".repeat(1600))].join("\n")
+    const verdict="ВОПРОСЫ", findings=findingCards([{name:"A",text,verdict}],job)
+    findings[5].status="closed"
+    job.review={text,verdict,findings}
+    loadJobs([job])
+    const msg=R.resultsText([job.id],{to:A,record:false,flash:true})
+    for (const n of [1,2,3,4]) assert.ok(msg.includes("rc-j19-"+(n-1)+" a.ts:"+n+" причина"+n))
+    for (const n of [5,7,8]) assert.equal(msg.split("рекомендация"+n).length,2)
+    assert.doesNotMatch(msg,/рекомендация6/)
     assert.ok(msg.length<=P.RESULTS_MAX)
 })
 
@@ -419,6 +529,60 @@ test("слот получает сравнение и путь до длинно
     assert.match(msg,/pages\/\[id\]\.vue/)
     assert.match(msg,/ДАЛЬШЕ: ПЕРЕПРОГОН/)
     assert.doesNotMatch(msg,/Нужно от оркестратора/)
+})
+
+test("остановка внутри пяти секунд и повторный старт оставляют одну карточку с ошибкой теста", async () => {
+    const {logPath} = await import("./config.mjs")
+    const {settled} = await import("./store.mjs")
+    const slot = fake(A)
+    const job = {id:"j94",tree:A,task:"jest",auto:true,status:"fail",label:"Тесты",endedAt:Date.now(),
+        factoryWave:"WV-9201",fpStart:"v",fpEnd:"v"}
+    loadJobs([job])
+    fs.mkdirSync(path.dirname(logPath(job.id)),{recursive:true})
+    fs.writeFileSync(logPath(job.id),"TypeError: fixture.mockReturnValue is not a function")
+    R.queueResult(job)
+    R.queueResult(job)
+    clearTimeout(R.resultQ.get(A)?.timer)
+    assert.deepEqual(R.resultQ.get(A)?.ids,[job.id])
+    assert.equal(job.resultPending,true)
+    const journal = JSON.stringify([job])
+    R.resultQ.clear()
+    // Второй сбой между сохранением карточки и записью снятого маркера.
+    for (let i=0;i<2;i++) {
+        loadJobs(JSON.parse(journal))
+        R.restorePendingResults()
+        loadInbox()
+        assert.deepEqual(inboxCards().filter(c=>c.kind==="result").map(c=>c.jobs),[[job.id]])
+        assert.deepEqual(got(slot),[])
+    }
+    assert.equal((await R.sendBatch(A)).code,200)
+    assert.match(got(slot)[0],/fixture.mockReturnValue/)
+    await settled()
+    loadInbox()
+    R.restorePendingResults()
+    assert.equal((await R.sendBatch(A)).code,404)
+    assert.equal(got(slot).length,1)
+})
+
+test("просмотр карточек не теряет падение при незавершённом или отменённом повторе", () => {
+    const j={id:"j96",tree:A,task:"jest",auto:true,status:"fail",queuedAt:1,fpStart:"v",fpEnd:"v",factoryWave:"WV-9201"}
+    const card={kind:"result",tree:A,jobs:[j.id]}
+    const newer={...j,id:"j97",queuedAt:2,status:"ok",code:0}
+    for (const extra of [{status:"queued"},{status:"running"},{cancelled:true},{infra:true},{factoryWave:"WV-9202"},{fpEnd:"x"}]) {
+        loadJobs([j,{...newer,...extra}])
+        assert.equal(R.inboxStale(card),"")
+        assert.deepEqual(card.jobs,[j.id])
+    }
+    loadJobs([j,newer])
+    assert.ok(R.inboxStale(card))
+})
+
+test("перезапуск не поднимает старые падения, уже переданные итоги и отдельное ревью", () => {
+    const changes=[{resultPending:undefined},{reported:true},{cancelled:true},{skipped:true},{quarantine:true},
+        {retryAt:42},{task:"review",review:{verdict:"ПРОТИВ"}},{status:"ok"},{splitOf:"j20"}]
+    loadJobs(changes.map((extra,i)=>({id:"j"+i,tree:A,task:"jest",auto:true,status:"fail",endedAt:1,resultPending:true,...extra})))
+    R.restorePendingResults()
+    assert.deepEqual(inboxCards(),[])
 })
 
 test("пакет с падением уходит один раз автору без вызова оркестратора", async () => {
@@ -458,4 +622,56 @@ test("реальная сборка пакета с длинными подск�
         assert.ok(line?.includes(f.reproduce) && line.includes(f.check.slice(7)),f.id)
     }
     assert.ok(msg.length<=P.RESULTS_MAX)
+})
+
+test("отдельная доставка замечаний ревью переживает перезапуск без карточки тестов",async()=>{
+    const {settings}=await import("./config.mjs")
+    const {deferredReview}=await import("./automatic-results.mjs")
+    const auto=settings.autoTrain
+    settings.autoTrain=true
+    try {
+        const job={id:"j98",tree:A,task:"review",status:"fail",auto:true,review:{verdict:"ПРОТИВ"},
+            reviewWave:"WV-9201",fpStart:"v",fpEnd:"v",endedAt:1}
+        R.queueResult(job)
+        assert.ok(job.reviewPending)
+        const restored=JSON.parse(JSON.stringify(job))
+        loadJobs([restored])
+        R.restorePendingResults()
+        assert.deepEqual(inboxCards(),[])
+        const t={key:A,exists:true,fp:"v",wave:job.reviewWave,review:{...job.review,fresh:true,jobId:job.id}}
+        assert.deepEqual(deferredReview(t,job.id,[restored]),[job.id])
+        R.markReported([job.id],"auto")
+        assert.ok(!restored.reviewPending)
+        assert.deepEqual(deferredReview(t,job.id,[restored]),[])
+    } finally { settings.autoTrain=auto }
+})
+
+test("отключение слота или пауза хода после постановки пакета не будит живого автора",async()=>{
+    const {settings}=await import("./config.mjs")
+    const prev={off:settings.autoTrainOff,auto:settings.autoTrain,results:settings.autoResults,sessions:S.agentSessions}
+    try {
+        settings.autoTrain=settings.autoResults=true
+        const slot=fake(A)
+        for(const bySlot of [true,false]){
+            settings.autoTrainOff=bySlot ? {[A]:Date.now()} : {}
+            S.agentSessions=bySlot ? {} : {[A]:{pausedTurn:{wave:"WV-9201"}}}
+            const j={id:bySlot?"j901":"j902",tree:A,task:"jest",auto:true,status:"fail",label:"Тесты",fpStart:"v",fpEnd:"v",endedAt:Date.now()}
+            loadJobs([j])
+            R.queueResult(j)
+            clearTimeout(R.resultQ.get(A)?.timer)
+            R.flushResults(A,0)
+            assert.ok(!j.reported)
+            assert.ok(!R.resultQ.has(A))
+            assert.deepEqual(got(slot),[])
+            loadInbox()
+            assert.ok(inboxCards().some(c=>c.kind==="result" && c.jobs.includes(j.id)))
+        }
+    } finally {
+        settings.autoTrain=prev.auto
+        settings.autoTrainOff=prev.off
+        settings.autoResults=prev.results
+        S.agentSessions=prev.sessions
+        clearTimeout(R.resultQ.get(A)?.timer)
+        R.resultQ.delete(A)
+    }
 })

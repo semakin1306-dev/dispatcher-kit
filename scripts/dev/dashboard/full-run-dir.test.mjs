@@ -50,6 +50,37 @@ test("подготовка папки прогона — один раз на sh
     await assert.rejects(prepOnce("s2", () => { }, { dir: runDir, cmds: ["bad"], sh: async () => 3 }), /подготовка папки прогона не прошла \(код 3\): bad/);
 });
 
+test("утраченные типы на том же SHA восстанавливаются один раз для всех частей без переустановки", async ()=>{
+    const root=path.join(dir,"prepared"), pkg=path.join(root,"packages","lib"), out=path.join(pkg,"dist");
+    fs.mkdirSync(path.join(pkg,"src"),{recursive:true});
+    fs.writeFileSync(path.join(root,"package.json"),JSON.stringify({private:true,workspaces:["packages/*"]}));
+    fs.writeFileSync(path.join(pkg,"package.json"),JSON.stringify({name:"lib",scripts:{build:"tsc"},main:"dist/index.js",types:"dist/index.d.ts"}));
+    fs.writeFileSync(path.join(pkg,"src","index.ts"),"export const x = 1");
+    const {PROJECT}=await import("../slots.mjs");
+    const build=PROJECT.slotPrepare.find(s=>s.when==="build").run;
+    const ran=[];
+    let produce=true;
+    const sh=async cmd=>{
+        ran.push(cmd);
+        if (cmd===build && produce) {
+            fs.mkdirSync(out,{recursive:true});
+            fs.writeFileSync(path.join(out,"index.js"),"export const x = 1");
+            fs.writeFileSync(path.join(out,"index.d.ts"),"export declare const x: number");
+        }
+        return 0;
+    };
+    const prep=()=>prepOnce("same",()=>{},{dir:root,cmds:["install",build],hook:false,sh});
+    await prep();
+    await prep();
+    assert.deepEqual(ran,["install",build]);
+    fs.unlinkSync(path.join(out,"index.d.ts"));
+    await Promise.all([prep(),prep()]);
+    assert.deepEqual(ran,["install",build,build]);
+    fs.unlinkSync(path.join(out,"index.js"));
+    produce=false;
+    await assert.rejects(prep(),/не готовы пакеты/);
+});
+
 test("полный прогон: большие части по шаблону — корзины равной длительности по замерам; прочие части как были", async () => {
     const { balancePlan } = await import("./full-run.mjs");
     const files = { "be-int-legacy-1": ["__tests__/a.spec.ts", "__tests__/b.spec.ts"], "be-int-legacy-2": ["__tests__/c.spec.ts", "__tests__/d.spec.ts", "__tests__/e.spec.ts"] };

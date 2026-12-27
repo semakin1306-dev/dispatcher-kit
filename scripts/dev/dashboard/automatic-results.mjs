@@ -1,3 +1,18 @@
+import {digestKey,lookup} from "./attempts.mjs"
+
+// Отправленное замечание гарда можно вернуть только по явной сверке оборванной
+// попытки. Падение, код и уточнённый план должны по-прежнему совпадать.
+export function checkedGuard(data,t,j,guards) {
+    const wave=t.wagon || t.wave
+    if (!j?.reported || !j.auto || !guards.has(j.task) || j.tree!==t.key || j.status!=="fail" ||
+        t.verdict?.guards!=="fail" || t.verdict.gfailJob!==j.id || j.factoryWave!==wave ||
+        !t.fp || j.fpStart!==t.fp || j.fpEnd!==t.fp || !t.reviewScope) return
+    const id=digestKey("results",wave,[j.id]),row=lookup(data,t.key,id),retry=row?.guardRetry
+    if (!retry || row.state!=="checked" || !row.retryResults || row.kind!=="results" || row.wave!==wave ||
+        retry.job!==j.id || retry.fp!==t.fp || retry.scope!==t.reviewScope || lookup(data,t.key,digestKey(id,row.attempt))) return
+    return retry
+}
+
 // Последний законченный результат для одного задания и снимка. Разные фильтры,
 // части и волны не могут отменять друг друга. Повтор с пропуском доказательств
 // не закрывает старое падение.
@@ -12,8 +27,12 @@ export function automaticResults(tree, ids, jobs, fp) {
             continue
         }
         if (j.fpStart && fp && j.fpStart!==fp) continue
-        const key=JSON.stringify([j.task,j.input||"",j.factoryWave||j.reviewWave||"",j.fpStart,j.reviewDocs,j.reviewScope,j.factoryStart,j.splitParent,j.shard,j.runDir])
-        if (j.infra || j.envFail || j.fpEnd && j.fpStart && j.fpStart!==j.fpEnd ||
+        const key=JSON.stringify([j.task,j.input||"",j.factoryWave||j.reviewWave||j.resultWave||"",j.fpStart,j.reviewDocs,j.reviewScope,j.factoryStart,j.splitParent,j.shard,j.runDir])
+        // Полный повтор на том же снимке уже заменил технический сбой.
+        // Прогон остаётся в истории, повторно звать владельца не требуется.
+        if (observed.has(key) && j.fpEnd===fp && (j.task!=="review" || j.reviewScope)) continue
+        if (j.infra || j.envFail || j.factoryError || j.retryAt || j.factoryStart && j.factoryStart!==j.factoryEnd ||
+            j.fpEnd && j.fpStart && j.fpStart!==j.fpEnd ||
             j.task==="review" && !j.review?.verdict) {
             if (selected && j.status==="fail" && !j.reported) held.push(j.id)
             continue
@@ -33,8 +52,21 @@ export function deferredFailures(t,ids,jobs) {
     if (!wave || !t.fp || t.readOnly || t.archived || t.verdict?.merged || !t.exists || t.planError) return []
     const selected=new Set(ids)
     const matching=jobs.filter(j=>selected.has(j.id) && j.tree===t.key && j.auto===true &&
-        j.fpStart===t.fp && j.fpEnd===t.fp && (j.factoryWave || j.reviewWave || "").toUpperCase()===wave)
+        (!j.epic || !t.epic || j.epic===t.epic) && (!j.resultBranch || j.resultBranch===t.branch) &&
+        !j.retryAt && (!j.factoryStart || j.factoryStart===j.factoryEnd) &&
+        j.fpStart===t.fp && j.fpEnd===t.fp && (j.factoryWave || j.reviewWave || j.resultWave || "").toUpperCase()===wave)
     return automaticResults(t.key,matching.map(j=>j.id),jobs,t.fp).ready
+}
+
+// Перенос снимает старую квоту, но автору всё ещё нужны замечания к неизменившемуся коду.
+// Это адрес доставки, он не выдаёт дополнительную попытку ревью.
+export function feedbackCheckpoint(t,policy) {
+    const wave=(t.wagon || t.wave || "").toUpperCase()
+    const checkpoint=policy.reviewAfter?.[wave]
+    if (checkpoint) return checkpoint
+    const r=t.review
+    if (!policy.astraWaves?.includes(wave) || !r || r.reported || !r.verdict || r.verdict==="ЗА") return
+    if (r.pendingFeedback || r.fresh) return r.jobId
 }
 
 // Вердикт хранится отдельно от карточки тестов. При выдаче ещё одного

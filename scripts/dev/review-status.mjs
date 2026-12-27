@@ -6,7 +6,7 @@
 import "./select-project.mjs";
 import { readEventJournalAsync } from "./dashboard/event-journal.mjs";
 import { reviewReturns } from "./dashboard/review-cycle.mjs";
-import { reviewCosts } from "./dashboard/review-costs.mjs";
+import { reviewTraffic } from "./dashboard/review-costs.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { DATA, PORT } from "./dashboard/config.mjs";
@@ -32,7 +32,6 @@ const p90 = (v) => { const x = [...v].sort((a, b) => a - b); return x.length ? x
 
 let state = null;
 try { state = await get("/api/state"); } catch { /* история всё равно есть */ }
-const live = (state && state.jobs || []).filter((j) => j.task === "review" && ["queued", "waiting", "running"].includes(j.status));
 const by = new Map();
 try {
     for (const l of fs.readFileSync(path.join(DATA, "runs.jsonl"), "utf8").split("\n")) {
@@ -55,7 +54,11 @@ const rows = [...by.values()].filter((j) => (!EPIC || j.epic === EPIC) && (j.sta
     const st = j.startedAt || j.queuedAt || 0, en = j.endedAt || 0;
     return { j, st, en, dur: en && st ? en - st : 0, verdict: (j.review || {}).verdict || "", votes: (j.review || {}).votes || [] };
 });
-const done = rows.filter((x) => x.en);
+// Снятое с очереди задание не выполняло ревью. Оно не увеличивает ни
+// длительность проверки, ни число повторных кругов или отказов без вердикта.
+const notStarted = rows.filter(x => x.en && !x.j.startedAt && !x.j.reviewInvoked && !x.verdict);
+const skipped = new Set(notStarted);
+const done = rows.filter((x) => x.en && !skipped.has(x));
 const running = rows.filter((x) => !x.en);
 const durs = done.map((x) => x.dur);
 const noV = done.filter((x) => !x.verdict);
@@ -71,14 +74,16 @@ const perTree = new Map();
 for (const x of done) perTree.set(x.j.tree, (perTree.get(x.j.tree) || 0) + 1);
 const findings = done.reduce((n, x) => n + (((x.j.review || {}).findings || []).length), 0);
 const journal = await readEventJournalAsync(path.join(DATA,"events.jsonl"),32e6).catch(() => null);
-const costs = journal && reviewCosts(journal.rows,cutAt,EPIC);
+const {providers,requests}=reviewTraffic(journal?.rows || [],cutAt,EPIC);
+const costs=providers.length===1 ? providers[0] : null;
 const report = {
-    costs, returns:reviewReturns(done.map(x=>x.j)),
+    costs, providers, requests, returns:reviewReturns(done.map(x=>x.j)),
     at: Date.now(), epic: EPIC || null, sinceDays: DAYS,
     current: running.map((x) => ({
-        id: x.j.id, tree: x.j.tree, elapsedMin: mins(Date.now() - x.st), etaMin: mins(x.j.etaMs || 0), size: x.j.size,
+        id: x.j.id, tree: x.j.tree, status:x.j.status, elapsedMin: mins(Date.now() - x.st), etaMin: mins(x.j.etaMs || 0), size: x.j.size,
         lastOutAgeMin: x.j.lastOutAt ? mins(Date.now() - x.j.lastOutAt) : null,
     })),
+    notStarted: notStarted.map(({j,dur})=>({id:j.id,tree:j.tree,status:j.status,waitMin:mins(dur)})),
     summary: {
         done: done.length, medianMin: mins(median(durs)), p90Min: mins(p90(durs)), maxMin: mins(Math.max(0, ...durs)),
         noVerdict: noV.length, bVotes: bVotes.filter((v) => v.verdict).length, bTotal: bVotes.length,
@@ -101,18 +106,30 @@ if (!rows.length) {
     P("За это окно ревью не было.");
     process.exit(0);
 }
+if (notStarted.length)
+    P("Снято до запуска — "+notStarted.length+". Последнее задание "+notStarted.at(-1).j.id+".");
 if (running.length) {
-    P("\n⏳ Идёт сейчас:");
-    for (const x of running)
+    P("\n⏳ Текущие задания");
+    for (const x of running) {
+        if (!x.j.startedAt && x.j.status === "queued") {
+            P("  "+x.j.id+" "+x.j.tree+" · в очереди "+mins(Date.now()-x.st)+" мин");
+            continue;
+        }
         P("  " + x.j.id + " " + x.j.tree + " · " + mins(Date.now() - x.st) + " мин из ETA " + (x.j.etaMs ? mins(x.j.etaMs) : "—") +
-            " · дифф " + (x.j.size || "—") + " · без вывода " + (x.j.lastOutAt ? mins(Date.now() - x.j.lastOutAt) + " мин" : "—"));
+            " · без вывода " + (x.j.lastOutAt ? mins(Date.now() - x.j.lastOutAt) + " мин" : "—"));
+    }
 }
 P("\nИтог: " + done.length + " завершено · медиана " + report.summary.medianMin + " мин · p90 " + report.summary.p90Min + " · максимум " + report.summary.maxMin + " · без вердикта " + noV.length);
 
 for (const item of report.returns) {
     P(item.wave+" · ревью "+item.rounds+" · все прежние закрыты при отказе "+item.replaced+" · остались прежние "+item.pending);
 }
-if (costs?.calls) {
+for (const r of requests) {
+    P(r.id+" · "+r.model+" · изменения после "+r.previous+" · патч "+r.patchChars+" знаков · отправлено "+r.chars+
+        (r.fullChars ? " из "+r.fullChars : "")+" знаков"+(r.tokens==null ? " · нет замера" : " · "+r.tokens+" токенов без чтения кэша"));
+}
+for (const costs of providers) {
+    P(costs.name);
     P(`По доступным событиям · вызовов ${costs.calls}, повторных ${costs.repeats}, продолжений ${costs.continued}, в чистом контексте ${costs.clean}`);
     P(`Токены без чтения кэша · ${costs.tokens}, из них на повторы ${costs.repeatTokens}, без измерения ${costs.unknown}`);
 }

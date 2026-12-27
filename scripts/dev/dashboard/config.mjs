@@ -49,7 +49,7 @@ export const SETTINGS_FILE = path.join(DATA, "settings.json")
 export const settings = { ...DEFAULT_SETTINGS }
 
 // Журнал прогонов: runs.jsonl, только дозапись. Каждая смена записи прогона — строка; при старте побеждает последняя
-// строка по id. В памяти — последние KEEP_JOBS прогонов, на диске — все.
+// строка по id. В памяти — последние KEEP_JOBS прогонов и хвосты незавершённых очередей, на диске — все.
 export const RUNS_JSONL = path.join(DATA, "runs.jsonl"), KEEP_JOBS = Number(process.env.DASH_KEEP_JOBS) || 2000
 export const jobNum = (j) => Number(String(j && j.id || "").slice(1)) || 0
 

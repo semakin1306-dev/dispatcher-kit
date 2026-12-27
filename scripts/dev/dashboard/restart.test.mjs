@@ -235,8 +235,8 @@ test("restart-dashboard.mjs start/restart/status/stop: управление св
         ...process.env, DASH_DIR: root, DASH_DATA: dir, DASH_DRY: "1", DASH_PORT: String(port),
         DISPATCHER_HOME: join(dir, "no-home.json"), DISPATCHER_PROJECT: join(root, "test/fixtures/project.demo.json"),
     };
-    const run = (op) => new Promise((done, fail) => {
-        const p = spawn(process.execPath, [RESTART, op, "--wait-min=0.1"], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const run = (...args) => new Promise((done, fail) => {
+        const p = spawn(process.execPath, [RESTART, ...args, "--wait-min=0.1"], { env, stdio: ["ignore", "pipe", "pipe"] });
         let out = "";
         p.stdout.on("data", (x) => { out += x; });
         p.stderr.on("data", (x) => { out += x; });
@@ -261,6 +261,26 @@ test("restart-dashboard.mjs start/restart/status/stop: управление св
         assert.match(restarted.out, /сухая проверка журналов/);
         assert.doesNotMatch(restarted.out, /тесты диспетчерской/);
         assert.notEqual((await run("status")).out, status.out);
+        const base = "http://127.0.0.1:" + port;
+        const state = async () => {
+            for (let i = 0; i < 100; i++) {
+                const s = await (await fetch(base + "/api/state")).json();
+                if (!s.booting) return s;
+                await new Promise(done => setTimeout(done, 100));
+            }
+            assert.fail("сервер не подготовил снимок");
+        };
+        assert.equal((await state()).drain, null);
+        const waiting = await run("restart", "--keep-drain");
+        assert.equal(waiting.code, 0, waiting.out);
+        assert.equal((await state()).drain?.standby, true);
+        assert.equal((await state()).jobs.some(j => ["running", "queued", "waiting"].includes(j.status)), false);
+        const token = pageToken(await (await fetch(base + "/")).text());
+        const resume = await fetch(base + "/api/drain", {
+            method: "POST", headers: { "content-type": "application/json", "x-dash-token": token }, body: JSON.stringify({ on: false }),
+        });
+        assert.equal(resume.status, 200);
+        assert.equal((await state()).drain, null);
         const stopped = await run("stop");
         assert.equal(stopped.code, 0, stopped.out);
         assert.match(stopped.out, /остановлена/);

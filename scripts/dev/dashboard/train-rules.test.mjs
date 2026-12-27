@@ -1,5 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import { EPIC_CLI } from "../slots.mjs";
 import {
     ORCH_TRAINS_RULE,
     TRAIN_AREAS,
@@ -72,8 +73,9 @@ describe("реестр поездов", () => {
         assert.throws(() => newTrain(e, { area: "web", palette: PALETTE }), /больше 10/);
     });
     test("правило поездов для оркестратора: путь к команде эпиков — дома диспетчерской, без дат", () => {
-        assert.match(ORCH_TRAINS_RULE, /scripts\/dev\/epic\.mjs add-wagon --train ТN/);
-        assert.doesNotMatch(ORCH_TRAINS_RULE, /\d{2}\.\d{2}/);
+        assert.ok(ORCH_TRAINS_RULE.includes(`node ${EPIC_CLI} add-wagon --train ТN`));
+        // В пути установки может быть версия Node, например 22.23.5. Даты запрещены в самом тексте правила.
+        assert.doesNotMatch(ORCH_TRAINS_RULE.replace(EPIC_CLI, "{{epicCli}}"), /\d{2}\.\d{2}/);
     });
     test("вагоны: номер в эпике один раз, заголовок без номера, тесты — задачи области с номером волны, after — свои и чужие через @", () => {
         const e = epic();

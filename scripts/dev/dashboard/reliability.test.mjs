@@ -128,3 +128,63 @@ test("аудит спецификаций замечает пропавшие с
   fs.writeFileSync(path.join(dir,"b.md"),"## ADR-002\nСм. ADR-001")
   assert.deepEqual(documentAudit(dir),[])
 })
+
+test("повторная доставка после сверки привязана к попытке, результатам и волне",async()=>{
+  const {resultsOperation}=await import("./attempts.mjs")
+  const key="test-results",wave=input.wave,ids=["j9","j1"]
+  const operation=()=>resultsOperation(data,key,wave,ids)
+  const id=operation(),op=claim(data,{...input,key,id,kind:"results"})
+  progress(op,"unknown")
+  assert.equal(operation(),id)
+  checked(data,key,op.row.attempt,{retryResults:true})
+  const next=operation()
+  assert.notEqual(next,id)
+  assert.equal(resultsOperation(data,key,wave,[...ids].reverse()),next)
+  const retry=claim(data,{...input,key,id:next,kind:"results"})
+  progress(retry,"returned")
+  assert.throws(()=>claim(data,{...input,key,id:operation()}),/уже выдавалась/)
+})
+
+test("повтор формата доступен один раз после адресной сверки на том же снимке",async()=>{
+  const {resultsOperation}=await import("./attempts.mjs")
+  const {FLASH}=await import("./flash.mjs")
+  const {checkedFormat}=await import("./flash-format.mjs")
+  const key="test-format",wave=input.wave,ids=["j5"]
+  const operation=()=>resultsOperation(data,key,wave,ids)
+  const op=claim(data,{...input,key,id:operation(),model:FLASH,kind:"results"})
+  const tree={key,wave,review:{jobId:"j5",fresh:true},fp:"same",reviewScope:"scope"}
+  const job={id:"j5",tree:key,reported:true,flashOnly:true,flashGate:{status:"red"},fpStart:"same",fpEnd:"same",flashReservation:"s"}
+  const formatRetry={kind:"patch",job:"j5",card:"rc-j5-0",screen:"s",prior:"p",fp:"same",scope:"scope"}
+  progress(op,"unknown")
+  assert.equal(checkedFormat(data,tree,job),undefined)
+  checked(data,key,op.row.attempt,{retryResults:true,formatRetry})
+  assert.deepEqual(checkedFormat(data,tree,job),formatRetry)
+  assert.equal(checkedFormat(data,{...tree,fp:"other"},job),undefined)
+  assert.equal(checkedFormat(data,tree,{...job,reviewReply:"ответ"}),undefined)
+  const retry=claim(data,{...input,key,id:operation(),kind:"results"})
+  progress(retry,"returned")
+  assert.equal(checkedFormat(data,tree,job),undefined)
+})
+
+test("повтор гарда привязан к сверенной попытке, плану, вагону и снимку, второй раз не выдаётся",async()=>{
+  const {resultsOperation}=await import("./attempts.mjs")
+  const {checkedGuard}=await import("./automatic-results.mjs")
+  const key="test-guard",wave=input.wave,ids=["j6"],guards=new Set(["guard"])
+  const operation=()=>resultsOperation(data,key,wave,ids)
+  const op=claim(data,{...input,key,id:operation(),kind:"results"})
+  const tree={key,wagon:wave,verdict:{guards:"fail",gfailJob:"j6"},fp:"same",reviewScope:"scope"}
+  const job={id:"j6",task:"guard",tree:key,reported:true,auto:true,status:"fail",factoryWave:wave,fpStart:"same",fpEnd:"same"}
+  const guardRetry={job:"j6",fp:"same",scope:"scope"}
+  progress(op,"unknown")
+  const eligible=(t={},j={})=>checkedGuard(data,{...tree,...t},{...job,...j},guards)
+  assert.equal(eligible(),undefined)
+  assert.throws(()=>checked(data,key,op.row.attempt,{retryResults:true,guardRetry:{...guardRetry,job:"j7"}}),/привязки/)
+  checked(data,key,op.row.attempt,{retryResults:true,guardRetry})
+  assert.deepEqual(eligible(),guardRetry)
+  for(const delta of [{reviewScope:"new"},{fp:"new"},{wagon:"WV-0008"},{verdict:{guards:"green"}}]) assert.equal(eligible(delta),undefined)
+  for(const delta of [{auto:false},{factoryWave:"WV-0008"},{fpStart:"old"},{task:"review"},{reported:false}]) assert.equal(eligible({},delta),undefined)
+  const repeat=claim(data,{...input,key,id:operation(),kind:"results"})
+  assert.equal(eligible(),undefined)
+  progress(repeat,"returned")
+  assert.equal(eligible(),undefined)
+})

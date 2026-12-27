@@ -42,23 +42,29 @@ function parse(text,id,n) {
   return {vote,marks,body:body.join("\n")}
 }
 
-export async function audit({data,identity,snapshot,parts,risky,fast,render,run,progress,force,cancelled,runtime,previous,delta,remember,clean=false,preferClean}) {
+export async function audit({data,identity,snapshot,parts,risky,fast,render,run,progress,force,cancelled,runtime,previous,delta,remember,clean=false,preferClean,singleCall=false,repeat}) {
   // В Codex передаём связанные изменения вместе, чтобы ревьюер видел и реализацию, и её тесты.
   const checks = axes.slice(0,risky ? 12 : fast ? 4 : 8)
   const codex = runtime === "codex"
-  const split = packets(parts,codex ? CODEX_PACKET_LIMIT : 8000)
+  const limit = singleCall && codex ? 320000 : CODEX_PACKET_LIMIT
+  const split = packets(parts,codex ? limit : 8000)
   // Большой исходный снимок не мешает целиком проверить небольшую разницу.
   // Истории отдельных фрагментов не продолжаем. Для них нужен самодостаточный запрос.
-  const eligible = codex && !force && (previous?.id || clean && previous?.segmented) && delta
+  if (repeat && (!singleCall || !codex || !repeat.text?.trim() || repeat.text.length>CODEX_PACKET_LIMIT))
+    throw Error("Нет допустимого пакета повторного ревью Astra")
+  const eligible = !repeat && codex && !force && (previous?.id || clean && previous?.segmented) && delta
   const compact = eligible && split.length > 1 && !cancelled() ? await delta() : null
   const joined = compact && compact.length <= CODEX_PACKET_LIMIT && compact.length < parts.reduce((n,p) => n+p.block.length,0)
-  const chunks = joined ? [parts.map(p => p.block).join("")] : split
+  const chunks = repeat || joined ? [parts.map(p => p.block).join("")] : split
+  if (singleCall && chunks.length>1) throw Error("Аудит требует нескольких запросов. Разделите задачу до ревью")
   const dir = path.join(data,"audit","checks")
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
   const results = []
   for (const [i,chunk] of chunks.entries()) {
     if (cancelled()) return {ok:false,err:"Ревью отменено"}
-    const base = render(chunk), position = (i+1)+"/"+chunks.length
+    const full = render(chunk), base = repeat ? repeat.text : full, position = (i+1)+"/"+chunks.length
+    if (repeat && base.length>=full.length)
+      throw Error("Повтор Astra не короче полной проверки. Нужен разбор границ правки")
     const id = digest(JSON.stringify([snapshot,identity,position,base])).slice(0,16)
     const tail = "\n\n"+prompt("audit-packet",{position,id,axes:checks.join(", "),marks:"+".repeat(checks.length)})
     const input = base+tail
@@ -75,14 +81,14 @@ export async function audit({data,identity,snapshot,parts,risky,fast,render,run,
       const single = runtime === "codex" && chunks.length === 1
       const next = single && eligible ? (joined ? compact : await delta()) : null
       const resume = next && next.length < base.length ? previous : null
-      const isolated = !!resume && (clean || !!preferClean?.())
-      const r = isolated ? await run(next+tail,undefined,true) : await reviewRound({previous:resume,full:input,next:next+tail,run,cancelled,allowReset:!joined})
+      const isolated = !!repeat || !!resume && (clean || !!preferClean?.())
+      const r = isolated ? await run(repeat ? input : next+tail,undefined,true) : await reviewRound({previous:resume,full:input,next:next+tail,run,cancelled,allowReset:!singleCall && !joined})
       if (!r.ok || cancelled()) return {...r,ok:false,text:""}
       if (factory("redact")) r.text = mask(r.text)
       result = parse(r.text,id,checks.length)
       if (!result) return {ok:false,text:"",err:"Неполная оценка фрагмента "+position}
       if (single && r.sessionId) remember?.(r.sessionId, {continued:!!r.continued,reset:!!r.reset,
-          clean:isolated,fullChars:input.length,sentChars:isolated || r.continued ? next.length+tail.length : input.length})
+          clean:isolated,fullChars:full.length+tail.length,sentChars:next && (isolated || r.continued) ? next.length+tail.length : input.length})
       writeAtomicSync(file,JSON.stringify({hash:digest(key+r.text),text:r.text}),{mode:0o600})
     }
     results.push(result)

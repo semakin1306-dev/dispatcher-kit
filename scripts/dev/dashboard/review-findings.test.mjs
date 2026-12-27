@@ -40,6 +40,14 @@ test("ЗА — заметки не блокируют; без вердикта �
     assert.equal(c[0].verdict, "ЗА");
 });
 
+test("уже доставленная заметка на строке 10 не вытесняет такую же на строке 1",async()=>{
+    const {reviewNotesForAuthor}=await import("./review-findings.mjs")
+    const notes=[1,10].map(n=>"- [ЗАМЕТКА] `a.ts:"+n+"` — пример")
+    const verdict="ЗА", findings=findingCards([{verdict,text:notes.join("\n")}],{id:"j9"})
+    const job={task:"review",review:{verdict,findings}}
+    assert.equal(reviewNotesForAuthor([job],notes[1],100),"[ЗАМЕТКА] a.ts:1 — пример")
+})
+
 test("несколько файлов в одном пункте — несколько комментариев; диапазон строк", () => {
     const c = parseFindingLine("- `apps/a.ts:10-12` + `apps/b.ts:7` — одна причина", { verdict: "ПРОТИВ" });
     assert.deepEqual(c.map((x) => [x.file, x.line, x.lineEnd]), [["apps/a.ts", 10, 12], ["apps/b.ts", 7, 7]]);
@@ -154,6 +162,54 @@ test("при повторной доставке учитываются отве
     assert.equal(recovered.review.findings[0].status,"open")
 })
 
+test("нехватка доступа у автора не служит доказательством для повтора ревью по старому докладу",async()=>{
+    const {unanswered}=await import("./review-findings.mjs")
+    const id="rc-j15-0",findings=[{id,severity:"blocking",status:"open"}]
+    const job={task:"review",reported:true,review:{verdict:"ВОПРОСЫ",replyProtocol:2,findings},reviewAnswered:[id]}
+    const check=reply=>unanswered({...job,reviewReply:id+" ВОЗРАЖЕНИЕ: "+reply}).map(f=>f.id)
+    assert.deepEqual(check("erase.ts вне разрешённой области этой задачи, его содержимое не предоставлено"),[id])
+    assert.deepEqual(check("серверный файл мне не выдан"),[id])
+    assert.deepEqual(check("по тесту пользователь без прав получает 403, документ не выдан"),[])
+    assert.deepEqual(check("тест подтверждает 403, файл не выдан пользователю соседнего проекта"),[])
+})
+
+test("до записи правки, в журнале и перед ревью действует один протокол ответов на текущие блокеры",async()=>{
+    const {missingAnswerIds,recordReviewReply,unanswered}=await import("./review-findings.mjs")
+    const ids=["rc-j15-0","rc-j15-1"], note="rc-j15-2"
+    const findings=[...ids,note].map(id=>({id,status:"open",severity:id===note?"note":"blocking"}))
+    const review={verdict:"ВОПРОСЫ",replyProtocol:2,findings}
+    for (const bad of [
+        "rc-j14-0 ИСПРАВЛЕНО: другой пункт, см. rc-j15-0", "rc-j15-0 ВОЗРАЖЕНИЕ: rc-j14-0",
+        "rc-j15-0 ИСПРАВЛЕНО: см. rc-j15-1", "rc-j15-0 ВОЗРАЖЕНИЕ: [source]", "rc-j15-0 без метки",
+        "rc-j15-0 ОТКРЫТО: нет файла", "rc-j15-0 ВОЗРАЖЕНИЕ: нет доступа к исходнику",
+        "rc-j15-0 ВОЗРАЖЕНИЕ: [source] нет файла в текущем задании", "rc-j15-0 ИСПРАВЛЕНО: не исправил, нет доступа",
+        "rc-j15-0 ИСПРАВЛЕНО: проверил тест\nrc-j15-0 ОТКРЫТО: дефект остался",
+    ]) {
+        const job={tree:"t",task:"review",reported:true,review}
+        const report=[bad,"- **rc-j15-1** ИСПРАВЛЕНО: добавлена проверка в test.ts, см. rc-j15-0",note+" совет"].join("\n")
+        assert.deepEqual(missingAnswerIds(ids,report),[ids[0]],bad)
+        assert.equal(recordReviewReply([job],"t",ids,report),1,bad)
+        assert.deepEqual(job.reviewAnswered,[ids[1]],bad)
+        assert.doesNotMatch(job.reviewReply,/rc-j15-2|другой пункт/)
+        assert.deepEqual(unanswered(JSON.parse(JSON.stringify(job))).map(f=>f.id),[ids[0]],bad)
+        const fixed=ids[0]+" ВОЗРАЖЕНИЕ: [source] тест авторизации проверяет отказ 403 для пользователя без доступа"
+        assert.equal(recordReviewReply([job],"t",[ids[0]],fixed),1)
+        assert.deepEqual(unanswered(job),[])
+        assert.deepEqual(missingAnswerIds(ids,job.reviewReply),[])
+    }
+})
+
+test("повторный отказ автора отменяет зачёт прежнего ответа, отметка остаётся для оркестратора",async()=>{
+    const {recordReviewReply,unanswered}=await import("./review-findings.mjs")
+    const id="rc-j15-0", findings=[{id,status:"open",severity:"blocking"}]
+    const job={tree:"t",task:"review",reported:true,review:{verdict:"ВОПРОСЫ",replyProtocol:2,findings}}
+    assert.equal(recordReviewReply([job],"t",[id],id+" ИСПРАВЛЕНО: добавлено поле в ответ"),1)
+    assert.equal(recordReviewReply([job],"t",[id],id+" ОТКРЫТО: доступа нет"),0)
+    assert.deepEqual(job.reviewAnswered,[])
+    assert.match(job.reviewReply,/ОТКРЫТО/)
+    assert.deepEqual(unanswered(job),findings)
+})
+
 test("упоминание другого ID внутри ответа и пустой отчёт по нему не закрывают пропуск",async()=>{
     const {recordReviewReply,unanswered}=await import("./review-findings.mjs")
     const findings=[1,2].map(n=>({id:"rc-j5-"+n,severity:"blocking",status:"open"}))
@@ -213,6 +269,8 @@ test("ручное дополнение в плане закрывает тол�
     assert.match(view.reviewReply,/проверка прав/);
     assert.equal(view.review.findings[0].status,"open");
     assert.equal(unanswered(job).length,1);
+    const conflict=plan.replace("a.ts, добавлена проверка прав","a.ts, добавлена проверка прав\nrc-j5-2 ОТКРЫТО: нет файла");
+    assert.equal(unanswered(withPlanReply(job,conflict)).length,1);
     for(const text of [plan.replace("j6","j7"),plan.replace("ИСПРАВЛЕНО","ОТКРЫТО"),plan+"\n"+plan,plan.replace("rc-j5-2","rc-j5-3")])
         assert.equal(unanswered(withPlanReply(job,text)).length,1);
 });

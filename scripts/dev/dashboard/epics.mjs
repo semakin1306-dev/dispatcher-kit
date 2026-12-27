@@ -18,18 +18,21 @@ import { S } from "./state.mjs";
 import { readJson, saveJson } from "./store.mjs";
 import { shardApi } from "./shard.mjs";
 import { jobList } from "./jobs.mjs";
-import { agentCwd, agents, epicOfSlot, push, sendWhenFree } from "./agents.mjs";
-import { DATA, DRY, FINAL, HERE, logEvent, sleep } from "./config.mjs";
+import { agentCwd, agents, agentSession, operationHold, epicOfSlot, push, sendWhenFree } from "./agents.mjs";
+import { DATA, DRY, FINAL, HERE, logEvent, settings, sleep } from "./config.mjs";
+import { stagingSlot } from "./settings.mjs";
 import { spawn as spawnP } from "./spawner.mjs";
 import { git } from "./git.mjs";
 import { syncMemo, syncTargets } from "./idle.mjs";
 import { late } from "./late.mjs";
-import { kick, markSyncing, rebuildOne, snapNow, unmarkSyncing } from "./snapshot.mjs";
+import { isSyncing, kick, markSyncing, rebuildOne, snapNow, unmarkSyncing } from "./snapshot.mjs";
 import { SAFE_GIT } from "./regress.mjs";
 import { applyEpics, epicById, epicOfKey, epicSlots, openEpics, orchKey, setViewEpic, treeByKey, viewEpic } from "./trees.mjs";
-import { dirtyBlockers, parseSync, syncConflictText, syncDirtyText } from "./sync-rules.mjs";
+import { dependencyRoute, dirtyBlockers, parseSync, syncConflictText, syncDirtyText } from "./sync-rules.mjs";
 import { provisionArgs, provisionDue } from "./slot-rules.mjs";
 import { epicPaused } from "./epic-pause.mjs";
+import { slotDecisionOf } from "./slot-done.mjs";
+import { holdReason } from "./auto-merge-rules.mjs";
 
 // Очередь прогонов (runner.mjs) импортирует этот модуль — обратная ссылка поздней привязкой, без цикла импортов.
 const { enqueue } = late("runner.mjs", ["enqueue"]);
@@ -320,6 +323,16 @@ function markSynced(key, r) {
         saveJson(SYNC_MARKS_FILE, S.syncMarks, 1);
 }
 
+// Перед автоматической синхронизацией закрепляем обе ревизии со снимка.
+export async function syncPin(t, staging = snapNow()?.pl?.staging) {
+    if (!t.last?.sha || !staging || !t.branch) return;
+    const refs = await git(t.path, ["rev-parse", "HEAD", "refs/heads/staging"]);
+    if (!refs.ok) return;
+    const [source, base] = refs.out.split("\n");
+    if (!source.startsWith(t.last.sha) || !base?.startsWith(staging)) return;
+    return { source, base, branch:t.branch };
+}
+
 /**
  * Подтянуть staging в слот. opts: { ffOnly — только перемотка вперёд, why — кто просит (в журнал) }.
  * → { ok, text } | { skip } | { conflict: [файлы] } | { fail, dirty? }.
@@ -344,6 +357,7 @@ export async function syncSlot(t, opts) {
 // и сброс ветки слота в это время не начинают (snapshot.mjs isSyncing).
 export async function syncSlotNow(t, opts) {
     if (engineerBusy(t.key)) return {skip:"Слот занят оркестратором"};
+    if (opts.automatic && isSyncing(t.key)) return {skip:"Слот уже синхронизируется",retry:true};
     markSyncing(t.key);
     try {
         return await syncSlotRaw(t, opts);
@@ -356,7 +370,7 @@ export async function syncSlotNow(t, opts) {
 // Порядок проверок: занятый агент и идущие прогоны — первыми, они пишут в ту же папку; дальше без своих коммитов —
 // перемотка, со своими — влив (если не ffOnly). Неудачный влив откатывается сразу: агент получает чистую папку и
 // сообщение с файлами конфликта (syncReport), а не полувлитое дерево.
-async function syncSlotRaw(t, { ffOnly, why }) {
+async function syncSlotRaw(t, { ffOnly, why, automatic, pin, allowed }) {
     // 04.12: эпик на паузе — ветка слота не двигается (ни перемотка, ни влив staging). Один шов на все пути:
     // кнопка, авто-перемотка, автовлив, выдача вагона.
     if (epicPaused(epicOfKey(t.key)))
@@ -368,15 +382,39 @@ async function syncSlotRaw(t, { ffOnly, why }) {
         return { skip: "у слота идут прогоны" };
     const [ah, bh] = await Promise.all([git(t.path, ["rev-list", "--count", "staging..HEAD"]), git(t.path, ["rev-list", "--count", "HEAD..staging"])]);
     const ahead = Number(ah.out || 0), behind = Number(bh.out || 0);
+    if (!ah.ok || !bh.ok || !Number.isInteger(behind) || !Number.isInteger(ahead))
+        return {fail:"Не удалось проверить расхождение со staging",retry:true};
     if (!behind)
         return { ok: true, text: "уже на staging" };
+    // Снимок мог устареть во время ожидания. При автоматическом переносе
+    // проверяем файлы на диске и используем ровно рассмотренный коммит.
+    let target="staging";
+    if (automatic || ffOnly) {
+        const [branch,status,refs] = await Promise.all([
+            git(t.path,["branch","--show-current"]),
+            git(t.path,["status","--porcelain","--untracked-files=all","--ignore-submodules=none"]),
+            git(t.path,["rev-parse","HEAD","refs/heads/staging"]),
+        ]);
+        const [source,base]=refs.out.split("\n");
+        const agent=agents.get(t.key);
+        if (!branch.ok || !t.plannedBranch || t.plannedBranch!==branch.out ||
+            t.readOnly || t.archived || !status.ok || status.out || !refs.ok || !/^[a-f0-9]{40,64}$/.test(base) ||
+            pin && (source!==pin.source || base!==pin.base || branch.out!==pin.branch) ||
+            drainState() || epicPaused(epicOfKey(t.key)) || engineerBusy(t.key) ||
+            automatic && (settings.autoTrainOff?.[t.key] || agentSession(t.key)?.pausedTurn || operationHold(t.key) ||
+                holdReason(slotDecisionOf(t.key),t.fp)) ||
+            agent && !agent.dead && (agent.busy || agent.pending?.size) ||
+            jobList().some(j=>j.tree===t.key && !FINAL.includes(j.status)) || allowed && !allowed())
+            return {skip:"Условия синхронизации изменились, проверьте ветку и чистоту папки",retry:true};
+        target=base;
+    }
     if (!ahead) {
-        const ff = await git(t.path, ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "-q", "staging"], 120000);
+        const ff = await git(t.path, ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "-q", target], 120000);
         return ff.ok ? { ok: true, text: "перемотано на staging (+" + behind + ")" } : { fail: "перемотка не прошла: " + (ff.err || ff.out).split("\n").slice(-2).join(" ") };
     }
     if (ffOnly)
         return { skip: "у ветки свои коммиты — нужна команда оркестратора или кнопка владельца" };
-    const m = await git(t.path, ["merge", "--no-edit", "-q", "staging"], 180000);
+    const m = await git(t.path, ["merge", "--no-edit", ...(automatic ? ["--no-autostash","--no-overwrite-ignore"] : []), "-q", target], 180000);
     if (m.ok)
         return { ok: true, text: "staging влит в ветку волны (+" + behind + ")" };
     const conf = (await git(t.path, ["diff", "--name-only", "--diff-filter=U"])).out.split("\n").filter(Boolean);
@@ -423,7 +461,7 @@ const syncDone = new Map();
 let syncRun = null;
 
 /**
- * Автоперемотка слотов открытых эпиков на свежий staging — только вперёд (ffOnly). Слоты идут по одному с паузой:
+ * Автоперемотка слотов, дождавшихся зависимости, только вперёд (ffOnly). Слоты идут по одному с паузой:
  * каждая перемотка двигает файлы, на которые смотрят снимок и агенты. Эпик сменился или включён режим «к перезапуску» —
  * проход останавливается на следующем слоте.
  */
@@ -444,10 +482,14 @@ export function autoSyncSlots() {
     syncRun = (async () => {
         for (const t0 of list) {
             const t = treeByKey(t0.key);
-            if (!t || !openEpics().some((e) => e.id === t.epic) || S.drainMode)
-                continue;
-            const r = await syncSlot(t, { ffOnly: true, why: "авто" }).catch((e) => ({ fail: e.message }));
-            const memo = syncMemo(r);
+            const allowed=()=>!!t && (settings.autoTrain || stagingSlot(settings,t.key)) && !settings.autoTrainOff?.[t.key] &&
+                openEpics().some(e=>e.id===t.epic) && !S.drainMode && snapNow()?.pl?.staging===staging &&
+                dependencyRoute(snapNow()?.trees.find(x=>x.key===t.key),treeByKey(t.key))==="ff";
+            if (!allowed()) continue;
+            const pin = await syncPin(t0, staging);
+            if (!pin) continue;
+            const r = await syncSlot({...t,...t0}, { ffOnly: true, automatic:true, pin, allowed, why: "авто" }).catch((e) => ({ fail: e.message }));
+            const memo = !r.retry && syncMemo(r);
             if (memo)
                 syncDone.set(t.key, { sha: staging, result: memo, at: Date.now() });
             if (r.ok && r.text !== "уже на staging")

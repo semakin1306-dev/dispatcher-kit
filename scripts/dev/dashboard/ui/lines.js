@@ -1,6 +1,9 @@
 // lines.js — линии веток: карточка ветки со станциями, тесты волны, регресс, сьюты, группы и фокус. Следующий шаг и
 // группу присылает сервер (view.mjs), здесь только показ.
 import { FOCUS, IN, OPEN, OPENCHAT, PENDING, S, SEL, SELK, setState } from "./state.js";
+import { reviewTargets, slotUsage, budgetChips, tokShort } from "./review-targets.js";
+import { historySignature } from "./now-rules.js";
+import { jobOutcome } from "./job-report.js";
 import { wagonColor } from "./wagon-color.js";
 import { regressButtonState } from "./regress-view.js"; // BL-0087: пока агент правит красный регресс, перепрогон не предлагаем
 import { lineWagon, waitingCars, currentChecks, liveStations, wagonPosition, stationActivity, nextEarlyCheck, backText, stageGlyph, stageHint, stationMarks } from "./station-rules.js"; // 04.12: возврат вагона назад и снятые вручную станции
@@ -12,12 +15,6 @@ import { adviceUi, progBar, shortInput, suiteListHTML, repeatHTML } from "./task
 
 import { drawOrderLinks, orderMapHtml } from "./ordermap.js";
 import { ganttHtml, modeSeg, orderMode } from "./gantt.js";
-
-/** Токены коротко: 12,3 тыс., 4,5 млн — как в «Ходе эпика». */
-const tokShort = (n) => {
-    const v = Math.max(0, Number(n) || 0);
-    return v >= 1e6 ? (v / 1e6).toFixed(1).replace(".", ",") + " млн" : v >= 1e3 ? (v / 1e3).toFixed(1).replace(".", ",") + " тыс." : String(Math.round(v));
-};
 
 export function renderOrderMap() {
     const el = $("ordermap");
@@ -56,7 +53,7 @@ export function renderKanban() {
         const run = js.filter((j) => j.status === "running").length, q = js.length - run;
         const need = ["bad", "go", "warn"].includes(n.kind);
         const ic = [run ? `<span title="идёт прогонов: ${run}">${SPIN}</span>` : "", q ? `<span title="ждут в очереди: ${q}">⏳${q > 1 ? q : ""}</span>` : "", ag.busy ? `<span title="агент пишет">🤖</span>` : "", ag.pending ? `<span title="агент просит разрешение">✋</span>` : ""].filter(Boolean).join("");
-        return `<div class="kbk ${need ? "need" : ""}" style="--c:${t.color}" data-act="kbopen" data-tree="${esc(t.key)}" title="${esc(t.tag + " · " + t.title + (n.text ? "\n" + n.text : ""))}"><div class="kt">${agentIcon(t.color, agentState(t.key), 18)}${esc(t.tag)}${ic ? `<span class="ic">${ic}</span>` : ""}</div><div class="ks">${esc(t.title)}</div>${need && n.text ? `<div class="kn">${esc(n.text)}</div>` : ""}</div>`;
+        return `<div class="kbk ${need ? "need" : ""}" style="--c:${t.color}" data-act="kbopen" data-tree="${esc(t.key)}" title="${esc(t.tag + " · " + t.title + (n.text ? "\n" + n.text : ""))}"><div class="kt">${agentIcon(t.color, agentState(t.key), 18)}${esc(t.tag)}${ic ? `<span class="ic">${ic}</span>` : ""}</div><div class="ks">${esc(t.title)}</div>${reviewTargets(t,js.some(j=>j.task==="review" && j.status==="running"),S.agents[t.key]?.busy)}${need && n.text ? `<div class="kn">${esc(n.text)}</div>` : ""}</div>`;
     };
     $("kb").style.gridTemplateColumns = cols.map((c) => by[c.id].length ? "minmax(0,1fr)" : "30px").join(" ");
     $("kb").innerHTML = cols.map((c) => {
@@ -183,6 +180,8 @@ export function chipOf(j, pendingKey) {
         return `<span class="chip">не запускали</span>`;
     if (j.cancelled && ["running", "waiting"].includes(j.status))
         return `<span class="chip queued" title="Стоп нажат: прогон сворачивается, на сервере — не дольше 8 с">${SPIN} останавливаю…</span>`;
+    if (j.task==="review" && j.status==="fail")
+        return `<span class="chip fail" title="${esc(j.summary || "")}">${esc(jobOutcome(j))} · ${dur(j)}</span> <small>${esc(j.id)}</small>`;
     if (j.status === "fail" && j.advice && j.advice.act === "obsolete")
         return `<span class="chip" title="${esc(j.advice.text || "")}">∅ устарел · ${dur(j)}</span>`;
     if (j.status === "fail" && j.advice && j.advice.act === "inherited")
@@ -283,7 +282,8 @@ function nextBtn(t, n) {
     if (a === "commit")
         return `<button class="sm primary ${commitBusy(t.key) ? "busy" : ""}" data-act="agentcommit" data-tree="${k}" title="Агент слота сам выберет файлы волны, напишет подпись и сделает коммит в своей ветке (навык slot-commit). Пуш и слияние: отдельно, по вашему слову.">${commitBusy(t.key) ? SPIN : "⎇"} Коммит силами агента</button><button class="sm" data-act="changes" data-tree="${k}">Изменения</button>`;
     if (a === "merge")
-        return `<button class="sm primary" data-act="pl" data-action="merge" data-slot="${k}">Влить в staging…</button>`;
+        return `<button class="sm primary" data-act="pl" data-action="merge" data-slot="${k}">${n.jobId ? "Повторить влив…" : "Влить в staging…"}</button>`
+            + (n.jobId ? `<button class="sm" data-act="log" data-id="${esc(n.jobId)}">Журнал проверки</button>` : "");
     if (a === "mergewait")
         return `<button class="sm ${PENDING.has("mwcancel|" + t.key) ? "busy" : ""}" data-act="mwcancel" data-tree="${k}" title="Снять ожидание ВЛИТЬ: диспетчерская перестанет ставить проверки и не вольёт сама; слово владельца по этому слоту гасится">✕ Отменить ожидание влива</button>`;
     if (a === "provision")
@@ -441,14 +441,14 @@ function track(t) {
     const tag = lineWagon(t) || t.tag || "";
     const active = stationActivity(t, S.jobs, marks, gateTasks(), testTasks(), tag, S.tasks, S.stations?.beforeBuild);
     const author = S.agents?.[t.key];
-    if (author?.busy && !author.pending && (marks[cur]?.id === "impl" || author.fixingReview && !active.size) && marks.some(m => m.id === "impl"))
+    if (author?.busy && !author.pending && (marks[cur]?.id === "impl" || (author.fixingReview || author.fixingGuards) && !active.size) && marks.some(m => m.id === "impl"))
         active.set("impl", { status: "running", count: 1, label: "Агент работает" });
     const st = liveStations(marks, active, S.stations?.beforeBuild, S.tasks), current = st.indexOf(marks[cur]);
     const position = wagonPosition(st, current, active);
     return `<div class="track" data-k="${esc(t.key)}" style="--c:${t.color}">${st.map((x, k) => {
         const job = active.get(x.id), running = job?.status === "running", queued = !!job && !running;
         const original = marks.indexOf(x);
-        const failed = !job && x.id === "guards" && !x.done && ["fail", "red"].includes(t.verdict?.guards);
+        const failed = !job && !author?.fixingGuards && x.id === "guards" && !x.done && ["fail", "red"].includes(t.verdict?.guards);
         const state = failed ? "Гарды не пройдены" : running ? (job.count > 1 ? "В работе: " + job.count : "В работе") : queued ? "В очереди" : "";
         const cls = [failed ? "guard-fail" : "", x.done ? "done" : "", x.q ? "q" : "", k === position ? "cur" : "", !job && !x.done && original < far ? "skip" : "",
             !job && x.behind ? "behind" : "", !job && x.cancelled ? "cancel" : "", !job && x.optional ? "na" : "", running ? "run" : queued ? "qd" : "", original === cur && far >= 0 ? "reach" : ""].join(" ");
@@ -585,6 +585,7 @@ const tokenNumber = new Intl.NumberFormat("ru-RU")
 const fmtTokens = n => tokenNumber.format(n)
 function historyUsage(u) {
     if (u===undefined) return ""
+    if (u?.byProvider) return Object.entries(u.byProvider).map(([name,value])=>'<div class="history-cost">'+esc(name)+historyUsage(value)+'</div>').join("")
     if (!u || u.missing===u.calls && u.calls) return '<div class="history-cost mute">Токены · нет замера</div>'
     if (!u.calls) return '<div class="history-cost mute">0 токенов · без модели</div>'
     const info = [
@@ -617,7 +618,7 @@ function historyOf(t,mine,agent) {
     const h = histories.get(key)
     const done = mine.filter(j=>FIN_ST.includes(j.status))
     const count = h.filter ? Math.max(h.count,h.data?.total || 0) : h.count
-    const sig = [t.epic,agent?.lastAt,agent?.busy,done.length,done.at(-1)?.id,done.at(-1)?.endedAt,count].join("|")
+    const sig = historySignature(t.epic,agent,done,count)
     if (!h.pending && h.sig!==sig) {
         h.pending = true
         h.sig = sig
@@ -636,8 +637,9 @@ function historyOf(t,mine,agent) {
         const date = start ? dayLabel.format(start) : "Без даты"
         const divider = date===day ? "" : `<div class="sub history-day">${date}</div>`
         day = date
-        const result = r.verdict || r.review?.verdict || (r.moved ? "Перенесено из очереди" : r.agent ? r.status==="fail" ? "Сбой агента" : r.decision || "Завершено" :
-            ({ok:"Успешно",fail:"Ошибка",cancelled:"Снято",interrupted:"Прервано",skipped:"Пропущено"})[r.status])
+        const status = r.agent ? r.status==="fail" ? "Сбой агента" : r.decision || "Завершено" :
+            ({ok:"Успешно",fail:"Ошибка",cancelled:"Снято",interrupted:"Прервано",skipped:"Пропущено"})[r.status]
+        const result = r.verdict || r.review?.verdict || (r.moved ? "Перенесено из очереди" : r.reviewStatus || status)
         const details = [r.wave,r.id,r.edits ? "правок "+r.edits : "",r.startedAt && r.endedAt ? dur(r) : ""].filter(Boolean).join(" · ")
         const job = recent.get(r.id)
         return divider+`<div class="history-entry"${r.id ? ' data-act="log" data-id="'+esc(r.id)+'"' : ""}>
@@ -651,9 +653,12 @@ function historyOf(t,mine,agent) {
     }).join("")
     const more = h.error ? "Повторить загрузку" : rows.length<total ? "Ещё "+Math.min(40,total-rows.length) : ""
     const sums = h.data?.totals
+    const counts=sums?.byProvider ? Object.entries(sums.byProvider).map(([name,v])=>
+        `<div>${esc(name)} · агент <b>${fmtTokens(v.agent)}</b> · ревью <b>${fmtTokens(v.review)}</b></div>`).join("") :
+        sums ? `<div>Агент <b>${fmtTokens(sums.agent)}</b></div><div>Ревью <b>${fmtTokens(sums.review)}</b></div>` : ""
     const totals = sums ? `<div class="history-totals" title="За всю историю слота, без чтения кэша. Наведите на расход хода для подробностей.">
         <small>Токены без чтения кэша${sums.missing ? " · нет замеров: "+sums.missing : ""}</small>
-        <div>Агент <b>${fmtTokens(sums.agent)}</b></div><div>Ревью <b>${fmtTokens(sums.review)}</b></div></div>` : ""
+        ${counts}</div>` : ""
     const filter = h.data ? '<div class="history-filters">'+[["agent","Только агент"],["cost","Агент и ревью"]].map(([mode,label])=>
         `<button class="sm ghost" data-act="slotfilter" data-mode="${mode}" data-tree="${esc(key)}" aria-pressed="${h.filter===mode}" ${h.pending?"disabled":""}>${h.filter===mode?"Все ходы":label}</button>`).join("")+'</div>' : ""
     return `<h4>История ходов · ${total}</h4>${totals}${filter}${html || (h.filter && !h.pending ? '<div class="sub">Нет завершённых ходов агента</div>' : "")}${h.pending ? '<div class="sub">Загружаю историю…</div>' :
@@ -751,7 +756,8 @@ function line(t) {
     const orch = t.kind === "orch", open = OPEN.has(t.key) || (!orch && OPENCHAT.has(t.key)), n = orch ? null : nextStep(t);
     const ws = waveState(t), wv = t.verdict && t.verdict.tests, green = wv === "green", stc = stagesOf(t)[farOf(t) + 1], curId = stc ? stc.id : "";
     const gateState = jobsState(t, gateTasks());
-    const offerGuards = curId === "guards" && !stc.done && !orch && !t.readOnly && !t.archived && !t.verdict?.merged &&
+    const fixingGuards = S.agents?.[t.key]?.fixingGuards;
+    const offerGuards = !fixingGuards && curId === "guards" && !stc.done && !orch && !t.readOnly && !t.archived && !t.verdict?.merged &&
         gateTasks().length && !gateState.run && !gateState.q;
     const failedGate = offerGuards && ["fail", "red"].includes(t.verdict?.guards) && lastJobOf(t.key, gateTasks());
     const reason = failedGate && /guard:[\w-]+/.exec(failedGate.summary || "")?.[0];
@@ -772,17 +778,19 @@ function line(t) {
     <div class="top">
       <div class="lhead compact-slot">
         <div class="ttl n" title="${esc(t.title)}">${agentIcon(t.color, agentState(t.key), 20)}<span>${esc(t.tag)} · ${esc(t.title)}</span></div>
+        ${slotUsage(t,jobsState(t,["review"]).run,S.agents[t.key]?.busy)}
         ${t.engineer ? `<span class="chip queued" title="${esc(t.next.text)}">Оркестратор ${esc(t.engineer.phase)} · ${esc(t.engineer.findings[0] || "разбор исключения")}</span>` : ""}
+        ${fixingGuards && !S.agents[t.key].pending ? '<span class="chip running">Автор исправляет замечания гардов</span>' : ""}
         ${S.agents?.[t.key]?.fixingReview && !S.agents[t.key].pending ? '<span class="chip">Автор разбирает замечания ревью</span>' : ""}
         ${failedGate?.status === "fail" ? `<button class="sm ghost guard-reason" data-act="log" data-id="${esc(failedGate.id)}"
             title="${esc(failedGate.summary || "Открыть лог")}">✗ ${esc(reason || "Ошибка гардов")} · ${esc(failedGate.id)}</button>` : ""}
         ${offerGuards ? `<button class="sm launch-guards" data-act="rungards" data-tree="${esc(t.key)}" ${PENDING.has("rungards|" + t.key) ? "disabled" : ""}
             title="Запустить гарды" aria-label="Запустить гарды">▶ <span>Запустить </span>гарды</button>` : ""}
-        ${t.budget?.error ? '<span class="chip bad">Бюджет недоступен</span>' : t.budget ? [t.budget.wave,t.budget.epic,orch && t.budget.orch].map((b,i) => b ? `<span class="chip ${b.unknown || !b.remaining ? "bad" : b.warn ? "warn" : ""}" title="Потрачено ${b.spent}, резерв ${b.reserved}, осталось ${b.remaining} из ${b.limit}. Новый вход и выход без чтения кеша">${b.unknown ? "Расход неизвестен · " : b.warn ? "⚠ " : ""}${["Волна","Эпик","Оркестратор"][i]} · осталось ${tokShort(b.remaining)}</span>` : "").join("") : ""}
-        ${t.tokens && t.tokens.turns ? `<span class="chip" title="${esc("Токены агента за " + (S.tokens && S.tokens.days || 7) + " дн: ходов " + t.tokens.turns + ", вход " + tokShort(t.tokens.in + t.tokens.cr + t.tokens.cw) + ", чтение кеша " + tokShort(t.tokens.cr) + ", запись " + tokShort(t.tokens.cw) + ", ответ " + tokShort(t.tokens.out) + ", контекст на ход в среднем " + tokShort(t.tokens.ctxAvg) + ", максимум " + tokShort(t.tokens.ctxMax))}">Σ ${tokShort(t.tokens.tokens)}</span>` : ""}
+        ${!t.budget?.flash && !t.budget?.error && t.tokens && t.tokens.turns ? `<span class="chip" title="${esc("Токены агента за " + (S.tokens && S.tokens.days || 7) + " дн: ходов " + t.tokens.turns + ", вход " + tokShort(t.tokens.in + t.tokens.cr + t.tokens.cw) + ", чтение кеша " + tokShort(t.tokens.cr) + ", запись " + tokShort(t.tokens.cw) + ", ответ " + tokShort(t.tokens.out) + ", контекст на ход в среднем " + tokShort(t.tokens.ctxAvg) + ", максимум " + tokShort(t.tokens.ctxMax))}">Σ ${tokShort(t.tokens.tokens)}</span>` : ""}
         ${!orch && !t.readOnly && !t.verdict?.merged ? autoTrainSwitch(t) : ""}
         <button class="sm ghost" data-act="toggle" aria-expanded="${open}" data-tree="${esc(t.key)}">${open ? "Свернуть ▲" : "Подробнее ▼"}</button>
       </div>
+      ${orch ? budgetChips(t.budget,true,tokShort) : ""}
       <div class="lrail">${orch ? `<div class="orchrow">Окно оркестратора: эпик, его план, общие файлы. Станций у него нет — это не волна.</div>` : track(t) + (!open && t.train ? trainQueue(t, true) : "")}</div>
     </div>${open ? `<div class="more slot-tools"><div class="sub">${esc(t.branch)} ${summaryRow(t)}</div>
         <div class="chips">${t.hasCode === false && !orch ? (n?.act === "train-wagon" ? wagonLaunchBtn(t) : "") : earlyCheckBtn(t) + presets + stageBtn}${t.verdict && t.verdict.merged && !(t.train && (t.wagonsView || []).some((w) => w.tone !== "done")) ? `<button class="sm" data-act="archive" data-tree="${esc(t.key)}" title="Ветка влита: убрать папку слота (node_modules, сборка), ветка и запись в реестре останутся">🗄 В архив</button>` : ""}</div>
@@ -849,10 +857,12 @@ export function extraChips(t) {
 }
 
 export const reviewOwed = (t) => !!(t.review && t.review.fresh && t.review.verdict && t.review.verdict !== "ЗА" && t.review.reported === false);
-const reviewCommitBtn = (t) => !t.readOnly && (t.dirtyTracked || t.dirtyUntracked) ? `<button class="sm ${commitBusy(t.key) ? "busy" : ""}" data-act="agentcommit" data-tree="${esc(t.key)}" title="Агент слота сам выберет файлы волны, напишет подпись и сделает коммит в своей ветке (навык slot-commit). Пуш и слияние — отдельно, по вашему слову.">${commitBusy(t.key) ? SPIN : "⎇"} Коммит силами агента</button>` : "";
+const reviewCommitBtn = (t) => !t.budget?.review?.targets?.exhausted && !t.readOnly && (t.dirtyTracked || t.dirtyUntracked) ? `<button class="sm ${commitBusy(t.key) ? "busy" : ""}" data-act="agentcommit" data-tree="${esc(t.key)}" title="Агент слота сам выберет файлы волны, напишет подпись и сделает коммит в своей ветке (навык slot-commit). Пуш и слияние — отдельно, по вашему слову.">${commitBusy(t.key) ? SPIN : "⎇"} Коммит силами агента</button>` : "";
 
 export function reviewBtn(t) {
     const s = jobsState(t, ["review"]), r = t.review;
+    if (!s.run && !s.q && t.budget?.review?.targets?.exhausted && !(r?.fresh && r.verdict==="ЗА"))
+        return '<span class="chip bad">Попытки ревью закончились</span>';
     if (!s.run && !s.q && r && r.fresh && r.verdict) {
         if (reviewOwed(t))
             return `<button class="sm primary" data-act="report" data-id="${r.jobId}" title="Замечания ревьюера уйдут агенту слота одним сообщением">→ Агенту замечания ревью</button>`;

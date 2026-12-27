@@ -179,3 +179,67 @@ test("без команды — справка с перечнем област�
     assert.match(r.stdout, /add-slot --title T/);
     assert.match(r.stdout, /области проекта: api \| web/);
 });
+
+test("до планов — декомпозиция, маршруты, окружение и зависимость поездов",()=>{
+    const file=path.join(TMP,"tasks.json"), id="mini"
+    const first={negative:"ошибка",control:"обычный случай",exclude:"витрина",
+    wave:"WV-7101",area:"api",train:"Т1",title:"API",files:["apps/api/a.ts"],result:"Ответ",environment:"build",checks:["api-test=one"]}
+    const second={...first,wave:"WV-7102",train:"Т2",title:"Связь",files:["apps/api/b.ts"],proofNeeds:[first.wave]}
+    const build={node:22,tools:["git"],services:[],fixtures:"пустая база",cleanup:"откат"}
+    fs.writeFileSync(file,JSON.stringify({environments:{build},tasks:[first,second]}))
+    ok(cli("new","--id",id,"--title","Пример"))
+    const args=["decompose","--epic",id,"--file",file], current=()=>reg().epics.find(e=>e.id===id)
+    ok(cli(...args,"--dry-run"))
+    assert.equal(current().decomposition,undefined)
+    ok(cli(...args))
+    assert.equal(current().agent.models.slot,"opencode-go/deepseek-v4.1-flash")
+    for (const t of [first,second]) {
+        ok(cli("add-train","--area","api","--epic",id))
+        ok(cli("add-wagon","--epic",id,"--train",t.train,"--wave",t.wave,"--title",t.title))
+    }
+    const e=current(), dir=path.join(e.orch.path,".claude/plans/waves")
+    assert.deepEqual(e.slots[1].wagons[0].after,["WV-7101@Т1"])
+    const plan=fs.readFileSync(path.join(dir,fs.readdirSync(dir).find(f=>f.startsWith("WV-7102"))),"utf8")
+    assert.match(plan,/dispatcher-scope WV-7102/)
+    assert.match(plan,/dispatcher-environment WV-7102/)
+    assert.match(plan,/WV-7101@Т1/)
+    assert.notEqual(cli(...args).status,0)
+})
+
+test("подготовка на паузе от создания до последнего вагона без смены активного эпика",()=>{
+    const id="parked",dir=path.join(TMP,"parked","code"),active=reg().active
+    const args=["new","--id",id,"--title","План","--paused","--orch-branch","codex/parked","--orch-path",dir]
+    const current=()=>reg().epics.find(e=>e.id===id)
+    ok(cli(...args,"--dry-run"))
+    assert.equal(current(),undefined)
+    assert.equal(fs.existsSync(dir),false)
+    ok(cli(...args))
+    const at=current().pausedAt
+    assert.ok(at)
+    assert.equal(fs.existsSync(dir),false)
+    assert.equal(git(MAIN,"branch","--list","codex/parked").stdout.trim(),"")
+    const draftDir=current().orch.path
+    assert.ok(fs.existsSync(path.join(draftDir,".claude/plans/waves")))
+    const task={wave:"WV-7501",area:"api",train:"Т1",title:"Ответ",files:["apps/api/a.ts"],result:"Ответ",environment:"build",
+        checks:["api-test=one"],negative:"запрет",control:"доступ",exclude:"другие"}
+    const build={node:24,tools:["git"],services:[],fixtures:"изолированная база",cleanup:"откат"}
+    const f=path.join(TMP,"parked.json")
+    fs.writeFileSync(f,JSON.stringify({environments:{build},tasks:[task]}))
+    ok(cli("decompose","--epic",id,"--file",f))
+    ok(cli("add-train","--area","api","--epic",id))
+    ok(cli("add-wagon","--epic",id,"--train",task.train,"--wave",task.wave,"--title",task.title))
+    assert.equal(current().pausedAt,at)
+    assert.equal(current().slots[0].wagons.length,1)
+    const plans=path.join(".claude","plans","waves")
+    const name=fs.readdirSync(path.join(draftDir,plans)).find(n=>n.startsWith(task.wave))
+    const plan=fs.readFileSync(path.join(draftDir,plans,name),"utf8")
+    fs.mkdirSync(dir,{recursive:true})
+    assert.notEqual(cli("resume",id).status,0)
+    assert.equal(current().pausedAt,at)
+    fs.rmdirSync(dir)
+    ok(cli("resume",id))
+    assert.equal(git(dir,"branch","--show-current").stdout.trim(),"codex/parked")
+    assert.equal(fs.readFileSync(path.join(dir,plans,name),"utf8"),plan)
+    assert.equal(current().orch.worktree,undefined)
+    assert.equal(reg().active,active)
+})

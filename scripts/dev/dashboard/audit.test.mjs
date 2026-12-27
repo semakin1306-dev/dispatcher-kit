@@ -68,6 +68,7 @@ test("снимок хранит точный код, индекс обновля
   save("second.js","export function newName() {}")
   const snap = await freezeTree(data,root,"wave","HEAD")
   assert.deepEqual(fs.readdirSync(snap.dir),["second.js"])
+  if (process.platform==="linux") assert.ok(fs.existsSync(path.join(data,"audit",".trackerignore")))
   const dir = await quarantine(data,root,"attempt")
   const row = JSON.parse(fs.readFileSync(path.join(data,"quarantine",dir,"manifest.json")))
   assert.deepEqual(row.files,["first.js","second.js"])
@@ -317,4 +318,68 @@ test("прогноз выбирает чистую разницу до вызо�
     assert.equal(result.ok,true)
     assert.equal(calls,1)
     assert.equal(stats.clean,true)
+})
+
+test("Astra получает только повтор без прежней сессии даже для большого исходного пакета",async()=>{
+  const opts={data,identity:"repeat-A",snapshot:"v2",parts:[{file:"x",block:"прежнее".repeat(50000)}],
+    risky:true,singleCall:true,runtime:"codex",cancelled:()=>false,render:s=>s,progress:()=>{},
+    previous:{id:"old"},delta:assert.fail,repeat:{text:"два изменения rc-j1-0"}}
+  let count=0
+  const run=async (input,resume,isolated)=>{
+    count++
+    assert.equal(resume,undefined)
+    assert.equal(isolated,true)
+    assert.match(input,/два изменения rc-j1-0/)
+    assert.doesNotMatch(input,/прежнее/)
+    return {...answer(input),sessionId:"new"}
+  }
+  let stats
+  assert.ok((await audit({...opts,run,remember:(_,s)=>{stats=s}})).ok)
+  assert.ok(stats.fullChars>stats.sentChars && stats.clean && !stats.continued)
+  await assert.rejects(audit({...opts,run,repeat:{text:""}}),/пакета/)
+  await assert.rejects(audit({...opts,run,parts:[{file:"x",block:"x"}]}),/не короче/)
+  const interrupted=await audit({...opts,snapshot:"v3",run:async (...args)=>{
+    await run(...args)
+    return {ok:false,err:"обрыв"}
+  }})
+  assert.equal(interrupted.ok,false)
+  assert.equal(count,2)
+})
+
+test("аудит повторяет только чтение Git по тайм-ауту и отбрасывает частичный вывод",async()=>{
+  const {filesOf}=await import("./audit-tree.mjs")
+  const {_gitExec,_setGitExec}=await import("./git.mjs")
+  const prev=_gitExec()
+  try {
+    let calls=0
+    const timeout=Object.assign(Error("время"),{killed:true})
+    _setGitExec((cmd,args,opts,done)=>{
+      calls++
+      queueMicrotask(()=>calls===2 ? done(null,"полный\0","") : done(timeout,"часть\0",""))
+    })
+    assert.deepEqual(await filesOf(data),["полный"])
+    assert.equal(calls,2)
+    await assert.rejects(filesOf(data),/дважды/)
+    assert.equal(calls,4)
+    _setGitExec((cmd,args,opts,done)=>{
+      calls++
+      queueMicrotask(()=>done(Error("нет репозитория"),"",""))
+    })
+    await assert.rejects(filesOf(data),/ошибка Git/)
+    assert.equal(calls,5)
+  } finally { _setGitExec(prev) }
+})
+
+test("повтор проверяет оба снимка и показывает причину отказа до вызова модели",async()=>{
+    const {snapshotDelta}=await import("./audit-delta.mjs")
+    const dir=fs.mkdtempSync(path.join(data,"delta-check-"))
+    execFileSync("git",["init","-q"],{cwd:dir})
+    fs.writeFileSync(path.join(dir,"a.js"),"1")
+    const a=await freezeTree(data,dir,"scope","base")
+    fs.writeFileSync(path.join(dir,"a.js"),"2")
+    const b=await freezeTree(data,dir,"scope","base")
+    await assert.rejects(snapshotDelta(b,b.content,{strict:true}),/не изменилось/)
+    fs.chmodSync(path.join(b.dir,"a.js"),0o600)
+    fs.writeFileSync(path.join(b.dir,"a.js"),"3")
+    await assert.rejects(snapshotDelta(b,a.content,{strict:true}),/Снимок изменён/)
 })

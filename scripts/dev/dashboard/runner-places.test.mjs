@@ -133,6 +133,8 @@ test("общий стоп объясняет ожидание, не меняет
     assert.match(drainWait(j, stop), /Стоп всё/);
     assert.match(drainWait({ ...j, status: "waiting" }, { by: "restart-dashboard" }), /перезапуск/);
     for (const lane of ["ops", "commit"]) assert.equal(drainWait({ ...j, lane }, stop), "");
+    for (const lane of ["main", "ops", "commit"]) assert.match(drainWait({ ...j, lane }, { standby: true }), /ожидания/);
+    assert.equal(drainWait({ ...j, status: "running" }, { standby: true }), "");
     assert.equal(drainWait({ ...j, status: "running" }, stop), "");
     assert.equal(drainWait(j, null), "");
     assert.equal(j.waitReason, "машина");

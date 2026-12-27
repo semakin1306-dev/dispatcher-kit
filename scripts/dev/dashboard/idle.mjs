@@ -1,5 +1,6 @@
 // idle.mjs — чистые правила простоя: какие слоты перематывать на staging, кого толкать автопоездом, какие ветки влил
 // прогон.
+import { readyDependency } from "./sync-rules.mjs";
 export const SYNC_RETRY_MS = 30 * 60000;
 
 export function syncTargets({ trees, epic, staging, done, busy = new Set(), now = Date.now() }) {
@@ -10,7 +11,8 @@ export function syncTargets({ trees, epic, staging, done, busy = new Set(), now 
     return (trees || []).filter((t) => {
         if (t.kind !== "slot" || !t.exists || !eps.has(t.epic))
             return false;
-        if (!(t.behind > 0) || t.ahead > 0 || t.dirtyTracked > 0 || busy.has(t.key))
+        if (!(t.behind > 0) || t.ahead !== 0 || t.dirtyTracked || t.dirtyUntracked || t.archived ||
+            t.readOnly || t.verdict?.merged || busy.has(t.key) || !readyDependency(t))
             return false;
         const d = done && done.get(t.key);
         return !d || d.sha !== staging || (d.result === "fail" && now - d.at > SYNC_RETRY_MS);
@@ -20,12 +22,15 @@ export function syncTargets({ trees, epic, staging, done, busy = new Set(), now 
 export const syncMemo = (r) => (r.skip && /работает|прогоны/.test(r.skip) ? null : r.ok ? "ok" : r.skip ? "skip" : r.conflict ? "conflict" : "fail");
 
 // Сбой без вердикта не закрывает станцию. Новый id сбоя отделяет повтор от первой попытки на том же коде.
-export const reviewStep = t => (t.review?.jobId && !t.review.verdict ? "review-retry-" + t.review.jobId : "review") +
+export const reviewStep = t => (t.review?.disputed ? "review-dispute-"+t.review.jobId : t.review?.jobId && !t.review.verdict ? "review-retry-" + t.review.jobId : "review") +
     (t.reviewDocs ? "|docs|" + t.reviewDocs : "") + (t.reviewScope ? "|scope|" + t.reviewScope : "");
-export const reviewAnswered = t => !!(t.review?.fresh && t.review.verdict);
+export const reviewAnswered = t => !!(t.review?.fresh && t.review.verdict && !t.review.disputed);
 
 // Постановка и сторож используют один ключ. Прогресс и подписи не меняют состав проверок.
 export function presetSig(t, stage) {
+    // При возврате A → B → A после ревью B даём станции один новый проход.
+    // Общие ворота повторов на том же коде остаются в runGate.
+    if (stage === "typecheck" && t?.review?.afterFix) return "|review|" + t.review.afterFix;
     if (stage === "tests") return "|" + JSON.stringify(t?.presets || []);
     if (stage === "regress") return "|" + JSON.stringify((t?.regress || []).map(x => [x.task, x.input || ""]).sort());
     return "";
@@ -33,9 +38,18 @@ export function presetSig(t, stage) {
 
 export const guardNeedsFix = t => Boolean(t.fp && t.verdict?.guards === "fail" && t.verdict.guardFailedAt === t.fp);
 
+// Если гард уже выдал ошибку на этом коде, открытые за ним тесты и ревью
+// не дают поезду следующего действия. После правки или нового итога гарда
+// условие исчезает само. Проверки перед сборкой остаются доступными.
+export function waitsForGuardFix(t, need, beforeBuild = []) {
+    return guardNeedsFix(t) && need.includes("guards") &&
+        !need.some(id => id === "build" || beforeBuild.includes(id));
+}
+
 export function untriedSteps(t, need, ran, { presets = 0, commitTried = false } = {}) {
     const was = (id) => {
         const key = t.key + "|chain|" + t.fp + "|" + id;
+        if (id==="typecheck") return ran.has(key + presetSig(t,id));
         return ran.has(key) || ran.has(key + presetSig(t, id));
     };
     return need.filter((id) => {
@@ -56,11 +70,11 @@ export function untriedSteps(t, need, ran, { presets = 0, commitTried = false } 
  * Станции, о тупике которых уже сказали: шаг на этом коде пробовали, прогона в полёте нет. По ним автопоезд
  * больше не пишет пинок каждые 3 минуты (178 из 244 пинков не дали ни одного шага — журнал шумел, работа стояла).
  */
-export const stuckMark = (key, fp, step) => key + "|stuck|" + fp + "|" + step;
-export function stuckSteps(need, { key = "", fp = "", stuck } = {}) {
+export const stuckMark = (key, fp, step, tree) => key + "|stuck|" + fp + "|" + step + (step==="typecheck" ? presetSig(tree,step) : "");
+export function stuckSteps(need, { key = "", fp = "", stuck, tree } = {}) {
     return (need || [])
         .map((s) => (typeof s === "string" ? s : s && s.id))
-        .filter((id) => id && stuck && stuck.has(stuckMark(key, fp, id)));
+        .filter((id) => id && stuck && stuck.has(stuckMark(key, fp, id, tree)));
 }
 
 export const mergedBranches = (job) => ((job && job.steps) || [])
@@ -134,7 +148,9 @@ export function waitStuckText({ tag, key, why, open = [], conflict = [] }) {
 // Таймер умеет повторно вызвать диспетчерскую. Для разговора нужен содержательный конфликт.
 export function idleRoute(input, {blocked = false, dependency = false} = {}) {
     if (blocked || dependency) return {act:"",why:"ожидается изменение условий"};
-    const d = waitStuckAct(input);
+    const retryAt=input.t?.review?.preflightRetryAt;
+    const d = waitStuckAct(retryAt ? {...input,quietMs:60000} : input);
+    if (retryAt && (input.now ?? Date.now())<retryAt) return {act:"",why:"ждём повтора подготовки ревью"};
     if (!d.act || d.act === "chain") return d;
     if (d.act === "orch" && input.t.conflict?.length) return d;
     return {act:"",why:"повторный вызов модели по таймеру не нужен"};

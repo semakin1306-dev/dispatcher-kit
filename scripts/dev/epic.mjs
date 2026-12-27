@@ -21,6 +21,10 @@ import { scenario } from "./dashboard/efficiency.mjs";
 import { scenarioSource } from "./dashboard/accept-scenario.mjs";
 import { inspectChecklist } from "./dashboard/accept-rules.mjs";
 import { planIsStub } from "./dashboard/slot-rules.mjs";
+import { prepareMigration } from "./dashboard/wagon-migration.mjs";
+import { decompose, bindTask, taskPlan } from "./dashboard/decomposition.mjs";
+import { preflight } from "./dashboard/flash-slot.mjs";
+import { FLASH, ASTRA, flashCLI } from "./dashboard/flash.mjs";
 import { expandScope, saveScope } from "./dashboard/plan-scope.mjs";
 import { waveBlock, waveChecks } from "./dashboard/wave-manifest.mjs";
 import fs from "node:fs";
@@ -30,6 +34,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 import { EPIC_CLI, MAIN, PROJECT, WT, fwd, loadEpics, saveEpics, isForeignEpic, registryStatus, acknowledgeRegistry } from "./slots.mjs";
+import { deferOrch, prepareResume } from "./deferred-orch.mjs";
 import { markOwnedWorktree, orchDirName, slotDirName } from "./ownership.mjs";
 import { areaList, areaOf, areaPresets, slotAreaFields } from "./areas.mjs";
 import { DATA, PORT } from "./dashboard/config.mjs";
@@ -60,9 +65,11 @@ import {
 const USAGE = `node ${fwd(path.join(path.dirname(fileURLToPath(import.meta.url)), "epic.mjs"))} <команда>
   list                                         эпики реестра
   registry-status [--acknowledge]               статус прерванной операции; подтверждение только после ручной сверки
-  new --id X --title T [--activate] [--dry-run]       эпик без слотов (папка оркестратора — ветка dev/epic-X от staging)
+  new --id X --title T [--paused] [--orch-branch B] [--orch-path P] [--activate] [--dry-run]       эпик без слотов (папка оркестратора — ветка dev/epic-X от staging)
   add --file F [--activate] [--dry-run]               эпик со слотами из файла заявки { id, title, slots: [{ slot, branch, area, title?, presets? }] }
       new и add отказывают, пока у карточек ретро последнего закрытого эпика нет решения; [--skip-retro] — обход по слову владельца
+  migrate-wagons --epic E --file F [--check] [--dry-run]   перенос поездов без переиздания вагонов, на паузе
+  decompose --epic E --file F [--check] [--dry-run]   задачи и окружение до планов, изолированный Flash и ревью Codex
   add-slot --title T [--area A] [--epic E] [--wave NNNN|auto] [--slug s] [--after ПN,…] [--read-only] [--sparse]
            [--no-plan] [--no-worktree] [--dry-run]   волна: номер, ветка dev/wv-NNNN-…, слот, заготовка плана
   add-train --area A [--title T] [--scope a,b] [--epic E] [--sparse] [--dry-run]   поезд области (слот с очередью вагонов)
@@ -198,7 +205,7 @@ function nextWave(reg) {
 
 // Заготовка плана волны: разделы, которые ждут навык wave-plan и агент слота. Подсказки в скобках — метки заготовки:
 // пока они в файле, сервер не запускает агента слота (slot-rules.mjs planIsStub). Файл не коммитится — его допишет оркестратор.
-const planTemplate = (num, title, epicId, area, who, info) => {
+const planTemplate = (num, title, epicId, area, who, info, task) => {
     const d = new Date().toISOString().slice(0, 10);
     return [
         "---",
@@ -254,6 +261,7 @@ const planTemplate = (num, title, epicId, area, who, info) => {
             "- Файлы — <!-- пути правок и ответственный за общий файл -->",
             "- Сохранить — <!-- что должно продолжить работать и как это проверить -->",
             "",
+            ...taskPlan(task),
             waveBlock("WV-" + num, info.area, info.after, info.presets),
             "",
             "## Критерии приёмки",
@@ -349,6 +357,44 @@ if (cmd === "registry-status") {
         } else console.log(JSON.stringify(registryStatus(), null, 2));
     } catch (e) { die(e.message); }
 }
+else if (cmd === "migrate-wagons") {
+    const reg=loadEpics(), id=val("--epic"), epic=reg.epics.find(x=>x.id===id);
+    if (!epic || !val("--file")) die("Нужны --epic и --file");
+    noForeign(epic);
+    try {
+        if (flag("--check")) flashCLI();
+        const spec=JSON.parse(fs.readFileSync(val("--file"),"utf8"));
+        const m=prepareMigration({epic,spec,project:PROJECT,main:MAIN,wt:WT,probe:flag("--check") ? preflight : undefined});
+        for (const {wave} of m.changes) {
+            const t=m.decomposition.waves[wave];
+            console.log(t.train,wave,t.environment.profile,t.files.length,"файлов задачи, после",t.registryAfter.join(", ") || "—");
+        }
+        if (!flag("--dry-run")) {
+            epic.agent=m.agent;
+            epic.decomposition=m.decomposition;
+            saveEpics(reg,{label:"перенос вагонов "+id,beforeWrite:m.write});
+            console.log("Планы и реестр обновлены. Эпик остаётся на паузе.");
+        }
+    } catch (err) { die(err.message); }
+}
+else if (cmd === "decompose") {
+    const reg = loadEpics(), id = epicFor(reg), e = reg.epics.find(x => x.id === id && x.status !== "closed");
+    if (!e || !val("--file")) die("Нужны открытый эпик и --file");
+    noForeign(e);
+    try {
+        if (flag("--check")) flashCLI();
+        const d = decompose(JSON.parse(fs.readFileSync(val("--file"),"utf8")),PROJECT,flag("--check") ? preflight : undefined);
+        console.log(JSON.stringify(d,null,2));
+        if (!flag("--dry-run")) {
+            if (e.slots.some(s => !isTrain(s) || s.wagons?.length)) die("Декомпозиция записывается до волн в открытом эпике");
+            for (const w of Object.keys(d.waves)) if (waveRegistered(reg,Number(w.slice(3)))) die("Занята волна "+w);
+            e.decomposition = d;
+            e.agent = {...e.agent, runtimes:{...e.agent?.runtimes,slot:"opencode",review:"codex"},
+                models:{...e.agent?.models,slot:FLASH,review:ASTRA,reviewB:""}};
+            saveEpics(reg,{label:"декомпозиция "+id});
+        }
+    } catch (err) { die(err.message); }
+}
 else if (cmd === "list") {
     const reg = loadEpics();
     for (const e of reg.epics)
@@ -380,7 +426,7 @@ else if (cmd === "pause" || cmd === "resume") { // 04.12: пауза эпика 
         delete e.pausedAt;
         delete e.pausedBy;
     }
-    saveEpics(reg);
+    try { saveEpics(reg,on ? {} : prepareResume(e)); } catch (err) { die(err.message); }
     console.log(on
         ? "эпик " + id + " на паузе: сервер остановит его агентов и прогоны в пределах 15 с и не пустит новую работу"
         : "эпик " + id + " снова в работе: агенты и прогоны пойдут по обычным правилам (автопоезд — как настроен)");
@@ -543,8 +589,15 @@ else if (cmd === "add" || cmd === "new") {
             ...(s.presets ? { presets: s.presets } : {}),
         };
     });
+    if (cmd==="new" && flag("--orch-path")) {
+        const dir=val("--orch-path");
+        if (!dir || !path.isAbsolute(dir) || exists(dir)) die("Для новой папки оркестратора нужен свободный абсолютный путь");
+        req.orchPath=path.normalize(dir);
+    }
     const orchBranch = req.orchBranch || "dev/epic-" + req.id, orchPath = fwd(req.orchPath || path.join(WT, orchDirName(req.id)));
     const epic = { id: req.id, title: req.title, status: "open", orch: { branch: orchBranch, path: orchPath }, slots };
+    if (flag("--paused")) Object.assign(epic,{pausedAt:new Date().toISOString(),pausedBy:"epic.mjs"});
+    const draft = epic.pausedAt ? deferOrch(epic) : null;
     if (flag("--dry-run")) {
         console.log(JSON.stringify(epic, null, 2));
         process.exit(0);
@@ -553,6 +606,7 @@ else if (cmd === "add" || cmd === "new") {
     if (flag("--activate"))
         reg.active = epic.id;
     const beforeWrite = () => {
+        if (draft) { draft(); console.log("✓ черновики до запуска:",epic.orch.path); return; }
         // Ветка уже есть (эпик заводят повторно) — папка на ней, иначе новая ветка от staging.
         if (exists(path.normalize(orchPath))) return;
         const has = git(MAIN, "rev-parse", "--verify", "--quiet", orchBranch).status === 0;
@@ -623,6 +677,9 @@ else if (cmd === "add-slot") {
         }
     }
     const planDir = path.join(path.normalize(e.orch.path), ".claude", "plans", "waves"), planFile = path.join(planDir, "WV-" + num + "-" + slug + ".md");
+    let task;
+    try { task = bindTask(e,"WV-"+num,slot); } catch (err) { die(err.message); }
+    if (task && (flag("--no-plan") || exists(planFile))) die("Для этой задачи нужен новый план");
     const who = git(MAIN, "config", "user.name").stdout.trim() || "owner";
     console.log("эпик:", e.id, "(" + epicWhy + ")" + (e.id !== reg.active ? " — не активный во вкладке дашборда; волна ляжет в него" : ""));
     if (flag("--dry-run")) {
@@ -635,12 +692,13 @@ else if (cmd === "add-slot") {
     const createSlotPlan = !flag("--no-plan") && !exists(planFile);
     const beforeWrite = !createSlotPlan ? null : () => {
         fs.mkdirSync(planDir, { recursive: true });
-        fs.writeFileSync(planFile, planTemplate(num, title, e.id, area, who, slot), { flag: "wx" });
+        fs.writeFileSync(planFile, planTemplate(num, title, e.id, area, who, slot, task), { flag: "wx" });
         console.log("✓ план волны:", planFile, "(не закоммичен; допишите источник и решения)");
     };
     try { saveEpics(reg, { label: "слот " + slotName + " · " + planFile, beforeWrite }); }
     catch (e) { die(e.message); }
     console.log("✓ слот в реестре:", slot.emoji, slot.tag, slotName, "→", branch, "(дашборд подхватит сам в течение нескольких секунд)");
+    if (e.pausedAt) { console.log("Эпик на паузе. Папку слота подготовим после запуска."); process.exit(0); }
     // Сервер запущен — папку слота и её подготовку он делает сам (и показывает шаги на странице); второй slot-up отсюда
     // столкнулся бы с ним на одной папке. Сервера нет — папку поднимаем здесь же. Проверка — просто соединение с портом.
     const dashUp = await new Promise((res) => {
@@ -734,6 +792,9 @@ else if (cmd === "add-wagon") {
     }
     const num = wave.slice(3), slug = (val("--slug") || translit(title)).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "wave";
     const planDir = path.join(path.normalize(e.orch.path), ".claude", "plans", "waves"), planFile = path.join(planDir, "WV-" + num + "-" + slug + ".md");
+    let task;
+    try { task = bindTask(e,wave,r.train,r.wagon); } catch (err) { die(err.message); }
+    if (task && (flag("--no-plan") || exists(planFile))) die("Для этой задачи нужен новый план");
     const who = git(MAIN, "config", "user.name").stdout.trim() || "owner", base = (areaOf(r.train.trainArea) || {}).title || r.train.trainArea;
     console.log("эпик:", e.id, "(" + epicWhy + ") · поезд", r.train.tag, r.train.slot, "· вагонов в очереди:", r.train.wagons.length);
     if (flag("--dry-run")) {
@@ -744,7 +805,7 @@ else if (cmd === "add-wagon") {
     const beforeWrite = flag("--no-plan") || exists(planFile) ? null : () => {
         fs.mkdirSync(planDir, { recursive: true });
         const probes = val("--quarantine-jobs");
-        let plan = planTemplate(num, title, e.id, base + " · поезд " + r.train.tag + " (" + r.train.title + ")", who, { ...r.wagon, area: r.train.trainArea });
+        let plan = planTemplate(num, title, e.id, base + " · поезд " + r.train.tag + " (" + r.train.title + ")", who, { ...r.wagon, area: r.train.trainArea }, task);
         const repair = /^j[0-9]+,j[0-9]+$/.test(probes || "");
         if (repair) {
             plan = plan.replace("(кто и что запросил, когда; ссылки на переписку и замеры)", "Карантин, прогоны " + probes)

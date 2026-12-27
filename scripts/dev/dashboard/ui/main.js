@@ -985,6 +985,11 @@ document.addEventListener("click", async (e) => {
         }
         else if (a === "order")
             press("order|" + el.dataset.a + "|" + el.dataset.b, () => call("/api/order", { a: el.dataset.a, b: el.dataset.b, op: el.dataset.op || "after" }), el.dataset.op === "none" ? "Отмечено: не связаны" : "Порядок записан в реестр эпика");
+        else if (a === "addattempt") {
+            const attempt=el.dataset.id, tree=S.trees.find(t=>t.reviewAttempt===attempt)?.key;
+            if (!tree) return toast("Данные ревью изменились. Обновите страницу.");
+            press("addattempt|" + tree, () => call("/api/review-attempt", {tree,attempt}), r => r.message);
+        }
         else if (a === "trainwagon")
             press("trainwagon|" + el.dataset.tree, () => call("/api/train-wagon", { tree: el.dataset.tree, wave: el.dataset.wave }), (r) => (r && r.message) || "Вагон выдан агенту");
         else if (a === "autochain")

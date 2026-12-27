@@ -92,3 +92,20 @@ export async function hygieneRun(plan, { isActive = () => false, gitRun = git } 
     }
     return out;
 }
+
+// Автоматически убираем только известные завершённые слоты. Неизвестные
+// папки, оркестраторы, открытые поезда и непроверенные ветки остаются.
+export async function retireCompleted({registry,keep=[],busy,main=MAIN,wtRoot=WT}) {
+    const eligible=(w,epics)=>{
+        const slot=w.p.split(/[\\/]/).pop()
+        const owners=epics.filter(e=>!e.repo && e.slots?.some(s=>s.slot===slot))
+        if (owners.length!==1 || keepOf(keep).includes(slot) || !w.br || w.ahead!==0) return false
+        const e=owners[0], s=e.slots.find(s=>s.slot===slot)
+        return s.branch===w.br && (e.status==="closed" || !!s.archived) &&
+            !epics.some(other=>other.orch?.path && canonPath(other.orch.path)===canonPath(w.p))
+    }
+    const epics=registry()
+    const plan=await hygienePlan(epics.map(e=>({...e,slots:(e.slots||[]).filter(s=>!s.archived)})),{keep,main,wtRoot})
+    plan.extra=plan.extra.filter(w=>eligible(w,epics))
+    return hygieneRun(plan,{isActive:w=>busy(w) || !eligible(w,registry())})
+}

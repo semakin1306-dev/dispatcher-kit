@@ -14,5 +14,6 @@ export function acceptanceCounts(waves) {
 }
 
 export function drainReason(drain) {
+    if (drain?.standby) return "Режим ожидания — новые операции не запускаются";
     return !drain ? "" : drain.by === "стоп всё" ? "Стоп всё — запуски приостановлены" : "Подготовка к перезапуску — запуски приостановлены";
 }

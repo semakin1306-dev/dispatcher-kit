@@ -1,5 +1,5 @@
 // inbox.mjs — файл карточек «Ждут вашего действия» (S.inbox): запись и номер новой карточки.
-import { readJson, saveJson } from "./store.mjs";
+import { readJson, saveJson, writeJsonSync } from "./store.mjs";
 import path from "node:path";
 import { singleDecision } from "./auto-owner.mjs";
 import { S } from "./state.mjs";
@@ -12,8 +12,9 @@ export const INBOX_FILE = path.join(DATA, "inbox.json");
 export const OWNER_ANSWERS_FILE = path.join(DATA, "owner-answers.json");
 const ANSWERS_MAX = 120;
 
-export const saveInbox = () => {
+export const saveInbox = (sync = false) => {
     bumpVer("inbox");
+    if (sync === true) return writeJsonSync(INBOX_FILE, S.inbox);
     // Это очередь незавершённых действий. Ограничение истории здесь теряло самые старые вопросы.
     return saveJson(INBOX_FILE, S.inbox);
 };

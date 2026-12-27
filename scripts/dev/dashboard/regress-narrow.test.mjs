@@ -199,3 +199,82 @@ test("исключения регресса действуют при расши
     const fails = () => ["__tests__/e2e/b.spec.ts","a.spec.ts"];
     assert.deepEqual(R.narrowRedRun("s1","api-test",{jobs,fails}).specs,["a.spec.ts"]);
 });
+
+test("поднятие версии в корне, приложении и общем пакете сохраняет узкий регресс", async t => {
+    const {execFileSync} = await import("node:child_process");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(),"scope-manifest-"));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const git = (...args)=>execFileSync("git",args,{cwd:dir,stdio:"pipe"});
+    const write = (f,s)=>{
+        fs.mkdirSync(path.dirname(path.join(dir,f)),{recursive:true});
+        fs.writeFileSync(path.join(dir,f),s);
+    };
+    git("init","-q","-b","staging");
+    const files = ["package.json","apps/api/package.json","packages/core/package.json"];
+    for (const f of files) write(f,'{"version":"1.0.0"}');
+    write("apps/api/src/auth.ts","export const x = 1");
+    write("apps/api/auth.spec.ts","import './src/auth'");
+    write("apps/api/other.spec.ts","it('other')");
+    write("apps/web/web.spec.ts","it('web')");
+    git("add",".");
+    git("-c","user.name=Test","-c","user.email=test@example.org","commit","-qm","init");
+    for (const f of files) write(f,'{"version":"1.0.1"}');
+    assert.deepEqual(R.regressPlan(files,dir),[]);
+    const api = "apps/api/src/auth.ts";
+    const p = await R.regressForTree([...files,api],dir,"new",{base:git("rev-parse","HEAD").toString().trim()});
+    assert.deepEqual(p.map(x=>x.input),["auth\\.spec\\.ts"]);
+    write(files[1],'{"version":"1.0.1","dependencies":{"db":"2"}}');
+    assert.match(R.regressPlan(files,dir)[0].input,/other/);
+    write(files[2],"{");
+    assert.ok(R.regressPlan(files,dir).some(x=>x.task==="web-test"));
+    assert.ok(R.regressPlan(["pnpm-lock.yaml"],dir).some(x=>x.task==="web-test"));
+});
+
+test("точечная связь общего модуля не скрывает неизвестный путь или обязательную спеку", async t => {
+    const {PROJECT_HOOKS} = await import("./tasks.mjs");
+    const old = PROJECT_HOOKS.regressionScope;
+    t.after(()=>{PROJECT_HOOKS.regressionScope=old;});
+    const shared = "packages/core/auth.ts";
+    const rule = {task:"api-test",marker:/userName/,reason:"учётные записи"};
+    PROJECT_HOOKS.regressionScope = ({file})=>file===shared ? rule : null;
+    const plan = R.regressPlan([shared],REPO);
+    assert.deepEqual(plan.map(x=>x.input),["users\\.spec\\.ts"]);
+    assert.match(plan[0].why,/учётные записи/);
+    assert.match(R.regressPlan([shared,"apps/api/__tests__/orders.spec.ts"],REPO)[0].input,/orders/);
+    assert.ok(R.regressPlan([shared,"packages/unknown/helper.ts"],REPO).some(x=>x.task==="web-test"));
+    rule.marker=/missingXYZ/;
+    assert.ok(R.regressPlan([shared],REPO).some(x=>x.task==="web-test"));
+});
+
+test("Vitest с поддержкой списка группирует больше 25 соседей, оставляя посторонние файлы", async t => {
+    const {setVitestFilters}=await import("./parsers.mjs");
+    setVitestFilters(id=>id==="web-test");
+    t.after(()=>setVitestFilters(null));
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"scope-vitest-"));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    fs.mkdirSync(path.join(dir,"apps/web"),{recursive:true});
+    for(let i=0;i<32;i++) fs.writeFileSync(path.join(dir,"apps/web",i+".spec.ts"),i<31 ? "import './core'" : "it('other')");
+    const plan=R.regressPlan(["apps/web/core.ts"],dir);
+    assert.equal(plan.length,2);
+    const names=plan.flatMap(x=>R.namesOfInput(x.task,x.input));
+    assert.equal(new Set(names).size,31);
+    assert.ok(!names.includes("31.spec.ts"));
+});
+
+test("зачёт полного прогона для фильтра требует тот же снимок, путь и отсутствие позднего провала",()=>{
+    const t={key:"tree",fp:"fp"};
+    const it={fullSource:{task:"all",root:"app",files:["app/a/x.spec.ts"]}};
+    const file="x.spec.ts";
+    const job={id:"j1",tree:"tree",fpStart:"fp",fpEnd:"fp",endedAt:5,code:0,status:"ok"};
+    const L=new Map([[R.suiteKey("all",file),{spec:"a/x.spec.ts",job,ok:true}]]);
+    assert.equal(R.fullResult(t,it,L,file).job,"j1");
+    assert.equal(R.fullResult({...t,fp:"other"},it,L,file),null);
+    assert.equal(R.fullResult(t,it,L,file,{job:{endedAt:6},ok:false}),null);
+    job.fpStart="other";
+    assert.equal(R.fullResult(t,it,L,file),null);
+    job.fpStart="fp";
+    it.fullSource.files.push("app/b/x.spec.ts");
+    assert.equal(R.fullResult(t,it,L,file),null);
+    it.fullSource.files.shift();
+    assert.equal(R.fullResult(t,it,L,file),null);
+});

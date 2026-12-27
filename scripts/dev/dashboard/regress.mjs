@@ -9,6 +9,7 @@ import { suiteBatches } from "./case-retry.mjs";
 import { evidence, mergeEvidence, usable, infrastructureOnly, repairInfra } from "./quarantine-parts.mjs";
 import { Worker } from "node:worker_threads";
 import { importImpact } from "./impact.mjs";
+import { regressionScope } from "./regression-scope.mjs";
 import { blastRadius } from "./blast.mjs";
 import { observe, affected, DAY } from "./quarantine-rules.mjs";
 import { MAIN, PROJECT } from "../slots.mjs";
@@ -255,7 +256,7 @@ export async function backgroundPlan(files, dir, expand, delta) {
 const radiusOf = files => blastRadius(files.filter(f => !SPEC_RE.test(f) && !FP_SKIP.test(f)));
 
 export function regressForTree(files, dir, fp, expand = false) {
-    if (!files.length || !touchedAreaTasks(files, radiusOf(files).wide).size) return Promise.resolve([]);
+    if (!files.length) return Promise.resolve([]);
     const key = fp && JSON.stringify([fp,files,expand]);
     const old = recentPlans.get(dir);
     if (key && old?.key === key) return old.plan;
@@ -274,8 +275,16 @@ const excluded = (task, file) => matchAny(file.replace(/\\/g, "/"), PROJECT.task
 
 export function regressPlan(files, dir, expand = false) {
     const out = [];
-    const radius = radiusOf(files);
-    for (const [id, { area, files: hit }] of touchedAreaTasks(files,radius.wide)) {
+    // При сравнении снимков зачёта нужен исходный, консервативный граф обеих сторон.
+    const scope = expand?.delta || expand === true || expand?.force ? {paths:files,domains:new Map()} :
+        regressionScope(files,dir,expand?.base,PROJECT_HOOKS.regressionScope,(task,marker)=>domainSpecs(dir,task,marker));
+    const radius = radiusOf(scope.paths);
+    const wide = radius.wide || scope.wide || !!expand?.force;
+    const tasks = touchedAreaTasks(scope.paths,wide);
+    for (const id of scope.domains.keys()) {
+        if (!tasks.has(id)) tasks.set(id,touchedAreaTasks([],true).get(id));
+    }
+    for (const [id, { area, files: hit }] of tasks) {
         const task = TASKS[id], si = specInput(id);
         if (!task)
             continue;
@@ -285,7 +294,12 @@ export function regressPlan(files, dir, expand = false) {
         }
         const vitest = PROJECT.tasks[id].parser === "vitest";
         if ((!si && !vitest) || !dir) continue;
-        const rel = relatedSpecs(dir, area, hit, 40, radius.wide || expand, vitest);
+        const rel = relatedSpecs(dir, area, hit, 40, wide || expand === true, vitest);
+        const domain = scope.domains.get(id);
+        if (domain && !rel.wide) {
+            rel.specs = [...new Set([...rel.specs,...domain.specs])].filter(f=>!ACC_SPEC_RE.test(f) && !(vitest && /(^|\/)tests\/e2e\//.test(f)));
+            rel.reason = [rel.reason,...domain.reasons].filter(Boolean).join(" · ");
+        }
         const before = rel.specs.length;
         rel.specs = rel.specs.filter(file => !excluded(id, file));
         if (before !== rel.specs.length)
@@ -299,20 +313,28 @@ export function regressPlan(files, dir, expand = false) {
             rel.specs.length +
             (rel.keys.length ? "; ключи: " + rel.keys.join(", ") : "") +
             (rel.dropped.length ? "; слишком общие, не взяты: " + rel.dropped.join(", ") : "");
+        let fullSource;
         if (vitest) {
-            // Vitest принимает одну подстроку. Большой набор запускаем штатной задачей той же области без фильтра.
+            // Полный Vitest нужен только при расширении до всей области. Размер узкого набора определяет число пакетов.
             const roots = area.paths.map(globRoot);
             const full = Object.values(PROJECT.tasks).filter(t => t.parser === "vitest" && !t.input && t.cwd && roots.includes(t.cwd));
-            if ((rel.wide || rel.specs.length > REGRESS_CHUNK) && full.length === 1 && !PROJECT.tasks[id].regressExclude?.length) {
+            if (rel.wide && full.length === 1 && !PROJECT.tasks[id].regressExclude?.length) {
                 out.push({task: full[0].id, input: "", why});
-            } else {
-                for (const input of new Set(rel.specs.map(sbase))) out.push({task:id,input,why});
+                continue;
             }
-            continue;
+            if (full.length === 1 && si) fullSource = {task:full[0].id, root:full[0].cwd};
+            if (!si) {
+                for (const input of new Set(rel.specs.map(sbase))) out.push({task:id,input,why});
+                continue;
+            }
         }
         const names = [...new Set(rel.specs.map(sbase))].sort(), n = Math.ceil(names.length / REGRESS_CHUNK), size = Math.ceil(names.length / n);
-        for (let i = 0; i < n; i++)
-            out.push({ task: id, input: si.make(names.slice(i * size, (i + 1) * size)), why: (n > 1 ? "часть " + (i + 1) + " из " + n + ": " : "") + why });
+        for (let i = 0; i < n; i++) {
+            const batch = names.slice(i * size, (i + 1) * size);
+            const row = { task:id, input:si.make(batch), why:(n > 1 ? "часть " + (i + 1) + " из " + n + ": " : "") + why };
+            if (fullSource) row.fullSource = {...fullSource, files:rel.specs.filter(f=>batch.includes(sbase(f)))};
+            out.push(row);
+        }
     }
     return [...new Map(out.map(r => [JSON.stringify([r.task, r.input]), r])).values()];
 }
@@ -853,6 +875,19 @@ export function namesOfInput(task, input) {
     return parts.length && parts.every((x) => SPEC_RE.test(x)) ? [...new Set(parts.map(sbase))] : null;
 }
 
+// Перенос из полного Vitest в фильтр только по точному пути из журнала на том же снимке.
+// Два одноимённых файла и более позднее падение не дают права на зачёт.
+export function fullResult(t,it,L,b,previous) {
+    const src = it.fullSource;
+    if (!src || !t.fp) return null;
+    const e = L.get(suiteKey(src.task,b)), j = e?.job;
+    if (!e?.ok || !j || j.tree!==t.key || j.status!=="ok" || j.code!==0 || j.input || j.dry || j.skipped || j.cancelled || j.infra || j.envFail) return null;
+    if (j.fpStart!==t.fp || j.fpEnd!==t.fp || !j.endedAt || (previous && !(previous.job?.endedAt < j.endedAt))) return null;
+    const paths = src.files.filter(f=>sbase(f)===b);
+    if (paths.length!==1 || paths[0]!==src.root+"/"+e.spec.replace(/^\.\//,"")) return null;
+    return { spec:b, job:j.id, st:"ok", reused:true };
+}
+
 export function entrySuites(t, it, L, cur, proven) {
     let names = namesOfInput(it.task, it.input);
     if (!names) {
@@ -865,6 +900,8 @@ export function entrySuites(t, it, L, cur, proven) {
         return null;
     const list = names.map((b) => {
         const e = L.get(suiteKey(SUITE_FAM[it.task],b));
+        const full = fullResult(t,it,L,b,e);
+        if (full) return full;
         if (proven?.has(b) && (!e || e.ok))
             return {spec:b, job:proven.get(b), st:"ok", reused:true};
         if (!e)

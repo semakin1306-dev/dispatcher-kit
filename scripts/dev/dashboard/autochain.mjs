@@ -2,6 +2,9 @@ import { completionDecision, dependencyCycle, suiteRecovered } from "./completio
 import { acquireEngineer, engineerBusy, exceptionFor, exceptionHold, exceptionMode } from "./orch-exception.mjs";
 import { repair } from "./orch-repair.mjs";
 import { suiteBatches } from "./case-retry.mjs";
+import { technicalState } from "./recovery-rules.mjs";
+import { pendingTypeError } from "./check-replay.mjs";
+import { proofState } from "./evidence.mjs";
 import { dependencyPreviews } from "./dependency-preview.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +17,7 @@ import { conflictPairs, dependencyRoute, followingSlots, dependencyWait } from "
 import { planReady, checksReady } from "./review-scope.mjs";
 import {buildDecision,recentFailure} from "./efficiency.mjs";
 import {buildStampOf} from "./fingerprint.mjs";
+import { packageCheck, packageReadiness } from "./build-packages.mjs";
 import { factory, mask } from "../factory.mjs";
 // autochain.mjs — автопоезд: после прогона ставит следующую станцию слота, толкает застрявших, замораживает слот после
 // коммита, сужает набор спек до упавших.
@@ -32,16 +36,16 @@ import { factory, mask } from "../factory.mjs";
 //
 // Ворота перед прогоном (runTaskNow): красные спеки прошлых прогонов дописываются к набору, затем «волна закоммичена —
 // дальше проверяет поезд влива», затем runGate из loops.mjs (то же уже прошло или упало на этом коде).
-import { guardNeedsFix, presetSig, reviewStep, reviewAnswered, mergedBranches, stuckMark, stuckSteps, untriedSteps, idleRoute, waitStuckText } from "./idle.mjs";
+import { guardNeedsFix, waitsForGuardFix, presetSig, reviewStep, reviewAnswered, mergedBranches, stuckMark, stuckSteps, untriedSteps, idleRoute, waitStuckText } from "./idle.mjs";
 import { NO_GATE, canonInput, carryRedSpecs, runGate, twoRedGateAct } from "./loops.mjs";
 import { drainState } from "./epics.mjs";
 import { epicPaused } from "./epic-pause.mjs";
 import { jobList } from "./jobs.mjs";
 import { returnProof } from "./review-return.mjs";
-import { modelFor, runtimeNameFor, agents, agentSession, push, sendWhenFree, ensureAgent, deliver, rotateSlotIfDue } from "./agents.mjs";
+import { epicAgentOf, modelFor, runtimeNameFor, agents, agentSession, operationHold, push, sendWhenFree, ensureAgent, deliver, rotateSlotIfDue } from "./agents.mjs";
 import { issueWagon } from "./trains.mjs";
 import { issuedWait, trainNext } from "./train-rules.mjs";
-import { DATA, DRY, FINAL, logEvent, settings } from "./config.mjs";
+import { DATA, DRY, FINAL, logEvent, readLog, settings } from "./config.mjs";
 import { trainWaveOf, PRESETS, TREES, epicSlots, openEpics, orchOfKey, treeByKey } from "./trees.mjs";
 import { DIST_TASKS, codeFp, jobFresh } from "./fingerprint.mjs";
 import { exists, git, conflictingText } from "./git.mjs";
@@ -57,7 +61,7 @@ import { autoMerge, autoMergeReady, syncBeforeRun, syncDependency } from "./auto
 import { prompt } from "../prompts.mjs";
 import { addOwnerQuestion, ibId, saveInbox, waitsForOwner, inboxCards, ownerAnswers } from "./inbox.mjs";
 
-const { agentCommit, gateFeedback, gateHint, deadlockClear, gateScope, testReqsOf, reqItemStatus } = late("relay.mjs", [
+const { agentCommit, gateFeedback, gateHint, deadlockClear, gateScope, testReqsOf, reqItemStatus, retryDeferredResults } = late("relay.mjs", [
     "agentCommit",
     "gateFeedback",
     "gateHint",
@@ -65,6 +69,7 @@ const { agentCommit, gateFeedback, gateHint, deadlockClear, gateScope, testReqsO
     "gateScope",
     "testReqsOf",
     "reqItemStatus",
+    "retryDeferredResults",
 ]);
 const { reviewCapped, reviewEscalate, reviewStop, startReview } = late("review.mjs", ["reviewCapped", "reviewEscalate", "reviewStop", "startReview"]);
 const { enqueue } = late("runner.mjs", ["enqueue"]);
@@ -126,16 +131,20 @@ export async function runTaskNow(key, taskId, input, by, more) {
         const wait = dependencyWait({...tree,deps:snapNow()?.trees.find(x => x.key === key)?.deps});
         if (wait) throw Error(wait);
     }
-    if (TASKS.build && DIST_TASKS.has(taskId) && taskId!=="build" && !more.force && tree.kind==="slot" && !more.targetMachine) {
+    let needsDist = false;
+    const local = !more.targetMachine || more.targetMachine === "local";
+    if (TASKS.build && DIST_TASKS.has(taskId) && taskId!=="build" && !more.force && tree.kind==="slot" && local) {
         const snap=snapNow()?.trees.find(x=>x.key===key);
         if (snap?.buildNeeded || snap?.proofChecks?.some(p => p.task === "build") || jobList().some(j => j.tree === key && j.task === "build" && ["queued","waiting","running"].includes(j.status))) {
             const fp=await codeFp(tree.path,true);
             const decision=buildDecision(snap || tree,fp,buildStampOf(key,tree.path),jobList());
             if (decision!=="ready") {
                 logEvent("efficiency.dist",{tree:key,task:taskId,decision});
-                if (by!=="автопоезд") throw Error("Сначала нужна актуальная сборка слота. После неё повторите проверку.");
-                if(decision==="build" && TASKS.build) await runTask(key,"build","",by);
-                return null;
+                if (by === "автопоезд") {
+                    if (decision==="build") await runTask(key,"build","",by);
+                    return null;
+                }
+                needsDist = true;
             }
         }
     }
@@ -143,6 +152,8 @@ export async function runTaskNow(key, taskId, input, by, more) {
         (j.input || "") === (task.input ? input || "" : "") && ["queued", "waiting", "running"].includes(j.status));
     if (dup)
         return dup;
+    const missingPackages = needsDist || tree.kind === "slot" && !tree.readOnly && !tree.archived && local &&
+        packageCheck(taskId) && !(await packageReadiness({dir:tree.path})).ready;
     // Явная строка «ПРОГНАТЬ» собирает фильтр только из себя: чужие имена прошлого падения не подмешиваем (BL-0213).
     const exact = by === "автопоезд" && more.proofCheck && factory("proof");
     const ownFilterOnly = exact || by === "просьба оркестратора" && !!(task.input && String(input || "").trim());
@@ -151,7 +162,7 @@ export async function runTaskNow(key, taskId, input, by, more) {
         const current = snapNow()?.trees.find(x => x.key === key && x.fp === fp);
         const prev = jobList().findLast(j => j.tree === key && j.task === taskId && j.input === input &&
             ["ok", "fail", "interrupted", "cancelled"].includes(j.status));
-        if (fp && (taskId !== "build" || buildStampOf(key,tree.path)?.fp === fp) && prev?.status === "ok" && prev.fpStart === prev.fpEnd &&
+        if (!missingPackages && fp && (taskId !== "build" || buildStampOf(key,tree.path)?.fp === fp) && prev?.status === "ok" && prev.fpStart === prev.fpEnd &&
             (current ? jobFresh(prev, current) === "ok" : prev.fpEnd === fp && !DIST_TASKS.has(taskId))) {
             logEvent("run.covered", { tree: key, task: taskId, by, id: prev.id, why: "проверено на актуальном коде" });
             return prev;
@@ -185,7 +196,7 @@ export async function runTaskNow(key, taskId, input, by, more) {
             }
         }
         {
-            const frozen = !NO_GATE.has(taskId) && frozenAfterCommit(key, fp, taskId, inp);
+            const frozen = !missingPackages && !NO_GATE.has(taskId) && frozenAfterCommit(key, fp, taskId, inp);
             if (frozen) {
                 // Повторную постановку того же прогона на том же коде не озвучиваем заново: иначе один отказ идёт
                 // десятками (Т1: 16 отказов по сборке за 40 минут) и топит журнал и ленту.
@@ -227,7 +238,7 @@ export async function runTaskNow(key, taskId, input, by, more) {
                 input: x,
                 fp,
                 dist: DIST_TASKS.has(taskId),
-                missingBuild: taskId === "build" && buildStampOf(key,tree.path)?.fp !== fp,
+                missingBuild: missingPackages || taskId === "build" && buildStampOf(key,tree.path)?.fp !== fp,
                 covers: (j) => jobCovers(j, { task: taskId, input: x }),
                 realFail,
                 inherited: (j) => onlyStagingRed(j.id),
@@ -482,11 +493,19 @@ async function autoChainStep(key, why, tries, keep) {
     const t = await rebuildOne(key);
     if (!t || !t.verdict)
         return;
+    // Снимок строится асинхронно. За это время могли прийти пауза,
+    // ход автора или повтор из очереди восстановления.
+    if (!autoTrainActive(key) || drainState() || epicPaused(t.epic) || agents.get(key)?.busy ||
+        agentSession(key)?.pausedTurn || operationHold(key) || jobList().some(j=>j.tree===key && LIVE_ST.includes(j.status))) return;
+    if (!manualChain.has(key) && technicalState(t,jobList())) return;
     if (issuedWait(t) || engineerHold(t)) return;
+    if (epicAgentOf(key).decomposed && !t.verdict.merged && !t.stages?.some(s=>s.id==="review" && s.done) &&
+        tokenBudget?.status(t.epic,t.wagon || t.wave).review?.targets?.exhausted) return;
+    // Предшественник мог доехать до первого задания зависимого слота.
+    if (["ff","merge"].includes(dependencyRoute(t,tr))) return syncDependency(t);
     if (t.train && !t.hasCode)
         return trainStep(t, (st) => chainOnce(key, t, st, why), (x, step) => chainNote(key, t, x, step, why));
-    // Предшественник мог доехать до первого задания зависимого слота.
-    if (stagingSlot(settings,key) && dependencyRoute(t,tr)==="ff") return syncDependency(t);
+    if (t.train && dependencyWait(t)) return;
     if (!t.hasCode)
         return;
     if (dependencyWait(t) && stagingSlot(settings,key)) {
@@ -509,7 +528,7 @@ async function autoChainStep(key, why, tries, keep) {
     // Тупик вместо тишины: шаг на этом же коде уже ставили, прогона нет, станция не закрылась. Один честный
     // `chain.stuck` на код и станцию — и сторож перестаёт пинкать (04.12: 178 из 244 пинков не давали шага).
     const noteStuck = (step, whyStuck) => {
-        const k = stuckMark(key, t.fp, step);
+        const k = stuckMark(key, t.fp, step, t);
         if (stuckTold.has(k))
             return;
         stuckTold.add(k);
@@ -587,6 +606,19 @@ async function autoChainStep(key, why, tries, keep) {
     }
     for (const task of PROJECT.stations.beforeBuild) {
         if (t.stages?.some(s => s.id === task && s.done)) continue;
+        if (task==="typecheck" && !manualChain.has(key) && factory("proof") && !PROJECT.machines.local?.procs) {
+            const previous=await pendingTypeError({t,jobs:jobList(),task,steps:[stepOfTask(TASKS[task],tr.path,"")],
+                read:readLog,proof:proofState,
+                pending:j=>j.resultPending || inboxCards().some(c=>c.kind==="result" && c.tree===key && c.jobs?.includes(j.id))});
+            // Сверка полного снимка могла совпасть с началом хода или паузой.
+            if (!autoTrainActive(key) || drainState() || epicPaused(t.epic) || agents.get(key)?.busy ||
+                agentSession(key)?.pausedTurn || operationHold(key) || jobList().some(j=>j.tree===key && LIVE_ST.includes(j.status))) return;
+            if (previous && !manualChain.has(key)) {
+                note("Передаю ошибку проверки типов из "+previous.id,"typecheck-return");
+                await retryDeferredResults(key);
+                return;
+            }
+        }
         if (!once(task)) return;
         note(TASKS[task].label, task);
         return run(task);
@@ -594,7 +626,7 @@ async function autoChainStep(key, why, tries, keep) {
     const rv = (t.stages || []).find((x) => x.id === "review");
     const runReview = async () => {
         // Свежее ревью на этом коде уже есть (вопросы ушли агенту) — новое не ставим, ждём правок.
-        if (reviewAnswered(t) || t.review?.pendingFeedback || t.review?.preflightBlock)
+        if (reviewAnswered(t) || t.review?.pendingFeedback || t.review?.preflightBlock || t.review?.preflightRetryAt>Date.now())
             return;
         // Исчерпание квоты оставляет карточку без платного вызова.
         if (reviewCapped(key, undefined, t)) {
@@ -615,7 +647,8 @@ async function autoChainStep(key, why, tries, keep) {
                 prepare: async () => {
                     if (!active()) throw Error("Возврат автору отложен до освобождения слота");
                     const live = agents.get(key);
-                    const cap = tokenBudget?.config(subject.epic).turn;
+                    const limits=tokenBudget?.config(subject.epic);
+                    const cap = limits?.flash?.turn ?? limits?.turn;
                     if (!live || live.dead) return ensureAgent(key,"",false,true);
                     if (cap && live.ctxTok > cap && !live.pending?.size) return rotateSlotIfDue(live,true);
                     return live;
@@ -623,7 +656,8 @@ async function autoChainStep(key, why, tries, keep) {
                 current:async () => await unchanged() && active(),
                 send:(agent,reason,operationId) => {
                     const wave = subject.wagon || subject.wave;
-                    const reply = subject.replyJob ? {findingIds:subject.replyIds,resultJobs:[subject.replyJob]} : {};
+                    const reply = subject.replyJob ? {findingIds:subject.replyIds,resultJobs:[subject.replyJob],
+                        focus:{review:true,requiredIds:subject.replyIds,cards:subject.replyCards}} : {};
                     deliver(agent,prompt("proof-return",{wave,reason}),"results",{operationId,reason:"missing-proof",...reply});
                     logEvent("proof.return",{tree:key,wave,missing:gaps.length,operationId});
                 }
@@ -917,7 +951,7 @@ export const kickWhy = (why, stage) => why + ": поезд стоял на «" +
  * шаг, который автопоезд на этом коде ещё не пробовал. Толчки разнесены по 20 с, чтобы не поднять все прогоны разом.
  */
 export function kickStalled(why, epic = "") {
-    if (DRY || (!settings.autoTrain && !settings.stagingSlots?.length) || !snapNow() || !openEpics().length)
+    if (DRY || drainState() || (!settings.autoTrain && !settings.stagingSlots?.length) || !snapNow() || !openEpics().length)
         return;
     autoMergeReady(why, epic).catch((e) => console.error("автовлив:", e.message));
     let i = 0;
@@ -927,6 +961,12 @@ export function kickStalled(why, epic = "") {
         if (epicPaused(x.__epic) || !autoTrainActive(x.slot))
             continue;
         const t = snapNow().trees.find((z) => z.key === x.slot);
+        // Синхронизация не зависит от того, успел ли агент сделать первую правку.
+        if (t && ["ff","merge"].includes(dependencyRoute(t,treeByKey(x.slot)))) {
+            if (!agents.get(x.slot)?.busy && !jobList().some(j=>j.tree===x.slot && LIVE_ST.includes(j.status)))
+                autoChain(x.slot,"готов предшественник").catch(e=>console.error("синхронизация зависимости:",e.message));
+            continue;
+        }
         if (t && t.exists && t.train && !t.hasCode) {
             const nx = trainNext(t);
             if (nx.act && !autoRan.has(x.slot + "|chain|" + t.fp + "|wagon-" + t.current) && !jobList().some((j) => j.tree === x.slot && ["running", "queued", "waiting"].includes(j.status))) {
@@ -935,22 +975,19 @@ export function kickStalled(why, epic = "") {
             }
             continue;
         }
-        // Синхронизация не зависит от того, успел ли агент сделать первую правку.
-        if (t && stagingSlot(settings,x.slot) && dependencyRoute(t,treeByKey(x.slot))==="ff") {
-            if (!agents.get(x.slot)?.busy && !jobList().some(j=>j.tree===x.slot && LIVE_ST.includes(j.status)))
-                autoChain(x.slot,"готов предшественник").catch(e=>console.error("синхронизация зависимости:",e.message));
-            continue;
-        }
-        if (!t || !t.exists || t.readOnly || !t.hasCode || (t.verdict && t.verdict.merged))
+        if (!t || !t.exists || t.readOnly || !t.hasCode || (t.verdict && t.verdict.merged) ||
+            agentSession(x.slot)?.pausedTurn || technicalState(t,jobList()))
             continue;
         const need = pendingStations(t);
         if (!need.length) continue;
         if (jobList().some((j) => j.tree === x.slot && ['running', 'queued', 'waiting'].includes(j.status)))
             continue;
-        if ((agents.get(x.slot) || {}).busy)
+        if (agents.get(x.slot)?.busy || choosingStep.has(x.slot) || isSyncing(x.slot))
             continue;
+        if (waitsForGuardFix(t,need.map(s=>s.id),PROJECT.stations.beforeBuild) || issuedWait(t) ||
+            t.train && dependencyWait(t) || operationHold(x.slot) || engineerHold(t)) continue;
         // О тупике уже сказали (`chain.stuck`): пинок каждые 3 минуты ничего не меняет, только шумит.
-        if (stuckSteps(need, { key: x.slot, fp: t.fp, stuck: stuckTold }).length)
+        if (stuckSteps(need, { key: x.slot, fp: t.fp, stuck: stuckTold, tree:t }).length)
             continue;
         const commitTried = jobList().some((j) => j.tree === x.slot && j.task === 'commit' && FINAL.includes(j.status) && j.fpStart && j.fpStart === t.fp);
         if (!untriedSteps({ ...t, key: x.slot }, need.map((s) => s.id), autoRan, { presets: (t.presets || PRESETS[x.slot] || []).length, commitTried }).length)
@@ -984,7 +1021,7 @@ export { verifyEditedSlot } from "./completion.mjs";
 // Без явной квоты в журнале бюджета остаётся общий предел числа ревью из истории волны.
 function automaticBalance(t) {
     const b=tokenBudget?.status(t.epic,t.wagon || t.wave);
-    if (exceptionMode() && b?.review && !b.review.capped && reviewCapped(t.key,jobList(),t)) b.review.capped=true;
+    if (exceptionMode() && b?.review && !b.review.capped && reviewCapped(t.key,jobList(),t,undefined,b)) b.review.capped=true;
     return b;
 }
 
@@ -999,7 +1036,10 @@ export function routeDecision(t,balance=automaticBalance(t)) {
 
 export function automaticHold(t) {
     if (!t) return "";
+    const hold=operationHold(t.key);
+    if (hold) return hold;
     if (t.review?.preflightBlock) return t.review.preflightBlock;
+    if (t.review?.preflightRetryAt>Date.now()) return "Ожидается повтор подготовки ревью";
     try {
         const d=routeDecision(t);
         return d.action==="checks" ? "" : d.reason;
@@ -1009,7 +1049,7 @@ export function automaticHold(t) {
 }
 
 export function waitWatch(now = Date.now()) {
-    if (DRY || !snapNow() || drainState())
+    if (DRY || !snapNow() || drainState() || settings.idleWatch===false)
         return [];
     const out = [];
     for (const x of epicSlots().filter((z) => !z.archived)) {
@@ -1019,21 +1059,25 @@ export function waitWatch(now = Date.now()) {
             continue;
         const t = snapNow().trees.find((z) => z.key === x.slot), a = agents.get(x.slot);
         const mine = jobList().filter((j) => j.tree === x.slot || (j.task === "merge" && j.slot === x.slot));
-        if (!t?.fp || !t.hasCode || agentSession(x.slot)?.pausedTurn) continue;
+        if (!t?.fp || !t.hasCode || agentSession(x.slot)?.pausedTurn || technicalState(t,jobList())) continue;
         const open = pendingStations(t);
+        if (waitsForGuardFix(t,open.map(s=>s.id),PROJECT.stations.beforeBuild) && !t.conflict?.length) {
+            waitTried.delete(x.slot);
+            continue;
+        }
         if (!open.length && !t.conflict?.length) {
             waitTried.delete(x.slot);
             continue;
         }
-        const scope = JSON.stringify([t.wagon || t.wave, t.fp, open.map(s => s.id), t.conflict]);
+        const scope = JSON.stringify([t.wagon || t.wave, t.fp, t.reviewScope, t.reviewDocs, t.review?.jobId, open.map(s => s.id), t.conflict]);
         const prev = waitTried.get(x.slot);
         const attempt = prev?.scope === scope ? prev : null;
         const d = idleRoute({
             t, dec: slotDecisionOf(x.slot), now,
-            busy: !!(a && !a.dead && (a.busy || (a.pending && a.pending.size))),
+            busy: isSyncing(x.slot) || choosingStep.has(x.slot) || !!(a && !a.dead && (a.busy || a.operation || a.switching || a.pending?.size)),
             live: mine.some((j) => LIVE_ST.includes(j.status)) || runInflight.size > 0 && [...runInflight].some((k) => k.startsWith(x.slot + "|")),
             ownerQ: inboxCards().some((c) => waitsForOwner(c, x.slot)),
-            lastJobEnd: Math.max(0, ...mine.map((j) => j.endedAt || 0)),
+            lastJobEnd: Math.max(a?.lastTurn?.at || 0, ...mine.map((j) => j.endedAt || 0)),
             tried: attempt?.mark || "",
             notifiedAt: attempt?.at,
             orchBusy: !!agents.get(orchOfKey(x.slot))?.busy || inboxCards().some(c => waitsForOwner(c, orchOfKey(x.slot))),
@@ -1046,7 +1090,8 @@ export function waitWatch(now = Date.now()) {
         logEvent("wait.stuck", { tree: x.slot, act: d.act, why: d.why.slice(0, 200) });
         if (d.act === "chain") {
             for (const k of [...autoRan])
-                if (k.startsWith(x.slot + "|chain|" + t.fp + "|") && !/\|(review-cap|commit)$/.test(k)) {
+                if (t.review?.preflightRetryAt ? k===x.slot+"|chain|"+t.fp+"|"+reviewStep(t) :
+                    k.startsWith(x.slot + "|chain|" + t.fp + "|") && !/\|(review-cap|commit)$/.test(k)) {
                     autoRan.delete(k);
                     chainQuiet.delete(k);
                 }
@@ -1209,7 +1254,7 @@ export async function inspectCollision(a,b,files) {
 const checkTasks=new Set([...PROJECT.stations.beforeBuild,...GUARDS,...TESTS,"build"]);
 const {save:saveRepair}=late("runner.mjs",["save"]);
 function pendingException(t) {
-    if (!exceptionMode() || !t || DRY) return;
+    if (!exceptionMode() || !t || DRY || epicAgentOf(t.key).decomposed) return;
     const issue=exceptionFor(t,jobList(),checkTasks);
     if (issue?.kind==="regression") {
         issue.jobs=issue.jobs.filter(j=>!onlyStagingRed(j.id) && !suiteRecovered(t,j,jobList()));
@@ -1296,7 +1341,8 @@ export async function watchConflicts() {
             const issue=pendingException(t);
             if (issue) await handleException(t,issue);
         }
-        const ready = t => autoTrainActive(t.key) && !epicPaused(t.epic) && !(exceptionMode() ? engineerHold(t) : automaticHold(t)) && !agents.get(t.key)?.busy &&
+        const ready = t => autoTrainActive(t.key) && !epicPaused(t.epic) &&
+            !tokenBudget?.status(t.epic,t.wagon || t.wave).review?.targets?.exhausted && !(exceptionMode() ? engineerHold(t) : automaticHold(t)) && !agents.get(t.key)?.busy &&
             !isSyncing(t.key) && !jobList().some(j=>j.tree===t.key && LIVE_ST.includes(j.status));
         const active=snapNow().trees.filter(t=>t.kind==="slot" && t.hasCode && !t.readOnly && t.exists && !t.archived &&
             !t.verdict?.merged && t.branch && t.branch===t.plannedBranch && ready(t));
@@ -1322,7 +1368,7 @@ export async function watchConflicts() {
             const fresh=problems.filter(p=>!fs.existsSync(path.join(dir,collisionDigest([...identity,p.digest]))));
             if (!fresh.length) continue;
             const balance=tokenBudget.status(a.epic), config=tokenBudget.config(a.epic);
-            if (balance.orch.remaining<config.orch || balance.epic.remaining<config.orch || balance.epic.unknown) continue;
+            if (balance.error || balance.orch.remaining<config.orch || balance.epic.remaining<config.orch || balance.epic.unknown) continue;
             const agent=await ensureAgent(key,"",false,true);
             await agent.rt?.sessionReady?.();
             if (!valid() || agent.busy || agent.dead || agent.pending?.size || agent.stopping || agent.ctxTok>config.orch) continue;

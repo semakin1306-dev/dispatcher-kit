@@ -11,6 +11,7 @@ import path from "node:path";
 import { MAIN, PROJECT, WT } from "../slots.mjs";
 import { DATA, RUNS_JSONL, logEvent, logPath } from "./config.mjs";
 import { git } from "./git.mjs";
+import { packageReadiness } from "./build-packages.mjs";
 import { jobList } from "./jobs.mjs";
 import { envFailInLog } from "./regress.mjs";
 import { enqueue, killJobProcs, killTree, procs, queues, save } from "./runner.mjs";
@@ -88,23 +89,28 @@ async function ensureRunDirOnce(sha) {
 let prepFlight = null;
 /** Подготовить папку прогона один раз на sha (отметка переживает перезапуск); части ждут одну и ту же подготовку. */
 export function prepOnce(sha, write, { dir = RUN_DIR, cmds = runDirPrepare(), sh = shRun, hook = true } = {}) {
-    if ((readJson(PREP_STAMP, {}) || {})[dir] === sha)
-        return Promise.resolve();
-    if (prepFlight && prepFlight.sha === sha)
+    if (prepFlight && prepFlight.sha === sha && prepFlight.dir===dir)
         return prepFlight.p;
     const p = (async () => {
-        for (const c of [...cmds, ...(hook ? hookPrepare(dir, write) : [])]) {
+        const stamped = (readJson(PREP_STAMP, {}) || {})[dir] === sha;
+        if (stamped && (await packageReadiness({dir})).ready) return;
+        // Если пропала только сборка, не устанавливаем заново зависимости во время работы других частей.
+        const build = PROJECT.slotPrepare.filter(s=>s.when==="build" && cmds.includes(s.run)).map(s=>s.run);
+        const prepare = stamped && build.length ? build : cmds;
+        for (const c of [...prepare, ...(hook ? hookPrepare(dir, write) : [])]) {
             write("$ " + c + "   (подготовка папки прогона)\n");
             const code = await sh(c, dir, write);
             if (code)
                 throw new Error("подготовка папки прогона не прошла (код " + code + "): " + c);
         }
+        const packages=await packageReadiness({dir});
+        if (!packages.ready) throw Error("После подготовки полного прогона не готовы пакеты · "+packages.issues.slice(0,3).join(", "));
         writeJsonSync(PREP_STAMP, { ...(readJson(PREP_STAMP, {}) || {}), [dir]: sha });
     })().finally(() => {
         if (prepFlight && prepFlight.p === p)
             prepFlight = null;
     });
-    prepFlight = { sha, p };
+    prepFlight = { sha, p, dir };
     return p;
 }
 
@@ -261,6 +267,10 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
             treeKey: TREE, cwd: dir, label: task.label + " · полный прогон", taskId: cfg.task, input: arg, lane: task.lane,
             steps, extra: { by: "полный прогон", fullRun: run.id, only: pin, ...(run.runDir ? { runDir: dir } : {}) },
         });
+        // Ручное задание с тем же названием могло опередить постановку части.
+        // Его результат не подтверждает проверку закреплённого коммита.
+        if (job && (job.fullRun!==run.id || run.runDir && job.runDir!==run.runDir))
+            throw Error("Часть уже поставлена вне текущего полного прогона");
         if (job && job.id && !p.jobs.includes(job.id))
             p.jobs.push(job.id);
         p.only = pin;
@@ -330,7 +340,7 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
         return { ok: true, count: n };
     }
 
-    async function start({ prepOnly = false, rerunRed = false, by = "кнопка" } = {}) {
+    async function start({ prepOnly = false, rerunRed = false, by = "кнопка", afterMerge } = {}) {
         if (!cfg || !task)
             return { ok: false, error: NO_CFG };
         if (prepOnly)
@@ -342,6 +352,9 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
         const head = await git(MAIN, ["rev-parse", "staging"]), subj = await git(MAIN, ["log", "-1", "--format=%s", "staging"]);
         if (!head.ok)
             return { ok: false, error: "staging не прочитан: " + head.err.slice(0, 160) };
+        const changed = {ok:false,deferred:true,error:"Изменился staging или остановлен автопоезд"};
+        if (afterMerge && (head.out!==afterMerge.sha || cfg.runDir===false || !afterMerge.ready()))
+            return changed;
         const prev = st.runs[st.runs.length - 1] || null, jobs = byId();
         let ids;
         if (rerunRed) {
@@ -378,6 +391,18 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
         }
         // Замеры корзин — из плана деления: иначе orderParts увёл бы самые большие куски в конец (у них ещё нет истории).
         const order = orderParts(ids, timesForOrder(st.times, { ...(prev ? lastDurations(prev, jobs) : {}), ...bucketTimes(balanced) }));
+        // Каталог частей и подготовка папки занимают время. За это время
+        // могли прийти пауза, новый влив или запрос на остановку сервера.
+        const current = async () => {
+            const [branch, head, status] = await Promise.all([
+                git(MAIN,["branch","--show-current"]),
+                git(MAIN,["rev-parse","HEAD"]),
+                git(MAIN,["status","--porcelain","--untracked-files=no"]),
+            ]);
+            return branch.ok && branch.out==="staging" && head.ok && head.out===afterMerge.sha &&
+                status.ok && !status.out && afterMerge.ready();
+        };
+        if (afterMerge && !await current()) return changed;
         let runDir = null;
         if (cfg.runDir !== false) {
             const d = await ensureRunDirOnce(head.out);
@@ -385,6 +410,7 @@ export function createFullRun(base, { cfg = PROJECT.fullRun, file = FULL_RUN_FIL
                 return { ok: false, error: d.why };
             runDir = RUN_DIR;
         }
+        if (afterMerge && !await current()) return changed;
         const run = { id: "fr" + Date.now().toString(36), sha: head.out, subject: subj.out || "", status: "running", startedAt: Date.now(), by, parts: {}, order,
             configId: createHash("sha256").update(JSON.stringify([cfg, task])).digest("hex"),
             rerunOf: rerunRed ? prev.id : null, runDir };

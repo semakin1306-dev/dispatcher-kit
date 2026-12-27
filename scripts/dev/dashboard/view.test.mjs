@@ -126,6 +126,30 @@ describe("закоммичена, проверки зелёные, не влит
         assert.equal(readyStg({ ...t, behind: 1 }, v.st), false);
         assert.equal(slotGroup(t, null, v.next, ctx()), "need");
     });
+    test("при отставании влив проверяется в копии, отказ и повтор относятся к одной паре коммитов",()=>{
+        const t=tree({behind:2,staleRisk:[],last:{sha:"a".repeat(8)}});
+        S.snap.pl={staging:"b".repeat(8)};
+        const v=view(t,AUTO.committed);
+        assert.equal(v.next.act,"merge");
+        assert.match(v.next.text,/отдельной копии/);
+        assert.ok(readyStg(t,v.st));
+        const overlap={...t,staleRisk:["a.ts"]};
+        assert.equal(view(overlap,AUTO.committed).next.act,"slotsync");
+        assert.equal(readyStg(overlap,v.st),false);
+        const mergeCandidate={branch:t.branch,source:"a".repeat(40),base:"b".repeat(40),status:"checking",checks:[{task:"lint",status:"failed"}]};
+        S.jobs=[job({id:"j99",task:"merge",tree:"orchestrator-staging",slot:KEY,mergeCandidate,status:"running"})];
+        assert.match(view(t,AUTO.committed).next.text,/Проверяем совместимость/);
+        mergeCandidate.status="failed";
+        S.jobs[0].status="fail";
+        const retry=view(t,AUTO.committed);
+        assert.equal(readyStg(t,retry.st),false);
+        assert.equal(retry.next.jobId,"j99");
+        assert.equal(retry.next.act,"merge");
+        assert.match(retry.next.text,/Линтер/);
+        S.snap.pl.staging="c".repeat(8);
+        assert.ok(readyStg(t,v.st));
+        assert.equal(view(t,AUTO.committed).next.jobId,undefined);
+    });
     test("не готова: незакоммиченные правки, зависимость не влита, слот разведки, нет коммитов", () => {
         const st = view(tree(), AUTO.committed).st;
         assert.equal(readyStg(tree({ dirtyTracked: 2 }), st), false);
@@ -244,6 +268,12 @@ describe("ревью «ВОПРОСЫ»", () => {
         delete a.review;
         return a;
     };
+    test("при смене базы показываем причину и действие вместо ссылки на журнал",()=>{
+        const t=tree({review:{verdict:null,fresh:false,jobId:"j2",previousBaseApproval:"j1"}});
+        const next=view(t,noReview()).next;
+        assert.match(next.text,/j1.*база staging/);
+        assert.equal(next.act,"review");
+    });
     test("отказ до вызова модели показывает файл вне границ волны", () => {
         const t = tree({ review: { verdict: null, fresh: false, jobId: "j967" } });
         S.jobs = [job({ id: "j967", task: "review", status: "fail", summary: "✗ За границами волны: lock.yaml" })];
@@ -267,6 +297,21 @@ describe("ревью «ВОПРОСЫ»", () => {
         assert.match(v.next.text, /Замечания у агента — ждём правку/);
         assert.equal(slotGroup(t, null, v.next, ctx()), "idle");
     });
+    test("смену задания без правки кода не выдаём за повод повторить ревью",()=>{
+        const t=tree({review:{verdict:"ВОПРОСЫ",fresh:false,feedbackBase:"base",jobId:"j967",reported:true}})
+        const v=view(t,noReview())
+        assert.match(v.next.text,/Задание изменилось.*Код прежний.*j967/)
+        assert.equal(v.next.act,undefined)
+    })
+    test("при нехватке прав видна причина текущего отказа, старый отказ не мешает",()=>{
+        const t=tree({review:{verdict:"ВОПРОСЫ",fresh:true,jobId:"j967",reported:false}})
+        const ag={reviewBlock:{jobs:["j967"],reason:"Недоступен исходник a.ts:1"}}
+        const v=view(t,noReview(),{},ag)
+        assert.equal(v.next.text,ag.reviewBlock.reason)
+        assert.equal(v.next.act,undefined)
+        ag.reviewBlock.jobs=["j123"]
+        assert.equal(view(t,noReview(),{},ag).next.act,"review")
+    })
     test("код менялся после ревью — «повторить»; вердикт не свежий — не долг", () => {
         const t = tree({ review: { verdict: "ВОПРОСЫ", fresh: false, jobId: "j967", reported: false } }), v = view(t, noReview());
         assert.equal(reviewOwed(t), false);
@@ -489,4 +534,22 @@ test("уже выданный вагон с кодом ждёт зависимо
     assert.equal(slotGroup(t,null,n,{reqs:[],inbox:[{tree:t.key,kind:"result"}]}),"idle")
     assert.equal(issuedWait({...t,issued:""}),"")
     assert.equal(issuedWait({...t,wagons:[{...w,state:"work",waitFor:[]}]}),"")
+})
+
+test("ответ оркестратору не мешает показывать исправление гардов и новые прогоны",()=>{
+    const t=tree(), ag={busy:true,fixingGuards:true}
+    const inbox=[{tree:KEY,kind:"relay",to:"orchestrator@sample"}]
+    const n=nextStep(t,[],ag,-1)
+    assert.match(n.text,/исправляет замечания гардов/)
+    assert.equal(slotGroup(t,ag,n,ctx({inbox})),"work")
+    assert.equal(slotGroup(t,null,n,ctx({inbox})),"need")
+    assert.equal(slotGroup(t,ag,n,ctx({inbox:[...inbox,{tree:KEY,kind:"ownerq"}]})),"need")
+    assert.equal(slotGroup(t,ag,n,ctx({inbox:[{tree:KEY,kind:"relay",to:"another"}]})),"need")
+    S.jobs=[job({status:"running",task:"lint"})]
+    try { assert.equal(slotGroup(t,null,n,ctx({inbox})),"work") } finally { S.jobs=[] }
+})
+
+test("неподтверждённый ход виден вместо ожидания правок",()=>{
+    const operationHold="Проверьте изменения слота"
+    assert.deepEqual(nextStep(tree(),[],{operationHold},-1),{kind:"warn",text:operationHold})
 })

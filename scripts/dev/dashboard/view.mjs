@@ -2,13 +2,14 @@
 // действия, группа («нужен ты / работает / в поезде / ждёт / влито»), готовность к staging, вагоны поезда и Гант эпика.
 // Правило одно — здесь, на сервере; страница только рисует кнопки по коду действия.
 import { staleRed } from "./loops.mjs";
+import { technicalState } from "./recovery-rules.mjs";
 import { trainNow } from "./pipeline.mjs";
 import { waveFinalOf } from "./slot-done.mjs";
 import { wagonUnfinished } from "./auto-merge-rules.mjs";
 import { snapNow } from "./snapshot.mjs";
 import { jobList } from "./jobs.mjs";
 import { agentPublic } from "./agents.mjs";
-import { PRESETS } from "./trees.mjs";
+import { PRESETS, isOrch } from "./trees.mjs";
 import { failAdvice } from "./relay.mjs";
 import { conflictNext, dependencyWait } from "./sync-rules.mjs";
 import { prepNext } from "./slot-rules.mjs";
@@ -68,12 +69,23 @@ export function farOf(st, t, ag) {
 
 export const reviewOwed = (t) => !!(t.review && t.review.fresh && t.review.verdict && t.review.verdict !== "ЗА" && t.review.reported === false);
 
-const activeMerge = t => t?.key && !t.verdict?.merged && jobList().find(j =>
-    j.task==="merge" && j.slot===t.key && ACTIVE.includes(j.status));
+const mergeFor = (j,t) => j.task==="merge" && (j.slot===t.key || !j.slot && t.branch && j.actionPin?.branch===t.branch);
+const activeMerge = t => t?.key && !t.verdict?.merged && jobList().find(j => mergeFor(j,t) && ACTIVE.includes(j.status));
+
+// В снимке короткие SHA. По ним только показываем подсказку. Влив сравнивает полные SHA.
+function failedCompatibility(t) {
+    const tip=t.last?.sha, stage=snapNow()?.pl?.staging;
+    if (!tip || !stage || !t.behind) return;
+    const j=jobList().findLast(j=>mergeFor(j,t) && j.mergeCandidate?.branch===t.branch &&
+        j.mergeCandidate?.source?.startsWith(tip) && j.mergeCandidate.base?.startsWith(stage));
+    if (j?.mergeCandidate.status==="failed") return j;
+}
 
 export function readyStg(t, st) {
     if (activeMerge(t)) return false;
-    if (!t || !t.exists || t.kind === "orch" || t.readOnly || !t.ahead || t.behind > 0 || t.dirtyTracked)
+    if (!t || !t.exists || t.kind === "orch" || t.readOnly || !t.ahead || t.dirtyTracked || t.dirtyUntracked)
+        return false;
+    if (t.behind && (!Array.isArray(t.staleRisk) || t.staleRisk.length || !Array.isArray(t.conflict) || dependencyWait(t) || failedCompatibility(t)))
         return false;
     if ((t.deps || []).some((d) => !d.merged))
         return false;
@@ -106,11 +118,14 @@ export function noCodeText(t, ag) {
 
 export function nextStep(t, st, ag, far) {
     const merge=activeMerge(t);
+    if (merge?.mergeCandidate?.status==="checking") return {kind:"info",text:"Проверяем совместимость со staging в отдельной копии · "+merge.id};
     if (merge) return {kind:"info",text:(merge.status==="running" ? "Идёт влив в staging" : "Влив в staging в очереди")+" · "+merge.id};
     if (ag?.pending) return { kind: "warn", text: "Агент ждёт вашего разрешения. Откройте запрос в чате слота." };
+    if (ag?.operationHold && !ag.busy && !t.verdict?.merged) return {kind:"warn",text:ag.operationHold};
     const waiting = issuedWait(t);
     if (waiting && !ag?.busy && !jobList().some(j => j.tree===t.key && ACTIVE.includes(j.status)))
         return {kind:"info",text:waiting};
+    if (ag?.busy && ag.fixingGuards) return { kind: "info", text: "Автор исправляет замечания гардов" };
     if (ag?.busy && ag.fixingReview) return { kind: "info", text: "Автор разбирает замечания ревью" };
     if (t.readOnly && t.exists) {
         if (ag?.busy) return { kind: "info", text: "Слот изучает код, ждём отчёт" };
@@ -153,6 +168,15 @@ export function nextStep(t, st, ag, far) {
         return { kind: "info", text: "Идут или ждут запуски этого слота" };
     if (!t.readOnly && !t.verdict?.merged && dependencyWait(t))
         return { kind:"info",text:dependencyWait(t),...(t.deps?.some(d=>d.merged && !d.present) ? {act:"slotsync"} : {}) };
+    const recovery = technicalState(t,jobList());
+    if (recovery) {
+        const {job,waiting}=recovery;
+        const reason=job.restoreError || job.summary || "Окружение не готово";
+        const action=waiting ? "Технический повтор после "+new Date(job.retryAt).toLocaleTimeString("ru-RU")+" при свободном слоте." :
+            job.factoryError ? "Сверьте рабочую папку и доступ к файлам, затем повторите проверку." :
+            "Проверьте окружение и повторите эту проверку.";
+        return {kind:waiting ? "info" : "warn",text:job.id+" · "+reason+". "+action,jobId:job.id};
+    }
     if (!t.readOnly && !t.ahead && !t.dirtyTracked && !t.dirtyUntracked && !(t.verdict && t.verdict.merged)) {
         return { kind: "info", text: noCodeText(t, ag) };
     }
@@ -201,9 +225,19 @@ export function nextStep(t, st, ag, far) {
             };
         case "review": {
             const r = t.review;
+            if (r?.jobId && ag?.reviewBlock?.jobs.includes(r.jobId))
+                return {kind:"warn",text:ag.reviewBlock.reason,jobId:r.jobId};
+            if (r?.preflightRetryAt) {
+                const at=new Date(r.preflightRetryAt).toLocaleTimeString("ru-RU");
+                return {kind:"info",text:"Сбой чтения до вызова модели. Повтор подготовки ревью после "+at+" при включённом автопоезде.",jobId:r.jobId};
+            }
             if (r?.preflightBlock) return {kind:"warn",text:r.preflightBlock,act:"advice",jobId:r.jobId};
+            if (r?.feedbackBase && !r.fresh && ["ВОПРОСЫ","ПРОТИВ"].includes(r.verdict))
+                return {kind:"info",text:"Задание изменилось. Код прежний, автору нужно отработать замечания "+r.jobId+".",jobId:r.jobId};
             if (r && !r.verdict) {
                 const job = jobList().find(j => j.id === r.jobId && j.tree === t.key && j.task === "review");
+                if (r.previousBaseApproval && !job?.flashReservation && !job?.reviewInvoked && !job?.reviewReservation)
+                    return {kind:"warn",text:"После одобрения "+r.previousBaseApproval+" изменилась база staging. Нужна проверка на новой базе.",act:"review",jobId:r.jobId};
                 const reason = job?.summary?.match(/^✗ (?:За границами волны: |В правках найдены заглушки или возможные секреты)[^\r\n]*/m)?.[0];
                 const hint = reason ? reason.slice(2, 242) : "Проверьте журнал ревью перед повтором.";
                 return { kind: "warn", text: "Ревью " + r.jobId + " без вердикта. " + hint, act: "review", jobId: r.jobId };
@@ -273,7 +307,8 @@ export function nextStep(t, st, ag, far) {
                         ": эта волна стоит на их коде, а они ещё не в staging. Кнопка «Влить» появится, когда " +
                         (w.length > 1 ? "они будут влиты" : w[0].tag + " будет влита"),
                 };
-            if (t.behind > 0) return { kind: "warn", text: "Сначала подтяните staging и проверьте изменения", act: "slotsync" };
+            if (t.behind && t.staleRisk?.length)
+                return {kind:"warn",text:"Со staging пересекаются файлы · "+t.staleRisk.slice(0,3).join(", ")+". После синхронизации нужны проверки.",act:"slotsync"};
             const gap = st.filter((x) => CHECKS.includes(x.id) && !x.done);
             if (gap.length)
                 return {
@@ -293,6 +328,14 @@ export function nextStep(t, st, ag, far) {
                         t.wagon +
                         " — вливать рано: диспетчерская спросит агента сама. Влить без доклада — «Влить…» → «Влить всё равно»",
                 };
+            const failedMerge=failedCompatibility(t);
+            if (failedMerge) {
+                const check=failedMerge.mergeCandidate.checks?.find(c=>c.status==="failed");
+                const name=check && (PROJECT.tasks[check.task]?.label || check.task);
+                return {kind:"bad",text:"Совместимость со staging не подтверждена"+(name ? " · "+name : "")+" · "+failedMerge.id+
+                    ". Посмотрите журнал. После исправления можно повторить влив.",act:"merge",jobId:failedMerge.id};
+            }
+            if (t.behind) return {kind:"go",text:"Перед вливом проверим совместимость со staging в отдельной копии",act:"merge"};
             return { kind: "go", text: "Можно вливать в staging", act: "merge" };
         }
         case "accept":
@@ -316,15 +359,18 @@ export function slotGroup(t, ag, next, ctx) {
     const active = jobList().some((j) => j.tree === t.key && ACTIVE.includes(j.status));
     if (!t.exists)
         return active ? "work" : "need";
-    if (ag && ag.pending)
+    if (ag && (ag.pending || ag.operationHold))
         return "need";
-    if (ctx.inbox.some((x) => x.tree === t.key && ["relay", "verify", "slotstart", "ownerq"].includes(x.kind)))
+    // Ответ оркестратору доступен на панели, пока автор или проверки продолжают работу.
+    const working = active || ag?.busy;
+    if (ctx.inbox.some(x => x.tree === t.key && (["verify", "slotstart", "ownerq"].includes(x.kind) ||
+        x.kind === "relay" && !(working && isOrch(x.to)))))
         return "need";
     if (ctx.reqs.some((g) => g.tree === t.key && g.items.some((i) => i.status !== "ok" && i.status !== "run" && i.status !== "skip")))
         return "need";
     if (((snapNow() && snapNow().orderHints) || []).some((h) => h.a === t.key || h.b === t.key))
         return "need";
-    if (active || (ag && ag.busy))
+    if (working)
         return "work";
     if (issuedWait(t)) return "idle";
     // Старый итог прогона остаётся во входящих, но не останавливает работающий поезд.

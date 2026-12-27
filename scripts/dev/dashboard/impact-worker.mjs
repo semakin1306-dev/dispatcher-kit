@@ -8,7 +8,7 @@ export function affectedSpecs(changes,before,after,plan=regressPlan) {
     // существовал. Иначе новый модуль даёт ложный полный прогон на старой базе.
     const side=(root,flag)=>{
         const paths=changes.filter(c=>!c[flag]).map(c=>c.file);
-        return paths.length ? plan(paths,root,false) : [];
+        return paths.length ? plan(paths,root,plan===regressPlan ? {delta:true} : false) : [];
     };
     return [...side(before,"added"),...side(after,"removed")];
 }

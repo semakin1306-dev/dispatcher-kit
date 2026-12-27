@@ -17,3 +17,23 @@ export function afterMergeRedText({ label, input = "", jobId, log = "", branches
         " Разбери: если упало из-за правки твоей волны — почини доделкой в своей ветке (коммит с той же строкой Wave), проверки поставит диспетчерская;" +
         " если не твоё — ответь одной строкой, чьё, оркестратор решит.";
 }
+
+// Ждём окончания серии вливов. Адрес задания всегда полный SHA staging.
+// Отмена владельцем и красный итог завершают попытку на данном коммите.
+export const AFTER_MERGE_DELAY = 60_000;
+export const commitSha = value => typeof value==="string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+
+export function regressionBatch(jobs, now=Date.now()) {
+    const pending=jobs.filter(j=>j.task==="merge" && j.status==="ok" && !j.cancelled && j.regressionPending);
+    if (!pending.length || pending.some(j=>now<j.regressionPending.at+AFTER_MERGE_DELAY ||
+        now<j.regressionPending.retryAt)) return [];
+    return pending;
+}
+
+export function regressionRoute({sha,run,full,neighbors,preparing=false}) {
+    if (!commitSha(sha) || preparing || run?.paused) return "wait";
+    if (run?.sha===sha && !run.prepOnly && (!run.rerunOf || run.coveredTotal || run.status==="cancelled"))
+        return "existing";
+    if (run?.status==="running") return "wait";
+    return full ? "full" : neighbors ? "neighbors" : "off";
+}

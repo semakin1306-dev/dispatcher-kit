@@ -3,12 +3,20 @@ import assert from "node:assert/strict";
 import { SYNC_RETRY_MS, WAIT_STUCK_MS, mergedBranches, presetSig, stuckMark, stuckSteps, syncMemo, syncTargets, untriedSteps, waitStuckAct, waitStuckText } from "./idle.mjs";
 
 const WB = "epic-a", RP = "epic-b", STG = "2cb6848a05", STG2 = "a2dfd7f787";
-const tree = (key, o = {}) => ({ key, kind: "slot", epic: WB, exists: true, behind: 2, ahead: 0, dirtyTracked: 0, dirtyUntracked: 0, ...o });
+const tree = (key, o = {}) => ({ key, kind: "slot", epic: WB, exists: true, after:["api"], deps:[{key:"api",merged:true,present:false}],
+    behind: 2, ahead: 0, dirtyTracked: 0, dirtyUntracked: 0, ...o });
 const pick = (trees, o = {}) => syncTargets({ trees, epic: WB, staging: STG, done: new Map(), ...o }).map((t) => t.key);
 
 describe("syncTargets — кого перематывать на staging", () => {
-    test("отставший нетронутый слот активного эпика — перематывать", () => {
+    test("нетронутый слот активного эпика с готовой зависимостью — перематывать", () => {
         assert.deepEqual(pick([tree("wv0970")]), ["wv0970"]);
+    });
+    test("простое отставание, уже полученная зависимость и невыданный вагон не требуют перемотки", () => {
+        assert.deepEqual(pick([
+            tree("a",{after:[]}), tree("b",{deps:[{key:"api",merged:true,present:true}]}),
+            tree("c",{train:true}), tree("d",{train:true,missingWaves:["WV-0012"]}),
+            tree("e",{deps:[{key:"api",merged:false,present:false}]}),
+        ]), ["d"]);
     });
     test("список эпиков — перематываются слоты всех открытых эпиков, а не только открытого на странице", () => {
         assert.deepEqual(pick([tree("wv0942-other", { epic: RP }), tree("wv0970"), tree("wv0950-x", { epic: "epic-c" })], { epic: [WB, RP] }), ["wv0942-other", "wv0970"]);
@@ -21,7 +29,7 @@ describe("syncTargets — кого перематывать на staging", () =>
         assert.deepEqual(pick([
             tree("a", { ahead: 1 }), tree("b", { dirtyTracked: 3 }), tree("c", { exists: false }), tree("d", { behind: 0 }),
             tree("orchestrator@" + WB, { kind: "orch" }), tree("e", { dirtyUntracked: 5 }),
-        ]), ["e"]);
+        ]), []);
     });
     test("агент пишет или у слота прогоны — не сейчас", () => {
         assert.deepEqual(pick([tree("a"), tree("b")], { busy: new Set(["a"]) }), ["b"]);
@@ -72,6 +80,18 @@ describe("stuckSteps — о каком тупике уже сказали", () =
 describe("untriedSteps — толкать ли поезд", () => {
     const t = { key: "wv0970", fp: "6ba8276c1c0ee27e", regress: [{ task: "be-jest" }] };
     const ran = (...ids) => new Set(ids.map((id) => t.key + "|chain|" + t.fp + "|" + id));
+    test("возврат к прежнему коду после замечаний даёт один проход проверки типов и не снимает другие запреты",()=>{
+        const code={...t,review:{afterFix:"j7"}}
+        const prior=ran("typecheck","lint"),need=["typecheck","lint"]
+        const stuck=new Set(need.map(stage=>stuckMark(t.key,t.fp,stage)))
+        assert.deepEqual(untriedSteps(t,need,prior),[])
+        assert.deepEqual(untriedSteps(code,need,prior),["typecheck"])
+        assert.deepEqual(stuckSteps(need,{...t,stuck,tree:code}),["lint"])
+        prior.add(t.key+"|chain|"+t.fp+"|typecheck"+presetSig(code,"typecheck"))
+        stuck.add(stuckMark(t.key,t.fp,"typecheck",code))
+        assert.deepEqual(untriedSteps(code,need,prior),[])
+        assert.deepEqual(stuckSteps(need,{...t,stuck,tree:code}),need)
+    })
     test("сторож узнаёт уже назначенный регресс и не будит слот при обновлении статусов", () => {
         const prev = { ...t, presets: [{ task: "lint" }] };
         const marked = ran("regress" + presetSig(prev, "regress"), "tests" + presetSig(prev, "tests"));

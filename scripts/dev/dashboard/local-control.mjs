@@ -29,7 +29,7 @@ export async function verifiedLocalControl(data, port) {
     const { key, pid } = JSON.parse(fs.readFileSync(file, "utf8"))
     if (typeof key !== "string" || !secretOf.test(key) || !Number.isSafeInteger(pid) || pid <= 0) return null
     const base = "http://127.0.0.1:" + port
-    const r = await fetch(base + "/api/local-control/identity", { redirect: "error", signal: AbortSignal.timeout(1200) })
+    const r = await fetch(base + "/api/local-control/identity", { redirect: "error", signal: AbortSignal.timeout(8000) })
     if (!r.ok) return null
     const body = await r.json()
     return sameProof(body.proof, identityOf(key)) && body.pid === pid ? { base, key, pid } : null

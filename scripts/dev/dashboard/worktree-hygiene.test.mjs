@@ -190,3 +190,22 @@ test("ошибка статуса или активная работа запр�
     assert.equal(calls.filter((a) => a[0] === "status").length, 1);
     assert.ok(!calls.some((a) => a[0] === "worktree"));
 });
+
+test("автоуборка снимает только завершённый чистый слот и сохраняет локальную ветку",async()=>{
+    const {retireCompleted}=await import("./worktree-hygiene.mjs")
+    const slot="wv9981-auto", branch="dev/"+slot, dir=path.join(PWT,slot)
+    add(dir,branch)
+    markOwnedWorktree(dir)
+    const epic={status:"open",pausedAt:1,slots:[{slot,branch}]}
+    const work=(busy=false,keep=[])=>retireCompleted({main:PROJ,wtRoot:PWT,registry:()=>[epic],busy:()=>busy,keep})
+    assert.equal((await work()).removed,0)
+    epic.status="closed"
+    assert.equal((await work(true)).removed,0)
+    assert.equal((await work(false,[slot])).removed,0)
+    fs.writeFileSync(path.join(dir,"mine"),"моё")
+    assert.equal((await work()).removed,0)
+    fs.unlinkSync(path.join(dir,"mine"))
+    assert.equal((await work()).removed,1)
+    assert.equal(fs.existsSync(dir),false)
+    assert.equal(run(PROJ,"rev-parse",branch),run(PROJ,"rev-parse","staging"))
+})

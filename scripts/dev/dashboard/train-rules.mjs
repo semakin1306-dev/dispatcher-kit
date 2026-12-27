@@ -254,6 +254,15 @@ export function parseWaveLog(text, { bySubject = false } = {}) {
     return out;
 }
 
+export function missingDependencies(refs, log) {
+    const absent=new Set();
+    for (const c of parseWaveLog(log)) {
+        for (const id of c.waves) absent.add(id);
+        for (const id of wavesOfMerge(c.subject)) absent.add(id);
+    }
+    return refs.filter(id=>absent.has(id));
+}
+
 export const MERGE_LOG_FORMAT = "%H%x1f%ct%x1f%s";
 
 /**

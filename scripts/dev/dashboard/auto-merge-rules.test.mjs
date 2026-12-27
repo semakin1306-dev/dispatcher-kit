@@ -75,10 +75,9 @@ describe("20.11 автоподтягивание: autoSyncAct", () => {
         assert.equal(autoSyncAct({ t: c({ conflict: [] }) }).act, "");
         assert.equal(autoSyncAct({ t: c({ conflict: null }) }).act, "");
     });
-    test("22.11 (Т4 5 ч на «Гардах»): красная станция на этом коде и staging впереди — подтянуть без конфликта, один раз", () => {
+    test("красная станция и отставание сами по себе не требуют синхронизации", () => {
         const d = autoSyncAct({ t: c({ conflict: [] }), red: true });
-        assert.equal(d.act, "sync");
-        assert.match(d.why, /станция красная.*на 2/);
+        assert.equal(d.act, "");
         assert.equal(autoSyncAct({ t: c({ conflict: [] }), red: true, tried: true }).act, "", "на этом staging и коде уже подтягивали");
         assert.equal(autoSyncAct({ t: c({ conflict: [] }), red: true, busy: true }).act, "", "агент в ходе");
         assert.equal(autoSyncAct({ t: c({ conflict: null }), red: true }).act, "", "конфликт ещё считается — ждать");
@@ -185,11 +184,26 @@ test("выключенный автопоезд не вливается при �
     assert.equal(mergeEnabled({ autoMerge: false }, "b"), false);
 });
 
-test("ранняя синхронизация только для отставшей чистой ветки без конфликтов и зависимостей", async () => {
+test("ранняя синхронизация только при подтверждённом пересечении или готовой зависимости", async () => {
     const {syncBeforeChecks} = await import("./auto-merge-rules.mjs");
     const slot = {plannedBranch:"dev/demo"};
     const t = {kind:"slot",exists:true,branch:"dev/demo",ahead:1,behind:2,conflict:[]};
-    assert.ok(syncBeforeChecks(t,slot));
+    assert.equal(syncBeforeChecks(t,slot),false);
+    assert.equal(syncBeforeChecks(t,slot,"independent"),false);
+    assert.equal(syncBeforeChecks(t,slot,"unknown"),false);
+    assert.ok(syncBeforeChecks(t,slot,"overlap"));
+    assert.ok(syncBeforeChecks({...t,after:["api"],deps:[{key:"api",merged:true,present:false}]},slot));
     for (const change of [{dirtyTracked:1},{dirtyUntracked:1},{conflict:["a"]},{behind:0},{deps:[{merged:false}]},{branch:"main"},{readOnly:true}])
-        assert.equal(syncBeforeChecks({...t,...change},slot),false);
+        assert.equal(syncBeforeChecks({...t,...change},slot,"overlap"),false);
+});
+
+test("провал общей проверки останавливает автоповтор только для этой пары коммитов", async () => {
+    const {failedCandidate}=await import("./auto-merge-rules.mjs");
+    const pin={branch:"dev/demo",base:"a",source:"b"};
+    const j={id:"j1",task:"merge",slot:"slot",mergeCandidate:{...pin,status:"failed",tree:"c"}};
+    assert.equal(failedCandidate([j],"slot",pin),"j1");
+    assert.equal(failedCandidate([j],"other",pin),undefined);
+    for (const change of [{base:"z"},{source:"z"},{branch:"dev/other"}])
+        assert.equal(failedCandidate([j],"slot",{...pin,...change}),undefined);
+    assert.equal(failedCandidate([j,{id:"j2",task:"merge",slot:"slot",status:"ok",actionPin:pin}],"slot",pin),undefined);
 });

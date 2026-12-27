@@ -23,7 +23,7 @@ import { pauseRefusalFor } from "./epic-pause.mjs";
 import { slotDoneOf, waveFinalOf } from "./slot-done.mjs";
 import { jobList } from "./jobs.mjs";
 import { late } from "./late.mjs";
-import { MERGE_LOG_FORMAT, WAVE_LOG_FORMAT, parseWaveLog, queueState, stagedMarks, trainMergeMessage, wagonOfTree } from "./train-rules.mjs";
+import { MERGE_LOG_FORMAT, WAVE_LOG_FORMAT, missingDependencies, parseWaveLog, queueState, stagedMarks, trainMergeMessage, wagonOfTree } from "./train-rules.mjs";
 
 const { wagonPlanFile } = late("stations.mjs", ["wagonPlanFile"]);
 export const TRAINS_FILE = path.join(DATA, "trains.json");
@@ -137,6 +137,17 @@ export async function applyTrain(t) {
     const regList = t.wagons || [], r = rec(t.key), reg = (w) => regList.find((z) => z.wave === w) || {};
     Object.assign(t, { wagons: qs.list.map((x) => ({ ...x, after: reg(x.wave).after || [], times: timesOf(r, x.wave, x, markOf(x.wave)) })),
         wagon: wave, wave: wave ? wave.toLowerCase() : "", head: qs.head, current: qs.current, issued: r.issued || "" });
+    // После позднего добавления зависимости вагон уже мог получить код на старой базе.
+    // Дождаться влива недостаточно — контракт должен появиться и в рабочей ветке.
+    delete t.missingWaves;
+    delete t.dependencyUnknown;
+    const refs = (reg(wave).after || []).filter(d=>d.includes("@")).map(d=>d.split("@")[0]);
+    if (refs.length && wave===r.issued && head?.state==="work" && head.wave===wave && t.behind>0) {
+        const log = await git(t.path,["log","HEAD..staging","--format="+WAVE_LOG_FORMAT],20000,true);
+        const missing = log.ok ? missingDependencies(refs,log.out) : refs;
+        if (!log.ok) t.dependencyUnknown=true;
+        if (missing.length) t.missingWaves=missing;
+    }
     if (!issuing.has(t.key)) setTrainPresets(t.key, reg(wave).presets || [], wave);
     return t;
 }

@@ -26,7 +26,7 @@ export const RUNTIMES = ["claude", "codex", "acp", "opencode"]
 export const PARSERS = ["exit-code", "jest", "vitest", "go-test", "pytest"]
 /** Функции, которые проект может дать кодом в dispatcher.project.mjs. Список закрытый. */
 export const CODE_HOOKS = ["buildSteps", "slotPrepare", "remoteCmd", "parseOutput", "checkScopes", "sandboxProfile", "remoteSandbox",
-  "reviewReferences", "proofInputs", "buildReady", "previewDependencies", "reviewFixture", "regressionDelta", "retryCase", "separateSpec"]
+  "reviewReferences", "proofInputs", "buildReady", "previewDependencies", "reviewFixture", "regressionScope", "vitestFilters", "regressionDelta", "retryCase", "separateSpec"]
 export const SLOT_PREPARE_WHEN = ["always", "build"]
 /** Полный режим сохраняет прежние умолчания; light включает только ядро и ревью. */
 export const PROJECT_MODES = ["full", "light"]
@@ -214,6 +214,8 @@ export function validateProject(raw) {
       const key = "scopeDependencies[" + i + "]"
       if (!isObj(rule) || !isStrList(rule.when) || !rule.when.length || !isStr(rule.reason) || /[\r\n]/.test(rule.reason))
         return E(key,"задайте when (шаблоны путей), add (точный путь) и reason (обоснование)")
+      if (rule.guard !== undefined && (!isStr(rule.guard) || !/^guard:[a-z0-9_-]+$/i.test(rule.guard)))
+        E(key + ".guard","нужно имя гарда вида guard:name")
       if (!isStr(rule.add) || /[\\:*?\x00-\x1f`]|(^|\/)(?:\.{1,2}|\.git|)(?:\/|$)/i.test(rule.add) || rule.add.trim() !== rule.add)
         E(key + ".add","нужен точный относительный путь файла без шаблона")
     })

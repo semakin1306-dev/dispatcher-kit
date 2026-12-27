@@ -54,12 +54,12 @@ export function groupItems(items = []) {
 export function modeView(settings = {}, { drain = false } = {}) {
     const autoMerge = !!settings.autoMerge, autoCommit = !!settings.autoCommit, autoTrain = !!settings.autoTrain;
     const id = drain ? "hold" : autoMerge ? "merge" : autoCommit ? "commit" : "manual";
-    const label = { manual: "Ручной", commit: "Коммит", merge: "Влив", hold: "Стоп" }[id];
+    const label = { manual: "Ручной", commit: "Коммит", merge: "Влив", hold: drain?.standby ? "Ожидание" : "Стоп" }[id];
     const next = {
         manual: "После зелёного ревью волна ждёт вашего «Влить».",
         commit: "После зелёного ревью — автокоммит; влив ждёт вас.",
         merge: "После зелёных гейтов — автовлив; прод только вы.",
-        hold: "Новые прогоны и вливы заморожены. Идущее доигрывает.",
+        hold: drain?.standby ? "Новые операции не запускаются." : "Новые прогоны и вливы заморожены. Идущее доигрывает.",
     }[id];
     const steps = {
         manual: ["Ждёт вашего «Влить»", "staging обновлён", "Только вы, с фразой"],
@@ -70,7 +70,7 @@ export function modeView(settings = {}, { drain = false } = {}) {
     return {
         id,
         label,
-        tone: id === "hold" ? "bad" : id === "manual" ? "" : "warn",
+        tone: id === "hold" && !drain?.standby ? "bad" : id === "manual" ? "" : "warn",
         next,
         steps,
         autoTrain,
@@ -233,8 +233,39 @@ export function jobCounts(jobs = []) {
     return { act: active.filter(j => !j.splitParent).length, wait };
 }
 
+// У двухэтапного ревью одна задача. Её исходная подпись содержит модель финального этапа.
+export function reviewPhase(j) {
+    // У завершённой задачи сервер уже учёл голоса, скрытые в коротком ответе /api/state.
+    if (j.task !== "review" || !j.requiresFlash || j.reviewStatus) return j;
+    if (j.status === "queued" || j.status === "waiting") return {...j, label:"Ревью"};
+    const astra = j.reviewInvoked || j.reviewReservation;
+    if (j.status !== "running" && j.review?.verdict && !j.flashOnly && !astra) return j;
+    const phase = astra ? "Astra" : ["green","disputed"].includes(j.flashGate?.status) ? "подготовка Astra" :
+        j.flashResumedFrom ? "сверка ответа Flash" : j.flashReservation || j.flashGate ? "Flash" : "подготовка";
+    return {...j, label:"Ревью · " + phase};
+}
+
+// Разбор голосов может уточнить итог того же запуска, не меняя его номер и время завершения.
+export function historySignature(epic,agent,done,count) {
+    const review = done.findLast(j=>j.task==="review");
+    return [epic,agent?.lastAt,agent?.busy,done.length,done.at(-1)?.id,done.at(-1)?.endedAt,count,
+        review?.id,review?.label,review?.reviewStatus,review?.review?.verdict].join("|");
+}
+
+// В карточках итогов остались исходные подписи. Если история неполная, не угадываем запуск по позиции.
+export function resultJobs(card, jobs = []) {
+    const rows = card.jobs || [];
+    if (!rows.length || rows.length !== card.jobIds?.length) return rows;
+    const byId = new Map(jobs.filter(j => j.task === "review").map(j => [j.id,j.label]));
+    return rows.map((row,i) => {
+        const label = byId.get(card.jobIds[i]);
+        return label ? {...row,label} : row;
+    });
+}
+
 /** Сервер присылает общие запуски. Карточки выбранного эпика получают отдельный список. */
 export function workload(jobs = [], tasks = {}, epic) {
+    jobs = jobs.map(reviewPhase);
     const mine = j => !epic || !j.epic || j.epic === epic;
     const active = jobs.filter(j => j.status === "running" ? !j.splitParent : ["queued","waiting"].includes(j.status));
     const tests = testRuns(jobs,tasks);

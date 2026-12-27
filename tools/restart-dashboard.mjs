@@ -7,10 +7,11 @@
 //   node tools/restart-dashboard.mjs --skip-checks  — без проверок перед перезапуском (только если сломана сама проверка)
 //   node tools/restart-dashboard.mjs --reason="…"   — причина: попадёт в событие server.start нового сервера
 //   node tools/restart-dashboard.mjs --no-wait-run  — не ждать конца полного прогона перед подготовкой к перезапуску
+//   node tools/restart-dashboard.mjs --keep-drain   — после перезапуска ждать команды ▶ владельца
 //
 // Порядок (безопасный перезапуск): дождаться конца полного прогона (его части стартуют из очереди — подготовка к
 // перезапуску их не пустила бы) → подготовка (drain) → дождаться конца идущих задач → перезапуск. Подготовка живёт только
-// в памяти сервера: новый сервер стартует без неё, а агенты, работавшие до перезапуска, поднимаются сами.
+// в памяти сервера. С --keep-drain передаём новому процессу просьбу об ожидании через одноразовый маркер перезапуска.
 //
 // Перед перезапуском проверяем слияния, загрузку модулей и журнал в сухом режиме; полный набор тестов — отдельно.
 // Ошибка проверки оставляет старый сервер работать (код 3). Неответ /api/drain не считается тишиной (код 2).
@@ -39,12 +40,14 @@ const waitMin = Number((process.argv.find((a) => a.startsWith("--wait-min=")) ||
 
 const ops = new Set(["start", "status", "stop", "restart"])
 const op = ops.has(process.argv[2]) ? process.argv[2] : "restart"
+const keepDrain = op === "restart" && process.argv.includes("--keep-drain")
 const portUp = () => portOpen(PORT)
 const controlStatus = () => verifiedLocalControl(DATA, PORT)
 
 let T = null
 const token = async () => T || (T = pageToken(await (await fetch(B + "/", { signal: AbortSignal.timeout(8000) })).text()))
 const drain = async (on) => {
+  if (!on && keepDrain) return
   const r = await (
     await fetch(B + "/api/drain", {
       method: "POST",
@@ -181,8 +184,7 @@ async function waitFullRun() {
 
 async function waitForIdle() {
   let st = await drainOrQuit()
-  if (st.idle) return
-  console.log("Жду завершения работы (до " + waitMin + " мин).")
+  if (!st.idle) console.log("Жду завершения работы (до " + waitMin + " мин).")
   const until = Date.now() + waitMin * 60000
   while (!st.idle) {
     if (Date.now() > until) {
@@ -192,6 +194,10 @@ async function waitForIdle() {
     }
     await sleep(1000)
     st = await drainOrQuit()
+  }
+  if (keepDrain && st.queued) {
+    console.log("В очереди есть задания. Чтобы их сохранить, оставляю сервер в режиме ожидания без перезапуска.")
+    throw new Quit(2)
   }
 }
 
@@ -218,6 +224,10 @@ async function main() {
   }
   if (op === "status") { console.log(own ? "Диспетчерская работает, pid " + own.pid : "Диспетчерская не запущена."); return }
   if (op === "start" && own) { console.log("Диспетчерская уже работает, pid " + own.pid); return }
+  if (keepDrain && !own) {
+    console.log("Для перезапуска с ожиданием нужен работающий экземпляр. Новый сервер не запущен.")
+    throw new Quit(2)
+  }
   if (op === "stop" && !own) { console.log("Диспетчерская не запущена."); return }
   if (own) {
     if (!process.argv.includes("--no-wait-run")) await waitFullRun()
@@ -227,8 +237,13 @@ async function main() {
     if (op === "restart") {
       try {
         fs.mkdirSync(DATA, { recursive: true })
-        fs.writeFileSync(path.join(DATA, "restart-safe.json"), JSON.stringify({ at: Date.now(), by: "restart-dashboard", reason: reasonArg || "" }))
-      } catch { /* маркер необязателен */ }
+        fs.writeFileSync(path.join(DATA, "restart-safe.json"), JSON.stringify({ at: Date.now(), by: "restart-dashboard", reason: reasonArg || "", keepDrain }))
+      } catch (e) {
+        if (keepDrain) {
+          console.log("Перезапуск отменён. Не удалось передать режим ожидания — " + e.message)
+          throw new Quit(2)
+        }
+      }
       if (SERVICE_RESTART) return await serviceRestart(own)
     }
     await stopInstance(own)

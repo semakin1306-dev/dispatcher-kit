@@ -78,8 +78,13 @@ describe("атомарная запись", () => {
         const f = path.join(dir, "stages.json");
         saveJson(f, { v: "фон" });
         writeJsonSync(f, { v: "сразу" });
-        await settled();
-        assert.deepEqual(JSON.parse(fs.readFileSync(f, "utf8")), { v: "сразу" });
+        const fd = fs.openSync(f,"r");
+        try {
+            await settled();
+            assert.deepEqual(JSON.parse(fs.readFileSync(f, "utf8")), { v: "сразу" });
+            assert.equal(fs.statSync(f).ino,fs.fstatSync(fd).ino,"фоновая запись не подменяла срочную даже временно");
+            assert.deepEqual(leftovers(), []);
+        } finally { fs.closeSync(fd); }
     });
     test("rename занят (EPERM) — повтор, запись проходит", () => {
         const f = path.join(dir, "r.json"), orig = fs.renameSync;

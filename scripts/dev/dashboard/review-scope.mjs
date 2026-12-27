@@ -63,3 +63,26 @@ export function preflightBlock(job,t) {
     const reason=job.summary?.match(/^✗ (?:За границами волны: |В правках найдены заглушки или возможные секреты)[^\r\n]*/)?.[0];
     return reason ? reason.slice(2,242) : "";
 }
+
+// Для временного сбоя чтения до обращения к модели разрешён один повтор.
+// Сверки снимка, базы, плана и документов при этом выполняются заново.
+export function preparationRecovery(job,t) {
+    if (!job?.auto || job.task!=="review" || job.status!=="fail" || !job.endedAt ||
+        job.cancelled || job.reviewInvoked || job.reviewReservation || job.review?.verdict ||
+        job.tree!==t.key || job.epic!==t.epic || !job.reviewWave || job.reviewWave.toUpperCase()!==(t.wagon || t.wave)?.toUpperCase() ||
+        !t.fp || job.fpStart!==t.fp || job.fpEnd!==t.fp || !t.reviewScope || job.preflightScope!==t.reviewScope ||
+        t.reviewDocs==null || job.reviewDocs!==t.reviewDocs) return {};
+    if (job.flashCheckFailed) return {preflightBlock:"Ревью "+job.id+" без вердикта. Сверьте ответ Flash, расход и снимок перед повтором."};
+    if (!job.reviewPreflight || job.flashReservation) return {};
+    if (job.reviewBaseError)
+        return {preflightBlock:"Не подтверждена база ревью "+job.reviewBaseError+". Сверьте снимок и историю до повтора."};
+    const message=String(job.summary || "").split("\n")[0];
+    const files=message.startsWith("✗ Не удалось получить полный список файлов для аудита");
+    const delta=/^✗ (Flash|Astra) — нет проверенной разницы с j\d+\./.test(message);
+    if (!files && !delta) return {};
+    const temporary=files ? message.includes("истекло время ожидания Git") :
+        /Истекло время сравнения снимков|Ошибка чтения снимка \((EAGAIN|EMFILE|ENFILE|EBUSY|ETIMEDOUT)\)/.test(message);
+    if (temporary && !job.preflightRetryOf) return {preflightRetryAt:job.endedAt+60000};
+    const action=files ? "Проверьте доступ Git к файлам" : "Сверьте сохранённые снимки и базу сравнения";
+    return {preflightBlock:"Ревью "+job.id+" без вердикта. "+action+" и повторите ревью."};
+}

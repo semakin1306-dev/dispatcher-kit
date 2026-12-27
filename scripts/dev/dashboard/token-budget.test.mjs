@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { charge, createBudget } from "./token-budget.mjs"
+import { charge, createBudget, repairChars } from "./token-budget.mjs"
 
 const limits = {wave:120000,epic:150000,turn:30000,review:70000,orch:20000,orchLimit:40000,turns:3}
 const a = {epic:"demo",wave:"wv-0001",key:"p1"}
@@ -470,4 +470,413 @@ test("выдача проверяет фактическую длину хода
     assert.equal(hold.progress("codex",{in:48000,out:0}),true)
     hold.finish("codex",{in:48000,out:0})
     assert.equal(book.reserve({...a,kind:"review"}).amount,70000)
+})
+
+test("Astra — максимум два резерва на волну даже при рестарте, смене слота и контрольной точки",t=>{
+    const policy={...limits,epics:{demo:{reviewCalls:{"WV-0001":8}}}}
+    const {book,create}=setup(t,policy)
+    const req={...a,kind:"review",model:"gpt-6.3-astra"}
+    book.reserve(req).finish("codex",{in:800,out:400})
+    policy.epics.demo.reviewAfter={"WV-0001":"j1"}
+    create().reserve(req).finish("codex",{in:900,out:300})
+    policy.epics.demo.reviewAfter["WV-0001"]="j2"
+    assert.equal(create().status(a.epic,a.wave).review.capped,true)
+    assert.throws(()=>create().reserve({...req,key:"new"}),/Лимит ревью — .*Astra.*2\/2/)
+    assert.equal(create().status(b.epic,b.wave).review.capped,false)
+})
+
+test("перенос не списывает старые ревью повторно, предварительные проверки оплачиваются отдельно",t=>{
+    const policy={...limits,epics:{demo:{}}}
+    const {book,create}=setup(t,policy)
+    const paid=(b,kind,model)=>b.reserve({...a,kind,model}).finish("codex",{in:800,out:400})
+    for (let i=0;i<3;i++) paid(book,"review","старое")
+    policy.epics.demo={astraWaves:["WV-0001"],reviewCalls:{"WV-0001":2}}
+    const flash=()=>create().reserve({...a,kind:"screen",model:"opencode-go/deepseek-v4.1-flash"})
+    for (let i=0;i<2;i++) {
+        const h=flash()
+        h.finish("opencode",{in:800,out:400})
+        create().verdict(a.epic,a.wave,h.id,"green")
+        const r=create().reserve({...a,kind:"review",model:"gpt-6.3-astra",screenId:h.id})
+        r.finish("codex",{in:800,out:400})
+        create().verdict(a.epic,a.wave,r.id,"red")
+    }
+    const s=create().status(a.epic,a.wave)
+    assert.equal(s.review.capped,true)
+    assert.deepEqual(s.review.targets.astra,["red","red"])
+    assert.equal(s.review.targets.exhausted,"Astra")
+    assert.equal(s.wave.spent,8400)
+    assert.throws(flash,/исчерпаны/)
+    assert.throws(()=>create().reserve({...a,repair:true}),/остановлен/)
+})
+
+test("последний Flash пропускает только свой зелёный снимок, новый ход заблокирован",t=>{
+    const {create}=setup(t)
+    const flash=()=>create().reserve({...a,kind:"screen",model:"opencode-go/deepseek-v4.1-flash"})
+    const astra=screenId=>create().reserve({...a,kind:"review",model:"gpt-6.3-astra",screenId})
+    for (let i=0;i<2;i++) {
+        const h=flash()
+        h.finish("opencode",{in:123,out:4})
+        create().verdict(a.epic,a.wave,h.id,"red")
+        assert.throws(()=>astra(h.id),/зелёное/)
+        create().reserve(a).finish("opencode",{in:12,out:4})
+    }
+    const last=flash()
+    assert.throws(flash,/исчерпаны/)
+    last.finish("opencode",{in:123,out:4})
+    create().verdict(a.epic,a.wave,last.id,"green")
+    assert.throws(()=>astra("старый"),/зелёное/)
+    const h=astra(last.id)
+    h.finish("codex",{in:130,out:10})
+    create().accepted(a.epic,a.wave,h.id)
+    assert.throws(()=>astra(last.id),/зелёное/)
+    const s=create().snapshot()(a.epic,a.wave)
+    assert.deepEqual(s.review.targets.flash,["red","red","green"])
+    assert.deepEqual(s.review.targets.astra,["green"])
+    assert.equal(create().status(b.epic,b.wave).review.capped,false)
+})
+
+test("третий отказ Flash останавливает все расходы волны даже с другой контрольной точкой",t=>{
+    const policy={...limits,epics:{demo:{}}}
+    const {create}=setup(t,policy)
+    for (let i=0;i<3;i++) {
+        const h=create().reserve({...a,kind:"screen",model:"opencode-go/deepseek-v4.1-flash"})
+        h.finish("opencode",{in:12,out:1})
+        if (i!==1) create().verdict(a.epic,a.wave,h.id,"red")
+    }
+    policy.epics.demo.reviewAfter={"WV-0001":"j5"}
+    for (const kind of ["service","turn","orch","review"])
+        assert.throws(()=>create().reserve({...a,kind,key:"другой"}),{message:"Лимит ревью — слот остановлен, исчерпаны попытки Flash (3/3)"})
+    const s=create().status(a.epic,a.wave)
+    assert.equal(s.review.targets.exhausted,"Flash")
+    assert.deepEqual(s.review.targets.flash,["red","error","red"])
+    assert.equal(s.wave.spent,39)
+    assert.equal(s.wave.reserved,0)
+})
+
+test("обрыв Flash сохраняет полное списание, повтор подчиняется бюджету и счётчику мишеней",async t=>{
+    const {FLASH}=await import("./flash.mjs")
+    const {book,file}=setup(t,{...limits,wave:65000})
+    const call=()=>book.reserve({...a,kind:"screen",model:FLASH})
+    for (let i=0;i<2;i++) call().finish("opencode",null,{basis:"flash-interrupted"})
+    const s=book.snapshot()(a.epic,a.wave.toUpperCase(),true)
+    assert.equal(s.epic.unknown,0)
+    assert.equal(s.wave.spent,60000)
+    assert.deepEqual(s.review.targets.flash,["error","error"])
+    assert.throws(call,/доступно/)
+    assert.ok(JSON.parse(fs.readFileSync(file)).rows.every(r=>r.estimated && r.unverified))
+    book.reserve(b).finish("codex",null,{basis:"flash-interrupted"})
+    assert.equal(book.status(b.epic,b.wave).epic.unknown,1)
+})
+
+import {FLASH as flashModel,ASTRA as astraModel} from "./flash.mjs"
+import {issueBarrier} from "./completion.mjs"
+import {budgetChips,epicBudgetChips} from "./ui/review-targets.js"
+const split={...limits,epics:{demo:{flash:{turn:9000,screen:12000,wave:50000,epic:70000}}}}
+const author={...a,model:flashModel,runtime:"opencode"}
+const screen={...author,kind:"screen"}
+const finalReview={...a,model:astraModel,runtime:"codex",kind:"review"}
+test("отдельные средства на автора, первый просмотр и Astra, единые мишени и зелёный допуск",t=>{
+    const {book,create}=setup(t,split)
+    const status=()=>create().status(a.epic,a.wave)
+    const h=book.reserve({...author,issue:true})
+    assert.equal(h.amount,9000)
+    assert.equal(status().epic.reserved,0)
+    assert.equal(status().flash.wave.reserved,9000)
+    h.finish("opencode",{in:8000,cacheRead:6500,cacheWrite:100,out:900})
+    assert.equal(status().flash.wave.spent,9000)
+    assert.equal(status().wave.spent,0)
+    assert.throws(()=>book.reserve(finalReview),/зелёное/)
+    const f=book.reserve(screen)
+    assert.equal(f.amount,12000)
+    f.finish("opencode",{in:34000,out:7000})
+    book.verdict(a.epic,a.wave,f.id,"green")
+    assert.equal(status().flash.wave.remaining,0)
+    assert.throws(()=>book.reserve(author),/Flash/)
+    const c=book.reserve({...finalReview,screenId:f.id})
+    assert.equal(status().wave.reserved,70000)
+    c.finish("codex",{in:62000,cacheRead:40000,out:3000})
+    assert.equal(status().wave.spent,25000)
+    assert.deepEqual(status().review.targets.flash,["green"])
+    assert.equal(status().review.targets.astra.length,1)
+    assert.equal(status().flash.wave.spent,50000)
+    assert.throws(()=>book.reserve({...finalReview,screenId:f.id}),/зелёное/)
+    const ui=epicBudgetChips([{epic:a.epic,budget:status()}],a.epic)
+    assert.match(ui,/Flash · Эпик · осталось 20,0 тыс/)
+    assert.match(ui,/Codex · Эпик · осталось 125,0 тыс/)
+})
+test("оценка, прогресс и неизвестный расход Flash не списываются в Codex",t=>{
+    const {book}=setup(t,split)
+    const h=book.reserve(author)
+    h.progress("opencode",{in:9000,out:1200})
+    h.finish("opencode",null,{basis:"flash-interrupted"})
+    const s=book.status(a.epic,a.wave)
+    assert.equal(s.flash.epic.estimated,h.amount)
+    assert.equal(s.epic.spent,0)
+    assert.equal(s.epic.reserved,0)
+    book.reserve(screen).finish("opencode",null)
+    const b=book.status(a.epic,a.wave)
+    assert.equal(b.flash.epic.unknown,1)
+    assert.equal(b.epic.unknown,0)
+    assert.match(issueBarrier(b,limits.turn),/Flash/)
+    const o=book.reserve({...a,kind:"orch",wave:"",runtime:"codex"})
+    o.finish("codex",{in:5,out:7})
+    assert.equal(book.status(a.epic).epic.spent,12)
+})
+test("при выдаче независимые минимумы без сложения разных единиц",t=>{
+    const policy=structuredClone(split)
+    policy.epics.demo.wave=72000
+    const {book}=setup(t,policy)
+    assert.equal(issueBarrier(book.status(a.epic,a.wave),limits.turn),"")
+    const h=book.reserve({...author,issue:true})
+    h.finish("opencode",{in:31000,out:1})
+    assert.match(issueBarrier(book.status(a.epic,a.wave),limits.turn),/Flash/)
+    assert.throws(()=>book.reserve({...author,issue:true}),/Flash/)
+    policy.epics.demo.wave=69000
+    assert.match(issueBarrier(book.status(b.epic,b.wave),limits.turn),/Codex/)
+    assert.throws(()=>book.reserve({...author,wave:b.wave,issue:true}),/Codex/)
+})
+test("разделение старого журнала требует явной сверки. Оценка Flash не зависит от ходов Codex",t=>{
+    const {book,file}=setup(t,{...limits,wave:150000})
+    book.reserve(a).finish("codex",{in:60000,out:1000})
+    book.reserve(author).finish("opencode",{in:7000,out:1000})
+    const data=JSON.parse(fs.readFileSync(file,"utf8"))
+    delete data.rows[1].provider
+    fs.writeFileSync(file,JSON.stringify(data))
+    const next=createBudget(file,split)
+    assert.ok(next.status(a.epic,a.wave).unassigned)
+    assert.throws(()=>next.reserve(author),/провайдер/)
+    const policy=structuredClone(split)
+    policy.epics.demo.legacyProvider="codex"
+    const verified=createBudget(file,policy)
+    assert.equal(verified.status(a.epic).epic.spent,61000)
+    assert.equal(verified.status(a.epic).flash.epic.spent,8000)
+    assert.equal(verified.reserve(author).amount,9000)
+    assert.throws(()=>verified.reserve({...a,runtime:"other"}),/провайдер/)
+})
+
+test("спор оплачивает ровно один вызов Astra после ответа автора, без зачёта зелёной попытки Flash",t=>{
+    const {book,create}=setup(t,split)
+    const f=book.reserve(screen)
+    f.finish("opencode",{in:800,out:200})
+    book.verdict(a.epic,a.wave,f.id,"red")
+    const call=repair=>create().reserve({...finalReview,screenId:{screen:f.id,repair}})
+    assert.throws(()=>call("unknown"),/зелёное/)
+    const h=create().reserve({...author,repair:true})
+    assert.throws(()=>call(h.id))
+    h.finish("opencode",{in:1000,out:120})
+    assert.throws(()=>call("unknown"),/зелёное/)
+    call(h.id).finish("codex",{in:1000,out:200})
+    assert.throws(()=>call(h.id),/зелёное/)
+    const s=create().status(a.epic,a.wave)
+    assert.deepEqual(s.review.targets.flash,["red"])
+    assert.equal(s.flash.wave.spent,2120)
+    assert.equal(s.wave.spent,1200)
+})
+
+test("виден точный дефицит на ответ после удержания резерва Flash",t=>{
+    const {book}=setup(t,split)
+    book.reserve(author).finish("opencode",{in:30000,out:500})
+    const s=book.status(a.epic,a.wave)
+    assert.equal(s.repair.missing,1500)
+    assert.match(budgetChips(s,false,String,true),/Flash · на исправление не хватает 1500/)
+    assert.throws(()=>book.reserve({...author,repair:true}),/1500/)
+})
+
+test("две платные коррекции формата одной доставки сохраняют допуск спора и лимит после перезапуска",t=>{
+    const {book,create}=setup(t,{...split,turns:8})
+    const red=book.reserve(screen)
+    red.finish("opencode",{in:800,out:200})
+    book.verdict(a.epic,a.wave,red.id,"red")
+    const fix=formatPrevious=>create().reserve({...author,repair:true,formatPrevious})
+    const orig=fix()
+    orig.finish("opencode",{in:1000,out:120})
+    const retry=fix(orig.id)
+    retry.finish("opencode",{in:200,out:30})
+    assert.throws(()=>fix(orig.id),/сменилась/)
+    const final=fix(retry.id)
+    final.finish("opencode",{in:300,out:40})
+    assert.throws(()=>fix(final.id),/повторы формата/)
+    const invoke=()=>create().reserve({...finalReview,screenId:{screen:red.id,repair:final.id}})
+    invoke().finish("codex",{in:1000,out:200})
+    assert.throws(invoke)
+    const s=create().status(a.epic,a.wave)
+    assert.equal(s.flash.wave.spent,2690)
+    assert.equal(s.review.targets.astra.length,1)
+    assert.deepEqual(s.review.targets.flash,["red"])
+})
+
+test("карточка отдельно показывает исчерпанный лимит ходов автора",()=>{
+    const b={turns:8,maxTurns:8,wave:{remaining:50000,spent:0,reserved:0,limit:50000}}
+    assert.match(budgetChips(b,false,String),/Ходы автора исчерпаны · 8\/8/)
+    assert.doesNotMatch(budgetChips({...b,maxTurns:10},false,String),/исчерпаны/)
+    assert.doesNotMatch(budgetChips(b,true,String),/исчерпаны/)
+})
+
+test("возврат одной попытки Flash только за указанный сбой без вердикта не меняет расходы и лимит Astra",t=>{
+    const policy=structuredClone(split)
+    const {book,create}=setup(t,policy)
+    const ids=[]
+    for(let i=0;i<3;i++){
+        const f=book.reserve(screen)
+        ids.push(f.id)
+        f.finish("opencode",{in:800,out:200})
+        if(i) book.verdict(a.epic,a.wave,f.id,"red")
+    }
+    const restore=policy.epics.demo.flash.restoreScreen={}
+    restore["WV-0001"]=ids[1]
+    assert.throws(()=>create().reserve(screen),/исчерпаны/)
+    restore["WV-0001"]=ids[0]
+    const before=create().status(a.epic,a.wave)
+    assert.equal(before.flash.wave.spent,3000)
+    assert.deepEqual(before.review.targets.flash,["error","red","red"])
+    assert.equal(before.review.targets.astraLimit,2)
+    assert.equal(before.review.targets.flashLimit,4)
+    assert.equal(create().status(a.epic,b.wave).review.targets.flashLimit,3)
+    const last=create().reserve(screen)
+    last.finish("opencode",{in:800,out:200})
+    assert.throws(()=>create().reserve(screen),/исчерпаны/)
+})
+
+test("новый цикл после конкретной красной Astra обновляет только попытки своей волны один раз",t=>{
+    const policy=structuredClone(split)
+    Object.assign(policy.epics.demo,{reviewCalls:{"WV-0001":2},astraWaves:["WV-0001"]})
+    const {create}=setup(t,policy)
+    const status=()=>create().status(a.epic,a.wave)
+    const cycle=()=>{
+        const f=create().reserve(screen)
+        f.finish("opencode",{in:800,out:400})
+        create().verdict(a.epic,a.wave,f.id,"green")
+        const r=create().reserve({...finalReview,screenId:f.id})
+        r.finish("codex",{in:800,out:400})
+        create().verdict(a.epic,a.wave,r.id,"red")
+        return r.id
+    }
+    create().reserve(author).finish("opencode",{in:30,out:5})
+    cycle()
+    const anchor=cycle()
+    const previous=status()
+    assert.equal(previous.review.capped,true)
+    const setting=policy.epics.demo.reviewRoundAfter={"WV-0002":anchor}
+    assert.throws(()=>create().reserve(screen),/исчерпаны/)
+    setting["WV-0001"]=anchor
+    const fresh=status()
+    assert.equal(fresh.review.capped,false)
+    assert.equal(fresh.turns,previous.turns)
+    assert.equal(fresh.wave.spent,previous.wave.spent)
+    assert.equal(fresh.flash.wave.spent,previous.flash.wave.spent)
+    assert.deepEqual(fresh.review.targets.previous,previous.review.targets)
+    assert.deepEqual(fresh.review.targets.flash,[])
+    assert.throws(()=>create().reserve({...finalReview,screenId:anchor}),/зелёное/)
+    cycle()
+    cycle()
+    assert.deepEqual(status().review.targets.astra,["red","red"])
+    assert.throws(()=>create().reserve(screen),/исчерпаны/)
+})
+
+for (const reviewer of ["Flash","Astra"]) test("продление по кнопке после "+reviewer+" сохраняет расходы и выдаёт одну доставку",async t=>{
+    const {reviewRenewal}=await import("./recovery-rules.mjs")
+    const {reviewCapped}=await import("./review.mjs")
+    const {deferredReview}=await import("./automatic-results.mjs")
+    const {create,book}=setup(t,structuredClone(split))
+    const {epic,key}=a, wave=a.wave.toUpperCase(), jobs=[]
+    const slot={kind:"slot",exists:true,key,epic,wagon:wave,fp:"код",reviewScope:"план",reviewDocs:"док",stages:[{id:"review",done:false}]}
+    const status=()=>create().status(epic,wave)
+    const flashOnly=reviewer==="Flash"
+    const attempt=()=>{
+        const f=book.reserve(screen)
+        f.finish("opencode",{in:800,out:400})
+        book.verdict(epic,wave,f.id,flashOnly ? "red" : "green")
+        let r
+        if (!flashOnly) {
+            r=book.reserve({...finalReview,screenId:f.id})
+            r.finish("codex",{in:800,out:400})
+            book.verdict(epic,wave,r.id,"red")
+        }
+        const id="j"+(jobs.length+1), verdict="ВОПРОСЫ"
+        slot.review={jobId:id,fresh:true,verdict}
+        jobs.push({id,task:"review",status:"fail",tree:key,epic,reviewWave:wave,reviewScope:slot.reviewScope,reviewDocs:slot.reviewDocs,fpStart:slot.fp,fpEnd:slot.fp,
+            auto:true,reviewPending:true,requiresFlash:true,flashOnly,flashReservation:f.id,reviewReservation:r?.id,review:{verdict}})
+    }
+    book.reserve(author).finish("opencode",{in:120,out:20})
+    attempt()
+    assert.equal(reviewRenewal(slot,status(),jobs),undefined)
+    if (flashOnly) attempt()
+    attempt()
+    const before=status(), request=reviewRenewal(slot,before,jobs)
+    assert.equal(before.review.targets.exhausted,reviewer)
+    assert.equal(request.job,jobs.at(-1).id)
+    const updated={...slot,reviewScope:"новый",review:{...slot.review,fresh:false,pendingFeedback:true,feedbackBase:"base"}}
+    const audited=[{...jobs.at(-1),audit:{base:"base"}}]
+    assert.deepEqual(reviewRenewal(updated,before,audited),{...request,scope:"новый"})
+    assert.equal(reviewRenewal(updated,before,jobs),undefined)
+    for (const change of [{fp:"другой"},{reviewDocs:"другие"},{planError:"план"}])
+        assert.equal(reviewRenewal({...updated,...change},before,audited),undefined)
+    for (const change of [{feedbackBase:"другая"},{pendingFeedback:false},{jobId:"старый"},{reported:true},{verdict:"ЗА"}])
+        assert.equal(reviewRenewal({...updated,review:{...updated.review,...change}},before,audited),undefined)
+    for (const change of [{fp:"другой"},{reviewScope:"новый"},{readOnly:true},{wagon:"WV-9999"},{epic:"иной"},{verdict:{merged:true}}])
+        assert.equal(reviewRenewal({...slot,...change},before,jobs),undefined)
+    for (const change of [{cancelled:true},{reported:true},{reviewPending:false},{review:{verdict:"ЗА"}},{review:{}}])
+        assert.equal(reviewRenewal(slot,before,[{...jobs.at(-1),...change}]),undefined)
+    for (const change of [{wave:"WV-0002"},{epic:"другой"},{key:"иной"},{id:"старый"}])
+        assert.throws(()=>book.renewReview({...request,...change}),/попытка/)
+    book.renewReview(request)
+    assert.throws(()=>create().renewReview(request),/попытка/)
+    const after=status()
+    for (const k of ["turns","maxTurns","flash","epic","wave"]) assert.deepEqual(after[k],before[k])
+    assert.equal(after.review.capped,false)
+    for (const role of ["flash","astra"]) {
+        assert.deepEqual(after.review.targets[role],before.review.targets[role])
+        const k=role+"Limit"
+        assert.equal(after.review.targets[k],before.review.targets[k]+Number(reviewer.toLowerCase()===role))
+    }
+    const capped=()=>reviewCapped(key,jobs,slot,book.config(epic),status())
+    assert.equal(capped(),false)
+    assert.deepEqual(deferredReview(slot,request.job,jobs),[request.job])
+    jobs.at(-1).reported=true
+    assert.deepEqual(deferredReview(slot,request.job,jobs),[])
+    attempt()
+    if (!flashOnly) assert.equal(capped(),true)
+    assert.equal(status().review.targets.exhausted,reviewer)
+    assert.throws(()=>create().renewReview(request),/попытка/)
+    assert.throws(()=>book.reserve(screen),/исчерпаны/)
+})
+
+test("после 3/3 и 2/2 один плюс разрешает ровно одну пару Flash и Astra с правкой и повторной сверкой",async t=>{
+    const {book,create}=setup(t,{...split,epics:{demo:{...split.epics.demo,reviewCalls:{"WV-0001":2}}}})
+    const {epic,key}=a, wave=a.wave.toUpperCase()
+    const paid=(call,verdict)=>{
+        const h=create().reserve(call)
+        h.finish(call.runtime,{in:500,out:100})
+        if (verdict) book.verdict(epic,wave,h.id,verdict)
+        return h.id
+    }
+    const review=()=>paid({...finalReview,screenId:paid(screen,"green")},"red")
+    paid(screen,"red")
+    review()
+    const id=review()
+    const request={epic,wave,key,id,job:"j3",flashLimit:3,astraLimit:2}
+    assert.deepEqual(book.renewReview(request),{flash:true,astra:true})
+    const s=create().status(epic,wave)
+    assert.equal(s.review.targets.flashLimit,4)
+    assert.equal(s.review.targets.astraLimit,3)
+    const {reviewStop}=await import("./review.mjs")
+    const slot={key,wave,epic,stages:[{id:"review",done:false}]}
+    const jobs=[1,2].map(n=>({id:"j"+n,tree:key,task:"review",reviewWave:wave,reviewInvoked:true}))
+    assert.equal(reviewStop(slot,s,jobs,book.config(epic)),"")
+    paid({...author,repair:true})
+    review()
+    assert.throws(()=>book.reserve(screen),/исчерпаны/)
+    assert.throws(()=>book.renewReview(request),/попытка/)
+    assert.equal(book.status(epic,wave).turns,1)
+})
+
+test("размер пакета Flash ограничивается остатком после резерва проверки",t=>{
+    const {book}=setup(t,split)
+    const chars=repairChars(book.status(a.epic,a.wave).repairAvailable)
+    assert.ok(chars>48000)
+    assert.throws(()=>book.reserve({...author,repair:true,chars:chars+1}),/Не хватает 1 токен/)
+    assert.equal(book.status(a.epic,a.wave).turns,0)
+    const hold=book.reserve({...author,repair:true,chars})
+    assert.equal(book.status(a.epic,a.wave).flash.available,split.epics.demo.flash.screen)
+    hold.finish("opencode",{in:800,out:400})
 })

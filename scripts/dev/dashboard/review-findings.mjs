@@ -145,10 +145,15 @@ export function authorReviewBlock(report, hints, limit) {
     return body
 }
 
-export function compactBlockers(cards, budget) {
+export function compactBlockers(cards, budget, minChars = 0) {
     const items = cards.filter(f => f.severity === "blocking" && f.status === "open" && f.defect);
-    if (!items.length) return "";
     const prefixes = items.map(f => f.id + " " + locations(f) + " ");
+    const minimum = minChars ? prefixes.join("\n").length + items.length*minChars : 0;
+    return compactRows(items,prefixes,Math.max(budget,minimum));
+}
+
+function compactRows(items, prefixes, budget) {
+    if (!items.length) return "";
     let free = budget - prefixes.join("\n").length;
     const rows = [...prefixes];
     let left = items.length;
@@ -160,6 +165,29 @@ export function compactBlockers(cards, budget) {
         free -= detail.length;
     }
     return rows.join("\n");
+}
+
+// Сначала доставляем обязательные ID, затем добавляем рекомендации без требования ответа.
+// Повторная сборка отчёта при нехватке места не должна выбросить последние заметки.
+export function reviewNotesForAuthor(jobs, message, limit) {
+    const notes = new Map();
+    const original = message.split("\n").filter(line=>/\[ЗАМЕТКА\]/i.test(line)).map(line=>parseFindingLine(line)[0]).filter(Boolean);
+    for (const j of jobs) {
+        if (j.task!=="review" || j.cancelled || !j.review?.verdict) continue;
+        for (const f of j.review.findings || []) {
+            if (f.severity!=="note" || f.status!=="open") continue;
+            const body = (f.body || f.defect || "").trim();
+            if (!body || original.some(row=>row.file===f.file && row.line===f.line && row.body===body)) continue;
+            const prefix = "[ЗАМЕТКА] "+locations(f)+" — ";
+            notes.set(prefix+body,{prefix,defect:body});
+        }
+    }
+    const items = [...notes.values()];
+    if (!items.length) return "";
+    const prefixes = items.map(f=>f.prefix);
+    // Как и у блокеров, для длинного списка оставляем хотя бы адрес и суть каждого пункта.
+    const minimum = prefixes.join("\n").length + items.reduce((n,f)=>n+Math.min(140,f.defect.length),0);
+    return compactRows(items,prefixes,Math.max(minimum,limit-message.length-1));
 }
 
 export function evidenceFor(f, prev, current, jobs) {
@@ -219,27 +247,61 @@ export function completeDelivery(message, cards, marker, limit) {
 // Ссылка на соседнюю карточку в обосновании или перечень ID без ответа
 // не должны давать допуск к повторному платному ревью.
 function answerId(line) {
-    const m = line.trim().match(/^(?:(?:[-*•]|\d+[.)])\s+)?[`*_]*(rc-[\w-]+-\d+)\b(.*)$/)
-    if (!m) return ""
-    const detail = m[2].replace(/\brc-[\w-]+-\d+\b/g,"")
-    return /[\p{L}\p{N}]/u.test(detail) ? m[1] : ""
+    return line.trim().match(/^(?:(?:[-*•]|\d+[.)])\s+)?[`*_]*(rc-[\w-]+-\d+)\b/)?.[1] || ""
+}
+
+// Не выбираем удобный ответ из нескольких противоречивых строк одного доклада.
+function readyIds(lines,strict) {
+    const seen=new Set(), ready=new Set();
+    for (const line of lines) {
+        const id=answerId(line);
+        if (!id) continue;
+        if (seen.has(id)) ready.delete(id);
+        else if (readyAnswer(line,strict)) ready.add(id);
+        seen.add(id);
+    }
+    return ready;
+}
+
+// В плане могут быть десятки прежних ответов. Проверяем строки текущего доклада
+// до записи замен, пока ещё можно исправить формат в рамках хода Flash.
+export function missingAnswerIds(ids, report) {
+    const answered=readyIds(report.split(/\r?\n/),true);
+    return ids.filter(id=>!answered.has(id));
+}
+
+// Ограничение самого автора не опровергает дефект. Не путаем его с проверкой
+// отказа в доступе у пользователя приложения.
+const answerText=line=>line.replace(/^.*?rc-[\w-]+-\d+[`*_]*[\s:—–-]*/, "");
+const label=/^(?:ИСПРАВЛЕНО|ВОЗРАЖЕНИЕ)\s*[:—-]\s*/u;
+const explanation=text=>text.replace(label,"").replace(/\[[\w.-]+\]|\brc-[\w-]+-\d+\b/g,"").trim();
+
+export function scopeRefusal(line) {
+    const id=answerId(line);
+    if (!id) return "";
+    const detail=explanation(answerText(line));
+    const outside=/вне (?:разреш[её]нн(?:ой|ых) )?(?:области|границ) (?:этой )?(?:задачи|правки)|(?:мне|автору) не (?:выдан|предоставлен)/i;
+    const unavailable=/^(?:нужный |серверный )?(?:файл|фрагмент|исходник|содержимое)\S*\s+(?:мне )?не (?:выдан|предоставлен)|менять (?:серверный )?код запрещено/i;
+    const denied=/^(?:у меня |у автора )?(?:нет (?:доступа|файла|исходника|фрагмента)|доступа нет)(?:\s|[.,!]|$)/i;
+    return outside.test(detail) || unavailable.test(detail) || denied.test(detail) ? id : "";
 }
 
 // В старом журнале нет меток. Явно отложенную работу не считаем исправлением.
 function readyAnswer(line, strict) {
-    const text = line.replace(/^.*?rc-[\w-]+-\d+[`*_]*[\s:—–-]*/, "");
-    if (/^(?:ОТКРЫТО|НЕ ГОТОВО|БЛОКЕР)|(?:не исправлено|не устранено|осталось исправить|(?:закрыт|отключён|отложен|заблокирован)[.,]\s*(?:нуж|требуется))/i.test(text)) return false;
-    return !strict || /^(?:ИСПРАВЛЕНО|ВОЗРАЖЕНИЕ)\s*[:—-]\s*.*[\p{L}\p{N}]/u.test(text);
+    if (scopeRefusal(line)) return false;
+    const text=answerText(line), detail=explanation(text);
+    if (strict && !label.test(text)) return false;
+    if (!/[\p{L}\p{N}]/u.test(detail) || /^(?:см|смотри|как в)[.\s]*$/i.test(detail)) return false;
+    if (/(?:^|\s)не (?:исправил[аи]?|устранил[аи]?|(?:могу|удалось|смог(?:ла|ли)?) исправить)(?:[\s.,!]|$)/i.test(detail)) return false;
+    return !/^(?:ОТКРЫТО|НЕ ГОТОВО|БЛОКЕР)|(?:не исправлено|не устранено|осталось исправить|(?:закрыт|отключён|отложен|заблокирован)[.,]\s*(?:нуж|требуется))/i.test(detail);
 }
 
 export function unanswered(job) {
     if (!job?.reported || job.cancelled || !job.review?.verdict || job.review.verdict==="ЗА") return []
-    const answered = new Set(job.reviewAnswered || String(job.reviewReply || "").split("\n").map(answerId))
-    const lines = String(job.reviewReply || "").split("\n");
-    return openCards([job]).filter(f=>{
-        const row = lines.find(line=>answerId(line)===f.id);
-        return !answered.has(f.id) || (row ? !readyAnswer(row,job.review.replyProtocol===2) : job.review.replyProtocol===2);
-    })
+    const lines=String(job.reviewReply || "").split(/\r?\n/), strict=job.review.replyProtocol===2;
+    const ready=readyIds(lines,strict), addressed=new Set(lines.map(answerId));
+    const answered=new Set(job.reviewAnswered || ready);
+    return openCards([job]).filter(f=>!answered.has(f.id) || (!ready.has(f.id) && (strict || addressed.has(f.id))));
 }
 
 // В обратную сторону идут только строки доклада с открытыми ID.
@@ -247,8 +309,8 @@ export function unanswered(job) {
 export function authorEvidence(reply,ids,budget=1200) {
     const lines=String(reply || "").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     const wanted=new Set(ids);
-    const matched=lines.filter(line=>line.match(/\brc-[\w-]+-\d+\b/g)?.some(id=>wanted.has(id)));
-    if (!matched.length) return String(reply || "").slice(0,budget);
+    const matched=lines.filter(line=>wanted.has(answerId(line)));
+    if (!matched.length) return lines.some(answerId) ? "" : String(reply || "").slice(0,budget);
     const per=Math.max(1,Math.floor((budget+1)/matched.length)-1);
     return matched.map(line=>line.length<=per ? line : line.slice(0,per-1)+"…").join("\n").slice(0,budget);
 }
@@ -261,18 +323,22 @@ export function recordReviewReply(jobs, tree, ids, report) {
     let count = 0;
     for (const j of jobs) {
         if (j.tree !== tree || j.task !== "review" || j.cancelled || !j.reported) continue;
-        const open = (j.review?.findings || []).filter(f => f.status === "open" && f.severity === "blocking" && sent.has(f.id));
-        if (!open.length) continue;
-        const lines = report.split(/\r?\n/).map(x => x.trim());
-        const answers = open.map(f => lines.find(x => answerId(x)===f.id)).filter(Boolean);
+        if (j.review?.verdict==="ЗА") continue;
+        const open=new Set(reviewThreads(j.review?.findings || []).filter(f=>f.status==="open" && f.severity==="blocking").map(f=>f.id));
+        const answers=report.split(/\r?\n/).map(x=>x.trim()).filter(line=>sent.has(answerId(line)) && open.has(answerId(line)));
         if (!answers.length) continue;
         const prior = (j.reviewReply || "").split("\n").filter(Boolean);
         const updated = new Set(answers.map(answerId));
         const all = [...answers,...prior.filter(line=>!updated.has(answerId(line)))];
-        const ids = new Set(all.map(answerId));
-        j.reviewAnswered = [...new Set([...(j.reviewAnswered || []),...openCards([j]).filter(f=>ids.has(f.id)).map(f=>f.id)])];
-        j.reviewReply = authorEvidence(all.join("\n"),j.reviewAnswered);
-        count += answers.length;
+        // Сохраняем и незаконченные строки для разбора. Считаем только готовые
+        // ответы до сокращения текста, иначе можно отрезать причину отказа.
+        const strict=j.review.replyProtocol===2, ready=readyIds(answers,strict);
+        const previous=new Set(j.reviewAnswered || readyIds(prior,strict));
+        j.reviewAnswered=[...open].filter(id=>updated.has(id) ? ready.has(id) : previous.has(id));
+        // В журнале оставляем место для метки и пояснения каждого ответа.
+        // Для следующего запроса ревьюеру действует отдельный бюджет выдержки.
+        j.reviewReply=authorEvidence(all.join("\n"),open,Math.max(1200,all.length*160));
+        count+=ready.size;
     }
     return count;
 }
@@ -284,6 +350,11 @@ export function openReference(defect) {
 }
 
 export const referencedIds = defect => openReference(defect)?.[1].split(/\s*\/\s*/) || [];
+
+// После уточнения автором карточки становится последний ревьюер. Если среди
+// них была Astra, одного Flash недостаточно. В старых объединённых карточках
+// происхождение могло потеряться, их также сохраняем для финального ревью.
+export const flashOrigin = f => f.author?.name==="F" && (f.flashOrigin ?? (!!f.jobId && f.id?.startsWith("rc-"+f.jobId+"-")));
 
 export function reviewThreads(cards = []) {
     const out = [];
@@ -298,7 +369,7 @@ export function reviewThreads(cards = []) {
         }
         const old = out[i];
         const join = (...values) => [...new Set(values.filter(Boolean))].join(" / ");
-        out[i] = {...f,id:old.id,defect:join(f.defect.slice(match[0].length),old.defect),
+        out[i] = {...f,id:old.id,flashOrigin:flashOrigin(old) && flashOrigin(f),defect:join(f.defect.slice(match[0].length),old.defect),
             // Первое условие остаётся неизменным. Для старого формата берём исходный сценарий.
             criterion:old.criterion || old.reproduce || old.defect,
             reproduce:join(f.reproduce,old.reproduce),check:f.check || old.check,
@@ -326,8 +397,8 @@ export function withPlanReply(job, plan) {
     const missing = unanswered(job);
     if (!missing.length) return job;
     const copy = {...job};
-    const lines = blocks[0][2].split(/\r?\n/).filter(line=>readyAnswer(line,true) && answerId(line));
-    const unique = lines.filter(line=>lines.filter(x=>answerId(x)===answerId(line)).length===1);
+    const lines = blocks[0][2].split(/\r?\n/), ready=readyIds(lines,true);
+    const unique = lines.filter(line=>ready.has(answerId(line)));
     recordReviewReply([copy],job.tree,missing.map(f=>f.id),unique.join("\n"));
     return copy;
 }

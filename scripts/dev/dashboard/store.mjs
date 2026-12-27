@@ -76,7 +76,7 @@ export function writeAtomicSync(file, data, opts = {}) {
     syncDir(file);
 }
 
-export async function writeAtomic(file, data, opts = {}) {
+export async function writeAtomic(file, data, opts = {}, queued) {
     const tmp = tmpOf(file);
     let created = false;
     try {
@@ -91,7 +91,15 @@ export async function writeAtomic(file, data, opts = {}) {
         }
         for (let i = 0;; i++) {
             try {
-                await fs.promises.rename(tmp, file);
+                // Между проверкой версии и публикацией не должна вклиниться
+                // срочная запись карточки или сброс при остановке сервера.
+                if (queued) {
+                    if (queued.done || latest.get(file) !== queued) {
+                        await fs.promises.unlink(tmp);
+                        return;
+                    }
+                    fs.renameSync(tmp, file);
+                } else await fs.promises.rename(tmp, file);
                 break;
             }
             catch (e) {
@@ -131,7 +139,7 @@ async function drain(file) {
             return;
         }
         try {
-            await writeAtomic(file, cur.data, cur.opts);
+            await writeAtomic(file, cur.data, cur.opts, cur);
         }
         catch (e) {
             console.error("запись " + path.basename(file) + ":", e.message);
@@ -144,10 +152,11 @@ async function drain(file) {
 /** Синхронная атомарная запись JSON; opts — отступ (число) или { space, nl, mode } (nl: true добавляет хвостовой "\n"). */
 export function writeJsonSync(file, value, opts) {
     if (held.has(file))
-        return;
+        return false;
     const o = optsOf(opts), data = asText(value, o.space, o.nl);
     writeAtomicSync(file, data, o);
-    latest.set(file, running.has(file) ? { data, opts: o, done: false } : { data: null, opts: o, done: true });
+    latest.set(file, { data: null, opts: o, done: true });
+    return true;
 }
 
 export function flushSync() {

@@ -13,6 +13,7 @@
 // ни один прогон не начинается, ни одно сообщение агенту не уходит — независимо от того, кто попросил.
 
 import fs from "node:fs";
+import {prepareResume} from "../deferred-orch.mjs";
 import { EPIC_FILE, isForeignEpic, loadEpics, saveEpics } from "../slots.mjs";
 import { DRY, logEvent } from "./config.mjs";
 import { applyEpics, epicOfKey } from "./trees.mjs";
@@ -116,7 +117,8 @@ export function setEpicPaused(id, on, { by = "", now = new Date() } = {}) {
         e.pausedBy = patch.pausedBy;
     else
         delete e.pausedBy;
-    saveEpics(reg);
+    try { saveEpics(reg,on ? {} : prepareResume(e)); }
+    catch (err) { return {code:409,body:{error:err.message}}; }
     dropPauseCache();
     applyEpics(); // S.EPICS и TREES видят новое поле сразу — вкладка и подсказки не ждут сторожа
     logEvent(on ? "epic.pause" : "epic.resume", { epic: e.id, by: by || "" });

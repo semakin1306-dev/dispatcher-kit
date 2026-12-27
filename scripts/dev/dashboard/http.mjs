@@ -1,3 +1,4 @@
+import { reviewRenewal } from "./recovery-rules.mjs";
 import { deferRegression } from "./review-scope.mjs";
 import { engineerStatus } from "./orch-exception.mjs";
 import { budget as tokenBudget } from "./service-usage.mjs";
@@ -49,6 +50,7 @@ import {
     agentCwd,
     agentPublic,
     agentSession,
+    operationHold,
     agents,
     answerPermission,
     deliver,
@@ -88,7 +90,8 @@ import { activateEpic, closeEpicOp, drainState, enqueueProvision, epicsPublic, s
 import { epicPaused, pauseRefusalFor, setEpicPaused } from "./epic-pause.mjs";
 import { freezeEpic } from "./epic-freeze.mjs";
 import { freezeSummary } from "./epic-pause-rules.mjs";
-import { DIST_TASKS, codeFp, fpLast, jobFresh } from "./fingerprint.mjs";
+import { DIST_TASKS, buildStampOf, codeFp, fpLast, jobFresh } from "./fingerprint.mjs";
+import { packageCheck, packageReadiness } from "./build-packages.mjs";
 import { exists, git, pairs, pipelineState, treeState, withGitPriority } from "./git.mjs";
 import { releaseNotes } from "./release-notes.mjs";
 import { inboxCards, keepCards, saveInbox } from "./inbox.mjs";
@@ -127,6 +130,7 @@ import {
     inboxPublic,
     inboxSend,
     relaySentList,
+    retryDeferredResults,
     sendBatch,
     slotFacts,
     testReqsPublic,
@@ -136,7 +140,7 @@ import { catalog as agentSettingsCatalog, save as saveAgentSettings, setEpicAgen
 import { annotGet, annotPost, ownerAnswer } from "./annot.mjs";
 import { backlogHttp, retroTriageBrief } from "./backlog.mjs";
 import { enqueue, enqueueChecked, killJobProcs, killTree, procs, publicJob, pumpAll, queues, save } from "./runner.mjs";
-import { dropSnap, kick, markMergedNow, rebuild, rebuildOne, rebuildingNow, snapNow, touchSnap, rebuildState } from "./snapshot.mjs";
+import { isSyncing, dropSnap, kick, markMergedNow, rebuild, rebuildOne, rebuildingNow, snapNow, touchSnap, rebuildState } from "./snapshot.mjs";
 import { bumpVer, sseClients, sseOpen, stateVerNow } from "./events.mjs";
 import { digestBrief, digestStats } from "./digest-ledger.mjs";
 import { sliceLog } from "./digest.mjs";
@@ -409,6 +413,16 @@ function uiVer() {
     return uiVerCache.v;
 }
 
+function availableAttempt(t,balance) {
+    if (!balance?.review?.renewable || !enabled("review") || !autoTrainActive(t.key) || drainState() || epicPaused(t.epic)) return;
+    const a=agents.get(t.key);
+    if (isSyncing(t.key) || t.fpHeldSince || engineerStatus(t.key)?.slot===t.key ||
+        a?.busy || a?.switching || a?.pending?.size || a?.operation || agentSession(t.key)?.pausedTurn ||
+        operationHold(t.key) || jobList().some(j=>(j.tree===t.key || j.slot===t.key) && !FINAL.includes(j.status))) return;
+    const offer=reviewRenewal(t,balance,jobList());
+    if (offer && routeDecision(t,balance).action==="hold") return offer;
+}
+
 /** Обработчик /api/*: порядок проверок — в шапке модуля. Host уже проверен в boot.mjs. */
 /**
  * Что нельзя делать у эпика на паузе: ключ слота из тела запроса и вид операции.
@@ -457,6 +471,7 @@ export function pauseBlocked(pathname, b, req, url) {
         return pauseRefusalFor(key, P === "/api/provision" ? "подготовка слота" : "git-операция слота");
     if (P === "/api/train-wagon")
         return pauseRefusalFor(key, "выдача вагона");
+    if (P === "/api/review-attempt") return pauseRefusalFor(key,"дополнительная попытка ревью");
     if (P === "/api/autochain")
         return b.on === false ? "" : pauseRefusalFor(key, "автопоезд");
     if (P === "/api/train" && (b.op === "start" || b.op === "merge")) {
@@ -959,9 +974,13 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
         let balances;
         try { balances = tokenBudget?.snapshot(); }
         catch { balances = () => ({error:true}); }
+        const decomposed=new Set(loadEpics().epics.filter(e=>e.decomposition).map(e=>e.id));
         const views = trees.map((t) => ({ ...t, ...treeView(t, ctx), running: running.has(t.key),
-            budget: t.epic && balances ? balances(t.epic,t.wagon || t.wave) : undefined, presets: t.presets || PRESETS[t.key] || [], defaultWave: t.wave, tokens: tokens.byKey[t.key] || null }));
+            budget: t.epic && balances ? balances(t.epic,t.wagon || t.wave,decomposed.has(t.epic)) : undefined,
+            presets: t.presets || PRESETS[t.key] || [], defaultWave: t.wave, tokens: tokens.byKey[t.key] || null }));
         for (const t of views) {
+            const offer=availableAttempt(t,t.budget);
+            if (offer) t.reviewAttempt=digestKey(offer);
             t.stagingRoute = !!settings.stagingSlots?.includes(t.key);
             const work = engineerStatus(t.key);
             if (work?.slot === t.key) {
@@ -976,6 +995,9 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
             if (d.reason && d.action!=="wait" && !agents.get(t.key)?.busy)
                 t.next = {kind:d.action==="checks" || d.action==="engineer" ? "info" : "warn",text:d.reason};
         }
+        const workingSlots = new Set(views.filter(t => t.group === "work").map(t => t.key));
+        for (const card of ctx.inbox)
+            if (card.kind === "relay" && isOrch(card.to) && workingSlots.has(card.tree)) card.background = true;
         return send(res, 200, {
             ...projectPublic(),
             now: Date.now(),
@@ -1089,7 +1111,7 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
     if (req.method === "GET" && url.pathname === "/api/slot-history") {
         const t = TREES.find(x=>x.key===url.searchParams.get("tree") && x.kind==="slot" && (!x.epic || x.epic===VIEW));
         if (!t) return send(res,404,{error:"Нет такого слота в эпике"});
-        return send(res,200,slotHistory(t,jobList(),await historyTurns(),url.searchParams.get("count")));
+        return send(res,200,slotHistory(t,jobList(),await historyTurns(),url.searchParams.get("count"),!!tokenBudget?.config(t.epic).flash));
     }
     if (req.method === "GET" && url.pathname === "/api/epic-journal") {
         const q = url.searchParams;
@@ -1334,6 +1356,21 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
             kick();
             bumpVer("post:" + url.pathname.slice(5));
         });
+    if (url.pathname === "/api/review-attempt") {
+        const key=String(b.tree || "");
+        if (!tokenBudget || !VIEW || treeByKey(key)?.epic!==VIEW || !b.attempt)
+            return send(res,409,{error:"Проверьте эпик и слот ревью"});
+        let added;
+        try {
+            const t=await rebuildOne(key);
+            const offer=t?.epic===VIEW && availableAttempt(t,tokenBudget.status(VIEW,t.wagon || t.wave));
+            if (!offer || digestKey(offer)!==b.attempt) return send(res,409,{error:"Попытка уже добавлена или условия ревью изменились. Обновите страницу."});
+            added=tokenBudget.renewReview(offer);
+        } catch(e) { return send(res,409,{error:e.message}); }
+        retryDeferredResults(key).catch(e=>console.error("возврат замечаний после продления:",e.message));
+        const note=added.flash && added.astra ? "Добавлено по одной попытке Flash и Astra" : "Добавлена попытка "+(added.flash ? "Flash" : "Astra");
+        return send(res,200,{ok:true,message:note+". Автопоезд продолжит работу."});
+    }
     if (url.pathname === "/api/run" && b.task === "review") {
         if (!enabled("review"))
             return send(res, 404, { error: "модуль «review» выключен" });
@@ -1385,13 +1422,18 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
                     task.label +
                     (inp ? " " + inp.slice(0, 60) + (inp.length > 60 ? "…" : "") : "") +
                     "» — ";
-            const frozen = !NO_GATE.has(b.task) && frozenAfterCommit(tree.key, fpNow, b.task, inp);
+            // Сборка лежит вне Git. Утрата её выходов не меняет отпечаток исходников.
+            const needsDist = (DIST_TASKS.has(b.task) || b.task==="build") && snapNow()?.trees.find(t=>t.key===tree.key)?.buildNeeded;
+            const missingBuild = tree.kind==="slot" && !tree.readOnly && !tree.archived &&
+                ((needsDist && buildStampOf(tree.key,tree.path)?.fp!==fpNow) ||
+                (packageCheck(b.task) && !(await packageReadiness({dir:tree.path})).ready));
+            const frozen = !missingBuild && !NO_GATE.has(b.task) && frozenAfterCommit(tree.key, fpNow, b.task, inp);
             if (frozen)
                 return send(res, 200, { gated: true, label: task.label, message: who + "не запускаю: " + frozen });
             // Один и тот же набор приходит и списком спек, и фильтром: сравниваем по спекам. Что уже зелёное на
             // нынешнем коде или уже в работе — второй раз не ставим, а из набора оставляем только недостающее
             // (02.12.2026: 18 спек ехали дважды за 23 с под разными строками ввода).
-            {
+            if (!missingBuild) {
                 const plan = specsPlan(tree, b.task, inp, { cur: await curSnapOf(tree).catch(() => null) });
                 if (plan && !plan.todo.length)
                     return send(res, 200, { gated: true, label: task.label, message: who + "не запускаю: все спеки этого ввода уже зелёные на нынешнем коде или уже в работе" });
@@ -1419,7 +1461,9 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
                 task: b.task,
                 input: inp,
                 fp: fpNow,
+                manualTypecheck: b.manualTypecheck === true && tree.kind === "slot" && !tree.readOnly && !tree.archived,
                 dist: DIST_TASKS.has(b.task),
+                missingBuild,
                 covers: (k) => jobCovers(k, { task: b.task, input: inp }),
                 realFail,
                 inherited: (k) => onlyStagingRed(k.id),
@@ -1430,7 +1474,7 @@ for (const row of rows) row.querySelector("summary").onclick = event => {
             });
             if (!g.run)
                 return send(res, 200, { gated: true, label: task.label, job: g.job ? publicJob(g.job) : null, message: who + "не запускаю: " + g.why });
-            const nr = narrowBySuites(tree.key, b.task, inp, fpNow);
+            const nr = !missingBuild && narrowBySuites(tree.key, b.task, inp, fpNow);
             if (nr && nr.skip)
                 return send(res, 200, { gated: true, label: task.label, message: who + "не запускаю: " + nr.why });
             if (nr && nr.runs) {

@@ -128,6 +128,8 @@ test("быстрая смерть ревьюера — не вердикт: по
     const slow = { id: "j2", tree: "t", task: "review", status: "fail", startedAt: 1000, endedAt: 400000, review: { verdict: "ВОПРОСЫ", text: "x" } };
     assert.equal(R.reviewFastDeath(fast), true);
     assert.equal(R.reviewFastDeath({ ...fast, reviewPreflight:true }), false);
+    for (const summary of ["Бюджет токенов — нет резерва", "Лимит ревью — слот остановлен, исчерпаны попытки Flash (3/3)", "Лимит автора — исчерпан предел ходов волны"])
+        assert.equal(R.reviewFastDeath({...fast,summary}),false);
     assert.equal(R.reviewFastDeath(slow), false, "долгий прогон с вердиктом — обычный отказ");
     assert.equal(R.reviewFastRetryDue("t", 10_000), true, "первый повтор — можно");
     assert.equal(R.reviewFastRetryDue("t", 20_000), false, "второй сразу — нельзя");
@@ -572,3 +574,83 @@ test("явный отказ с уточнением в другом файле �
     assert.equal(job.review.rechecked[0].confirmed,false);
     assert.equal(job.status,"fail");
 });
+
+test("Flash возвращает замечания слоту, не занимает вызов Astra и не может закрыть станцию", async ()=>{
+    const {FLASH}=await import("./flash.mjs")
+    const {reviewProof}=await import("./evidence.mjs")
+    const id="j9913", wave="WV-1199"
+    const job={id,task:"review",tree:"slot",status:"ok",requiresFlash:true,flashOnly:true,reviewWave:wave,reviewScope:"scope",
+        flashGate:{model:FLASH,status:"red",snapshot:"same",scope:"scope"},audit:{id:"same",complete:false},reviewPlan:{required:["F"]}}
+    writeLog(id,["── ревьюер F · "+FLASH+" ──","ВЕРДИКТ: ВОПРОСЫ","- x.ts:4 — ошибка ¦ повтор ¦ не указана ¦ тест"])
+    R.parseReview(job)
+    assert.equal(job.status,"fail")
+    assert.equal(job.review.findings[0].file,"x.ts")
+    assert.equal(job.review.findings[0].severity,"blocking")
+    assert.ok(reviewProof(job,"scope"))
+    const old={tree:"slot",task:"review",reviewWave:wave,reviewInvoked:true}
+    const policy={astraWaves:[wave]}
+    assert.equal(R.reviewCapped("slot",[old,old,job,job],{wave},policy),false)
+    const actual={...old,requiresFlash:true}
+    assert.equal(R.reviewCapped("slot",[actual,job,actual],{wave},policy),true)
+    writeLog(id,["── ревьюер F · "+FLASH+" ──","ВЕРДИКТ: ЗА"])
+    const fake={...job,status:"ok",review:null}
+    R.parseReview(fake)
+    assert.equal(fake.status,"fail")
+    assert.ok(!fake.review)
+})
+
+test("автопоезд открывает один цикл по последнему разрешённому отказу и не теряет предел после перезапуска",()=>{
+    const wave="WV-0001",t={wave},p={reviewRoundAfter:{[wave]:"paid"},astraWaves:[wave]}
+    const j={tree:"x",task:"review",reviewWave:wave,requiresFlash:true,reviewInvoked:true,review:{verdict:"ВОПРОСЫ"}}
+    const anchor={...j,reviewReservation:"paid"}
+    assert.equal(R.reviewCapped("x",[j,j],t,p),true)
+    assert.equal(R.reviewCapped("x",[j,anchor],t,p),false)
+    assert.equal(R.reviewCapped("x",[j,anchor,{...j,flashOnly:true},j],t,p),false)
+    assert.equal(R.reviewCapped("x",[j,anchor,j,j],t,p),true)
+    assert.equal(R.reviewCapped("x",[j,{...anchor,review:{verdict:"ЗА"}}],t,p),true)
+})
+
+test("красное повторное ревью Flash подтверждает 13 прежних исправлений и возвращает один новый дефект",async()=>{
+    const {screenChanges,flashReviewText}=await import("./flash-review.mjs")
+    const {FLASH}=await import("./flash.mjs")
+    const reviewCards=Array.from({length:13},(_,i)=>({id:"rc-j10-"+i,jobId:"j10",author:{name:"F",model:FLASH},
+        status:"open",severity:"blocking",file:"x.ts",line:i+1,defect:"не проверено поле "+i}))
+    const recheckIds=reviewCards.map(f=>f.id)
+    const req={files:["x.ts"],plan:"цель",packets:[{block:"старый код".repeat(900)}],previous:recheckIds.join("\n"),
+        repeat:{id:"j10",patch:"diff --git a/x.ts b/x.ts\n+исправление"},reviewCards}
+    const result=await screenChanges({...req,run:async input=>{
+        assert.match(input,/checked/)
+        assert.ok(input.includes('"confirmable":'+JSON.stringify(recheckIds)))
+        return {text:JSON.stringify({status:"red",findings:[{file:"x.ts",line:25,defect:"нет поля",example:"пусто",fix:"добавить поле"}],
+            checked:recheckIds.map((id,i)=>({id,evidence:"x.ts проверяет поле "+i}))})}
+    }})
+    const job={id:"j9914",task:"review",tree:"slot",status:"ok",requiresFlash:true,flashOnly:true,reviewWave:"WV-1199",reviewCards,recheckIds,
+        flashGate:{model:FLASH,status:"red"},audit:{complete:false},reviewPlan:{required:["F"]}}
+    writeLog(job.id,[flashReviewText(result)])
+    R.parseReview(job)
+    assert.equal(job.status,"fail")
+    assert.equal(job.review.verdict,"ВОПРОСЫ")
+    assert.deepEqual(job.review.rechecked.filter(f=>f.confirmed).map(f=>f.id),recheckIds)
+    assert.deepEqual(job.review.findings.map(f=>f.id),["rc-j9914-0"])
+})
+
+test("Flash может уточнить замечание Astra, но закрыть его должна сама Astra",async()=>{
+    const {reviewThreads}=await import("./review-findings.mjs")
+    const {flashVerdict,flashReviewText}=await import("./flash-review.mjs")
+    const old={id:"rc-j1-0",jobId:"j1",author:{name:"A"},file:"x.ts",line:1,defect:"сбой",status:"open",severity:"blocking"}
+    const update={...old,id:"rc-j2-0",jobId:"j2",author:{name:"F"},defect:old.id+". сбой при пустом вводе"}
+    const reviewCards=reviewThreads([old,update])
+    assert.equal(reviewCards.length,1)
+    const response={status:"red",findings:[{file:"x.ts",line:2,defect:"второй сбой",example:"пусто",fix:"проверка"}],
+        checked:[{id:old.id,evidence:"x.ts проверяет вход"}]}
+    const result=flashVerdict(JSON.stringify(response),["x.ts"],reviewCards)
+    const job={id:"j9915",tree:"slot",flashOnly:true,reviewCards,recheckIds:[old.id]}
+    writeLog(job.id,[flashReviewText(result)])
+    R.parseReview(job)
+    assert.equal(job.review.rechecked[0].confirmed,false)
+    assert.deepEqual(job.review.findings.map(f=>f.id),[old.id,"rc-j9915-0"])
+    writeLog("j9916",["── ревьюер A · модель ──","ВЕРДИКТ: ЗА","ПРОВЕРЕНО "+old.id+" x.ts проверяет вход"])
+    const astra={id:"j9916",tree:"slot",reviewCards,recheckIds:[old.id]}
+    R.parseReview(astra)
+    assert.equal(astra.review.rechecked[0].confirmed,true)
+})

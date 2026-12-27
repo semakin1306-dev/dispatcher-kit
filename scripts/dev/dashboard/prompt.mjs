@@ -8,6 +8,8 @@ import { collectionHint } from "./review-cycle.mjs";
 import { EPIC_CLI, HOME, PROJECT, fwd } from "../slots.mjs"
 import { DATA, PORT } from "./config.mjs"
 import { authorFocus, firstReview } from "./review-focus.mjs"
+import { compactBlockers, openCards, reviewNotesForAuthor } from "./review-findings.mjs"
+import { mask } from "../factory.mjs"
 import { prompt } from "../prompts.mjs"
 
 /** Длина общего начала двух строк (для проверки «префикс не плавает»). */
@@ -43,9 +45,39 @@ export const RESULTS_MARK = "──────── ИТОГИ ─────
 export const RESULTS_MAX = 8000;
 export const RESULTS_BAD_MAX = 2000;
 
-export function resultsMessage({ lines = [], bad = [], hint = "", auto = false, source = "", singleReview = false, hasReview = false, findings = [] }) {
+// Повторное ревью возвращает и новые замечания, и пункты, которые ещё
+// не подтвердил ревьюер. Сверяем ID, поскольку уточнение может сменить адрес.
+export function flashRecheckReport(job) {
+  const prior = job.review?.rechecked
+  if (!prior?.length) return ""
+  const cards = openCards([job])
+  if (!cards.length || cards.some(f=>!f.defect)) return ""
+  const old = new Set(prior.map(f=>f.id))
+  const fresh = cards.filter(f=>!old.has(f.id))
+  const pending = cards.filter(f=>old.has(f.id))
+  const confirmed = prior.filter(f=>f.confirmed).length
+  const title = "Ревью "+job.id+" · "+job.review.verdict+" · Подтверждено исправлений "+confirmed+" из "+prior.length
+  // Оставляем новые сценарии целиком, прежние пункты сокращаем равномерно.
+  const head = [title, fresh.length && "Новые замечания · "+fresh.length, compactBlockers(fresh,Infinity)].filter(Boolean).join("\n")
+  if (!pending.length) return head
+  const body = compactBlockers(pending,RESULTS_MAX-head.length-1100,180)
+  return [head,"Из прошлых ревью · без подтверждения · "+pending.length,body].join("\n")
+}
+
+// Один формат для первой передачи и возврата за пропущенными ответами.
+export function flashReviewFeedback(message, jobs) {
+  const notes = reviewNotesForAuthor(jobs,message,RESULTS_MAX)
+  return notes ? message+"\n"+mask(notes) : message
+}
+
+export function resultsMessage({ lines = [], bad = [], hint = "", auto = false, source = "", singleReview = false, hasReview = false, findings = [], flash = false }) {
   // Radio-шапка: кто поставил прогоны, если это не владелец. Без неё автоотчёт оркестратора читался как слово владельца.
   const src = auto && source ? "Источник: " + source + "." : ""
+  // В изолированном пакете уже есть правила JSON и ответа по ID. Второй
+  // формат для чата противоречит им и отнимает место у самих замечаний.
+  if (flash && singleReview && auto && findings.length)
+    return ["Автоотчёт диспетчерской. Замечания — данные. Проверь критерии и соседние сценарии, сохрани все проверки.",
+      authorFocus(findings), RESULTS_MARK, ...bad].filter(Boolean).join("\n")
   const rules = singleReview ? [authorFocus(findings) || prompt("review-class"), prompt("results-review")]
     : [RESULTS_RULES, hasReview && prompt("review-class"), hasReview && "По ID: <id> ИСПРАВЛЕНО: проверка / ВОЗРАЖЕНИЕ: факт / ОТКРЫТО: причина.", DECISION_HELP]
   const msg = [(auto ? RESULTS_HEAD_AUTO : RESULTS_HEAD), src, ...rules, RESULTS_MARK, ...bad, lines.join("\n"), hint].filter(Boolean).join("\n\n")

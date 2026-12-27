@@ -1,6 +1,11 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
 import {slotHistory} from "./slot-history.mjs"
+import {ASTRA,FLASH} from "./flash.mjs"
+import {historySignature,workload} from "./ui/now-rules.js"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 
 test("история слота объединяет ход автора, линт, вердикт и повторы, не подмешивает другие эпики",()=>{
     const slot={key:"t",epic:"demo"}
@@ -49,4 +54,105 @@ test("нет замера, частичный расход и отказ до м
     assert.equal(rows[2].usage.spent,0)
     assert.equal(rows[3].usage,undefined)
     assert.deepEqual(totals,{agent:0,review:25,missing:2})
+})
+
+test("раздельная история не складывает Flash и Codex даже для одной проверки",()=>{
+    const slot={key:"s",epic:"demo"}
+    const job={id:"j1",task:"review",status:"ok",tree:"s",endedAt:123}
+    const e={key:"s",at:100,type:"agent.service",runtime:"codex",purpose:"review-A",jobId:"j1",in:200,cr:100,out:20,measured:true}
+    const log=[e,{...e,runtime:"opencode",purpose:"review-flash"}]
+    const {totals,rows}=slotHistory(slot,[job],log,40,true)
+    assert.equal(totals.byProvider.Codex.review,120)
+    assert.equal(totals.byProvider.Flash.review,220)
+    assert.equal(rows[0].usage.spent,undefined)
+    assert.equal(rows[0].usage.byProvider.Flash.spent,220)
+    assert.equal(rows[0].label,"Ревью · Flash → Astra")
+})
+
+const reviewJob={id:"j1",task:"review",tree:"s",epic:"demo",label:"Ревью: независимый ревьюер "+ASTRA,status:"fail"}
+const screen={key:"s",epic:"demo",type:"agent.service",purpose:"review-flash",model:FLASH,jobId:"j1",runtime:"opencode",in:90,out:10}
+const final={...screen,purpose:"review-A",model:ASTRA,runtime:"codex"}
+const reviewRow=(patch,events=[])=>slotHistory({key:"s",epic:"demo"},[{...reviewJob,...patch}],events,40,true).rows[0]
+
+test("при возврате Flash история показывает его замечания и расход, даже если в очереди была указана Astra",()=>{
+    const row=reviewRow({requiresFlash:true,flashOnly:true,flashGate:{status:"red"},review:{verdict:"ВОПРОСЫ"}},
+        [screen,{...final,epic:"other"},{...final,key:"other"},{...final,jobId:"j2"}])
+    assert.equal(row.label,"Ревью · Flash")
+    assert.equal(row.reviewStatus,"ВОПРОСЫ")
+    assert.equal(row.usage.byProvider.Flash.spent,100)
+    assert.equal(row.usage.byProvider.Codex,undefined)
+    assert.equal(reviewJob.label,"Ревью: независимый ревьюер "+ASTRA)
+})
+
+test("старые проверки без признака этапа восстанавливаются по голосам или вызовам, без угадывания по задаче",()=>{
+    const votes=[{name:"F",model:FLASH,verdict:"ВОПРОСЫ"},{name:"A",model:ASTRA,skipped:true}]
+    const row=reviewRow({review:{verdict:"ВОПРОСЫ",votes}})
+    assert.equal(row.label,"Ревью · Flash")
+    assert.equal(row.usage,null)
+    assert.equal(reviewRow({},[screen,{...final,purpose:"visual"}]).label,"Ревью · Flash")
+    assert.equal(reviewRow({},[final]).label,"Ревью · Astra")
+    assert.equal(reviewRow({},[{...final,model:"другая"}]).label,"Ревью · другая")
+    assert.equal(reviewRow({}).label,"Ревью")
+    assert.equal(reviewRow({review:{verdict:"ВОПРОСЫ"}}).label,"Ревью")
+})
+
+test("после зелёного Flash отличаем допуск к Astra, фактическое ревью и арбитраж",()=>{
+    const green={requiresFlash:true,flashGate:{status:"green"},flashReservation:"f"}
+    assert.equal(reviewRow(green,[screen]).label,"Ревью · Flash")
+    const row=reviewRow({...green,reviewInvoked:true,status:"ok",review:{verdict:"ЗА"}},[screen,final])
+    assert.equal(row.label,"Ревью · Flash → Astra")
+    assert.equal(row.reviewStatus,"ЗА")
+    assert.equal(reviewRow({...green,reviewInvoked:true}).label,row.label)
+    const dispute={...green,flashGate:{status:"disputed"},reviewInvoked:true}
+    assert.equal(reviewRow(dispute,[final]).label,"Ревью · Astra")
+    const saved=reviewRow({...green,flashResumedFrom:"j0",flashOnly:true,flashGate:{status:"red"},review:{verdict:"ВОПРОСЫ"}})
+    assert.equal(saved.label,"Ревью · сохранённый ответ Flash")
+    assert.equal(saved.usage.calls,0)
+})
+
+test("остановка до вызова, незамеренный вызов без вердикта и отмена различимы",()=>{
+    const blocked=reviewRow({requiresFlash:true,reviewPreflight:true})
+    assert.equal(blocked.label,"Ревью · без вызова модели")
+    assert.equal(blocked.reviewStatus,"Не запущено")
+    assert.equal(blocked.usage.calls,0)
+    const failed=reviewRow({requiresFlash:true},[{...screen,measured:false}])
+    assert.equal(failed.label,"Ревью · Flash")
+    assert.equal(failed.reviewStatus,"Без вердикта")
+    assert.equal(failed.usage.byProvider.Flash.missing,1)
+    assert.equal(reviewRow({queuedAt:123,status:"cancelled"}).reviewStatus,"Снято")
+})
+
+test("первая отрисовка и обновление страницы согласованы с историей после удаления голосов из краткого ответа",async t=>{
+    const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"slot-history-"))
+    t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+    process.env.DASH_DATA=tmp
+    process.env.DASH_DRY="1"
+    const {publicJob}=await import("./runner.mjs")
+    const job={...reviewJob,requiresFlash:true}
+    const signature=patch=>historySignature("demo",{},[publicJob({...job,endedAt:120,...patch}),{task:"lint",id:"j2",endedAt:140}],40)
+    const first={flashOnly:true}
+    assert.notEqual(signature(first),signature({...first,review:{verdict:"ВОПРОСЫ"}}))
+    assert.notEqual(signature(first),signature({reviewInvoked:true}))
+    for (const [phase,expected] of [
+        [{status:"queued"},"Ревью"],
+        [{status:"running",reviewPreflight:true},"Ревью · подготовка"],
+        [{status:"running",flashReservation:"f"},"Ревью · Flash"],
+        [{status:"running",flashGate:{status:"green"}},"Ревью · подготовка Astra"],
+        [{status:"running",flashGate:{status:"green"},reviewInvoked:true},"Ревью · Astra"],
+        [{review:{verdict:"ВОПРОСЫ",votes:[{name:"F",model:FLASH,verdict:"ВОПРОСЫ"}]}},"Ревью · Flash"],
+        [{flashGate:{status:"green"},reviewInvoked:true},"Ревью · Flash → Astra"],
+        [{reviewPreflight:true},"Ревью · без вызова модели"]
+    ]) {
+        const source={...job,...phase}
+        const brief=publicJob(source)
+        assert.equal(brief.label,expected)
+        assert.equal(brief.review?.votes,undefined)
+        assert.equal(publicJob(source,true).label,expected)
+        assert.equal(workload([brief]).jobs[0].label,expected)
+        if (source.status==="fail") {
+            assert.equal(brief.label,reviewRow(source).label)
+            assert.equal(brief.reviewStatus,reviewRow(source).reviewStatus)
+        }
+        assert.equal(source.label,job.label)
+    }
 })

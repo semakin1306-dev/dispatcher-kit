@@ -1,5 +1,7 @@
 # opencode вместо Claude Code (бесплатные модели)
 
+Для изолированной разработки через OpenCode Go см. [вариант Б](flash.md).
+
 ## Статус
 
 Рантайм opencode (`scripts/dev/runtimes/opencode.mjs`) проверен вживую на opencode 2.4.4: `probe`, разовый запуск

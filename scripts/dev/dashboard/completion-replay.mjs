@@ -15,10 +15,13 @@ export async function replay(file,epics,until) {
         if (!line.trim()) continue
         const j=JSON.parse(line)
         if (!epics.includes(j.epic) || j.task!=="review" || !j.endedAt || j.endedAt>until || j.dry) continue
-        jobs.set(j.id,j)
+        jobs.set(j.id,{...jobs.get(j.id),...j})
     }
     const actions={}
     for (const raw of [...jobs.values()].sort((a,b)=>a.endedAt-b.endedAt)) {
+        // Снятое с очереди задание не начинало проверку. Старые журналы
+        // без отметки очереди могут содержать только итоговое состояние.
+        if (raw.queuedAt && !raw.startedAt && !raw.reviewInvoked && !raw.flashReservation && !raw.reviewReservation && !raw.review?.verdict) continue
         const wave=raw.reviewWave || (raw.wagons?.waves?.length===1 && raw.wagons.waves[0])
         if (!wave) throw Error("Не определена волна "+raw.id)
         const key=raw.epic+"/"+wave.toUpperCase()
@@ -29,12 +32,14 @@ export async function replay(file,epics,until) {
         const t={key:j.tree,epic:j.epic,wagon:wave,fp:j.fpEnd,reviewScope:j.reviewScope}
         const verdict=j.cancelled ? null : j.review?.verdict || null
         const ids=verdict ? openCards([j]).map(f=>f.id) : []
-        const current={verdict,ids,snapshot:j.audit?.content,scope:j.reviewScope}
+        const current={verdict,ids,snapshot:j.audit?.content,scope:j.reviewScope,
+            reserved:!!(j.flashReservation || j.reviewReservation || j.reviewInvoked),
+            arbitration:!!(j.arbitration?.job && j.arbitration.job===g.last?.job && j.flashGate?.status==="disputed"),job:j.id}
         g.history.push(j)
         const issue=verdict && exceptionFor(t,g.history,new Set())
         const decision=completionDecision({t,engineer:issue?.kind})
         const route=replayRoute(g.last,current)
-        const action=route==="duplicate" ? route : decision.action==="engineer" ? "engineer" : route
+        const action=verdict && route!=="duplicate" && decision.action==="engineer" ? "engineer" : route
         if (action==="positive" && (j.status!=="ok" || verdict!=="ЗА" || ids.length)) throw Error("Недопустимый переход "+j.id)
         if (verdict) {
             g.verdicts++
@@ -45,7 +50,7 @@ export async function replay(file,epics,until) {
         g.rows.push({job:j.id,verdict,ids,action,reason:issue?.kind})
     }
     const waves=Array.from(groups,([key,{first,verdicts,rows}])=>({key,first,verdicts,rows})).sort((a,b)=>a.key.localeCompare(b.key))
-    return {until:new Date(until).toISOString(),jobs:jobs.size,actions,waves}
+    return {until:new Date(until).toISOString(),jobs:waves.reduce((n,w)=>n+w.rows.length,0),actions,waves}
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {

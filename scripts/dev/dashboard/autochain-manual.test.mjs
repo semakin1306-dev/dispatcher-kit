@@ -263,3 +263,54 @@ test("после последнего отказа исправленный ко
     assert.equal(verifyEditedSlot({...t,stages:[{id:"regress",done:false}]},balance),false)
     assert.equal(verifyEditedSlot(t,{...balance,epic:{unknown:1}}),false)
 })
+
+test("два таймера восстановления ставят ровно один технический повтор с исходным фильтром",async () => {
+    const {S}=await import("./state.mjs")
+    const {TASKS}=await import("./tasks.mjs")
+    const {PROJECT}=await import("../slots.mjs")
+    const {codeFp}=await import("./fingerprint.mjs")
+    const {requeueInterrupted}=await import("./runner.mjs")
+    const {scheduleTechnical}=await import("./recovery-rules.mjs")
+    const fp=await codeFp(repo,true),key="slot-recovery",task="retry-check"
+    const tree={key,kind:"slot",tag:"S4",plannedBranch:"dev/wv-0001-demo",epic:"demo",path:repo,exists:true,fp,wave:"WV-0001"}
+    const prev={snap:S.snap,auto:settings.autoTrain,off:settings.autoTrainOff}
+    const job={id:"j51",epic:tree.epic,tree:key,task,input:"demo.spec.ts",auto:true,status:"fail",
+        fpStart:fp,fpEnd:fp,envFail:"network",queuedAt:Date.now()-40000,endedAt:Date.now()-30000}
+    try {
+        TREES.push(tree)
+        S.snap={trees:[tree]}
+        TASKS[task]={id:task,input:{},label:"Проверка",lane:"main",dynamic:async()=>[
+            {show:"Проверка",cwd:repo,js:async()=>{throw Error("ECONNRESET")}}]}
+        PROJECT.stations.tests.push(task)
+        assert.ok(scheduleTechnical(job,PROJECT.stations,tree,"",Date.now()-20000))
+        loadJobs([JSON.parse(JSON.stringify(job))])
+        settings.autoTrain=true
+        settings.autoTrainOff={[key]:true}
+        await requeueInterrupted()
+        assert.equal(jobList().length,1)
+        assert.ok(!jobList()[0].requeued)
+        settings.autoTrainOff={}
+        await Promise.all([requeueInterrupted(),requeueInterrupted()])
+        const retry=jobList()[1]
+        assert.ok(retry,"повтор поставлен")
+        assert.equal(retry.envRetryOf,job.id)
+        assert.equal(retry.input,job.input)
+        const end=Date.now()+5000
+        while (Date.now()<end && ["queued","waiting","running"].includes(retry.status))
+            await new Promise(resolve=>setTimeout(resolve,25))
+        assert.equal(retry.status,"fail")
+        assert.ok(!retry.retryAt)
+        await requeueInterrupted()
+        assert.equal(jobList().length,2)
+    } finally {
+        settings.autoTrain=prev.auto
+        settings.autoTrainOff=prev.off
+        S.snap=prev.snap
+        TREES.splice(TREES.indexOf(tree),1)
+        PROJECT.stations.tests.splice(PROJECT.stations.tests.indexOf(task),1)
+        delete TASKS[task]
+        for (const q of resultQ.values()) clearTimeout(q.timer)
+        resultQ.clear()
+        loadJobs([])
+    }
+})

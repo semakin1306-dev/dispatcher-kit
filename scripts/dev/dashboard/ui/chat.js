@@ -1,5 +1,6 @@
 // chat.js — чаты агентов: лента событий агента, кнопки ответа на запросы разрешений, передачи между агентами, форма
 // вопросов владельцу.
+import { chatRoute } from "./chat-route.js";
 import { relayLabel } from "./relay-label.js";
 import { OPEN, OPENCHAT, S } from "./state.js";
 import { $, call, cpBtn, agentIcon, agentStateOf, esc, ls, mdFull, RAW, SPIN, toast } from "./core.js";
@@ -325,7 +326,7 @@ function makeChat(key, inline) {
       <div class="ch-ta"><textarea rows="2" placeholder="Напишите агенту…  Enter — отправить, Shift+Enter — новая строка. Скриншот из буфера — Ctrl+V"></textarea></div>
       <div class="ch-bar">
         ${ic("new", "Новая сессия", ICO.plus)}${slot ? ic("prompt", "Вставить стартовый промпт слота", ICO.slash) : ""}${ic("resume", "Продолжить прошлую сессию этой папки (закройте её в других окнах агента)", ICO.resume)}
-        ${modelSelect()}
+        <span class="chat-route" data-r="route"></span>
         <span class="sp"></span>
         ${ic("interrupt", "Прервать текущий ответ", ICO.halt, 'data-r="int"')}${ic("stop", "Остановить процесс агента (вернёт ~0,5 ГБ памяти; сессия сохранится)", ICO.power)}
         <button class="csend" type="submit" title="Отправить (Enter)">${ICO.send}</button>
@@ -394,6 +395,13 @@ function chatState(c, d) {
     c.el.querySelector('[data-chat="stop"]').disabled = !d.running;
     c.el.querySelector('[data-chat="resume"]').disabled = !d.hasLast || d.running;
     {
+        const box = c.el.querySelector('[data-r="route"]');
+        const route = chatRoute(d,S?.runtime);
+        const html = (route.label ? '<span class="route-label" title="'+esc(route.title)+'">'+esc(route.label)+'</span>' : "") + (route.select ? modelSelect() : "");
+        if (box.__html !== html) {
+            box.innerHTML = html;
+            box.__html = html;
+        }
         const m = c.el.querySelector('[data-r="model"]');
         if (m && d.running && d.model && document.activeElement !== m && [...m.options].some((o) => o.value === d.model))
             m.value = d.model;

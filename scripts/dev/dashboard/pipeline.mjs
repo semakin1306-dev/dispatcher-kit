@@ -1,4 +1,6 @@
-import { independentMerge } from "./peer-merge.mjs";
+import { mergeCandidate, withMergeCandidate } from "./peer-merge.mjs";
+import { runCompatibility } from "./merge-checks.mjs";
+import { ensurePackages } from "./build-packages.mjs";
 import { fullRunGate, releaseRisk, riskLabel } from "./change-risk.mjs";
 import { factory } from "../factory.mjs";
 import { attest } from "./evidence.mjs";
@@ -367,9 +369,10 @@ async function preflightRun(action, slotKey, opt = {}) {
             c.push(chk("branch", t.branch && t.branch !== "staging" && t.branch !== "main" && t.branch !== "HEAD", `ветка слота — ${t.branch}`, "вливать можно только ветку волны"));
             c.push(chk("clean", t.dirtyTracked === 0, "в слоте нет незакоммиченных изменений", t.dirtyTracked ? `изменённых файлов: ${t.dirtyTracked} — сначала коммит` : ""));
             const base = await git(t.path, ["merge-base", "--is-ancestor", "staging", "HEAD"]);
-            const peers = !base.ok && factory("proof") && await independentMerge(t.path,jobList());
-            c.push(chk("base", base.ok || peers,
-                peers ? "Проверенная правка без пересечений со staging" : "ветка проверена поверх актуального staging", "подтяните staging в слот и повторите затронутые проверки"));
+            const candidate = !base.ok && await mergeCandidate(t.path,jobList());
+            c.push(chk("base", base.ok || !!candidate,
+                candidate ? "Правки независимы. Перед вливом проверим совместимость в отдельной копии" : "ветка проверена поверх актуального staging",
+                "Независимость правок не подтверждена. Проверьте пересечения со staging и состояние слота."));
             c.push(chk("ahead", t.ahead > 0, `в ветке есть что вливать (впереди staging: ${t.ahead})`));
             // Отпечаток кода берётся заново, а не из снимка: снимок мог отстать от последней правки агента.
             const fp = await codeFp(t.path, true), sn = snapNow() && snapNow().trees.find((x) => x.key === t.key);
@@ -469,8 +472,14 @@ async function preflightRun(action, slotKey, opt = {}) {
                 );
         }
         if (t && t.exists && t.branch) {
-            for (const d of await depsOf(slotKey))
+            for (const d of await depsOf(slotKey)) {
                 c.push(chk("dep", d.merged, `сначала влита ${d.tag} (${d.branch}): эта волна стоит на её коде`, d.merged ? "" : `ветка ${d.tag} ещё не в staging — вливайте по порядку`));
+                if (d.merged && !d.present)
+                    c.push(chk("dep",false,"В слоте нет кода зависимости "+d.tag,"Подтяните готовую зависимость из staging и проверьте слот."));
+            }
+            const currentSlot=snapNow()?.trees.find(x=>x.key===slotKey);
+            if (currentSlot?.train && currentSlot.missingWaves?.length)
+                c.push(chk("dep",false,"Нужно проверить зависимости вагона · "+currentSlot.missingWaves.join(", ")));
             for (const x of await mergedTreeChecks(t))
                 c.push(x);
         }
@@ -586,6 +595,7 @@ export function recipe(action, { slotKey, branch, sha = "", pin = null }) {
     if (action === "merge") {
         const msg = trainMergeNote(slotKey, branch) || `merge: ${branch}`;
         const what = mergeTarget(branch, pin?.source || sha);
+        let checked = null;
         return {
             cwd: MAIN,
             label: `Влить ${branch} в staging`,
@@ -596,11 +606,37 @@ export function recipe(action, { slotKey, branch, sha = "", pin = null }) {
                     cmd: "git",
                     args: ["merge", "--no-ff", what, "-m", msg],
                     requireBase: what,
-                    independentBase: async () => !!pin && factory("proof") && what===pin.source &&
-                        independentMerge(treeByKey(slotKey).path,jobList(),pin).catch(()=>false),
+                    independentBase: async (job,write) => {
+                        checked = null;
+                        if (!pin || what !== pin.source || pin.branch !== branch) return false;
+                        await assertActionPin(action,slotKey,pin);
+                        const dir = treeByKey(slotKey).path, jobs = jobList();
+                        const preview = await mergeCandidate(dir,jobs,pin);
+                        if (!preview) return false;
+                        job.slot = slotKey;
+                        const result = job.mergeCandidate = { ...preview, status:"checking", checks:[] };
+                        write("Пробное слияние в отдельной копии, дерево " + preview.tree + "\n");
+                        try {
+                            // Для проверенных соседей достаточно точного совпадения обеих правок на пробном дереве.
+                            checked = !preview.requiresChecks && factory("proof") ? preview :
+                                await withMergeCandidate(dir,jobs,preview,async copy => {
+                                    await runCompatibility({copy,dir,slotKey,job,write,checks:trainChecks([slotKey]),spawnStep});
+                                    return true;
+                                }, {hidden:factory("sandbox")});
+                            result.status = "ok";
+                            return true;
+                        } catch (e) {
+                            result.status = job.cancelled && !job.timedOut ? "cancelled" : "failed";
+                            result.reason = e.message.slice(0,300);
+                            throw e;
+                        }
+                    },
                     verifyPin: async () => {
                         await assertActionPin(action, slotKey, pin);
                         const slot = treeByKey(slotKey);
+                        const direct = await git(slot.path,["merge-base","--is-ancestor",pin.base,pin.source]);
+                        if (!direct.ok && (!checked || !await mergeCandidate(slot.path,jobList(),checked)))
+                            throw Error("Нет подтверждения совместимости с текущим staging. Повторите проверку влива.");
                         const src = await git(slot.path, ["status", "--porcelain", "--untracked-files=normal"]);
                         if (!src.ok || src.out) throw Error("Рабочая папка слота изменилась после проверки.");
                         await assertActionPin(action, slotKey, pin);
@@ -611,7 +647,10 @@ export function recipe(action, { slotKey, branch, sha = "", pin = null }) {
                         const parents = result.ok && await git(MAIN, ["show", "-s", "--format=%P", result.out]);
                         if (!parents?.ok || parents.out !== pin.base + " " + pin.source)
                             throw Error("Влив вернул неожиданный результат. Проверьте staging вручную; повтор не запущен.");
+                        if (checked && (await git(MAIN,["rev-parse","--verify",result.out + "^{tree}"])).out !== checked.tree)
+                            throw Error("Дерево после влива отличается от проверенного. Проверьте staging вручную.");
                         await cleanHead(MAIN, "staging", result.out);
+                        job.slot = slotKey;
                         job.mergeSha = { ...(job.mergeSha || {}), [branch]: result.out };
                         w("merge-коммит " + branch + ": " + result.out + "\n");
                     },
@@ -1173,6 +1212,15 @@ export async function startTrainRun(keys, why) {
     // раннер поднимает сам (`services: true`) — только когда прогон идёт здесь
     for (const s of PROJECT.slotPrepare.filter((x) => x.when === "always"))
         steps.push({ on: "here", text: s.run, show: s.run + " (подготовка папки поезда)", cwd: REG_TRAIN_DIR });
+    if (checks.length && PROJECT.slotPrepare.some(s=>s.when==="build"))
+        steps.push({on:"here",show:"Проверка сборки пакетов поезда",cwd:REG_TRAIN_DIR,js:async (write,job)=>{
+            await ensurePackages({dir:REG_TRAIN_DIR,cancelled:()=>!!job.cancelled,run:async step=>{
+                write("$ "+step.show+"\n");
+                const code=await spawnStep(job,step,write);
+                if (code) throw Error("Сборка пакетов поезда не прошла (код "+code+")");
+                return code;
+            }});
+        }});
     for (const x of checks) {
         const st = stepOfTask(TASKS[x.task], REG_TRAIN_DIR, x.input);
         steps.push({ ...st, on: "here", show: st.show + " (" + TASKS[x.task].label + ")" });

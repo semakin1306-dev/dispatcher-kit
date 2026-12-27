@@ -67,13 +67,19 @@ export function issueBarrier(s,turn) {
     if (s.turns>=s.maxTurns) return "Исчерпан предел ходов автора"
     if (s.review?.capped) return "Нет разрешённого вызова ревью"
     const need=s.review?.need || 0
+    if (s.flash) {
+        if (s.flash.epic.unknown) return "Необходимо сверить расход Flash до выдачи"
+        if (s.flash.available<s.flash.turn+s.flash.screen) return "Не хватает резерва Flash на ход автора и первое ревью"
+        if (s.review?.available<need) return "Не хватает резерва Codex на финальное ревью"
+        return ""
+    }
     if (s.review?.blocked || s.review?.available<need+turn || s.epic?.remaining<need+turn || s.wave?.remaining<need+turn)
         return "До выдачи нужен резерв на ход автора и ревью — "+turn+" + "+need
     return ""
 }
 
 export function verifyEditedSlot(t,balance) {
-    return !!(balance?.review?.capped && !balance.error && !balance.epic?.unknown && !balance.wave?.unknown &&
+    return !!(balance?.review?.capped && !balance.review.targets?.exhausted && !balance.error && !balance.epic?.unknown && !balance.wave?.unknown &&
         t.review?.fresh===false && t.review.jobId && ["ПРОТИВ","ВОПРОСЫ"].includes(t.review.verdict) &&
         !t.review.pendingFeedback && !t.review.preflightBlock && !t.readOnly && !t.verdict?.merged &&
         t.stages?.some(s=>!s.done && ["lint","typecheck","build","guards","tests"].includes(s.id)))
@@ -92,10 +98,10 @@ export function completionDecision({t,stop="",balance,question,wait,engineer,cyc
 
 // Прогон по истории возвращает лишь адресата. Положительный ответ здесь не даёт прав на влив.
 export function replayRoute(previous,current) {
-    if (!current?.verdict) return "preflight"
+    if (!current?.verdict) return current?.reserved ? "verify" : "preflight"
     if (current.verdict==="ЗА") return current.ids.length ? "engineer" : "positive"
     if (!previous || previous.verdict==="ЗА") return "author"
-    if (current.snapshot && current.snapshot===previous.snapshot && current.scope && current.scope===previous.scope) return "duplicate"
+    if (!current.arbitration && current.snapshot && current.snapshot===previous.snapshot && current.scope && current.scope===previous.scope) return "duplicate"
     return current.ids.some(id=>previous.ids.includes(id)) ? "engineer" : "author"
 }
 

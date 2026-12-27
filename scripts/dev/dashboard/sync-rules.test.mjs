@@ -80,3 +80,29 @@ test("inEpic — состав поезда из веток своего эпик
     assert.deepEqual(trees.filter((t) => inEpic(t, "e1")).map((t) => t.key), ["a", "b"]);
     assert.equal(trees.filter((t) => inEpic(t, null)).length, 4);
 });
+
+test("выданный вагон с правками дожидается кода поставщика в своей ветке до проверок",async()=>{
+    const {dependencyRoute,dependencyWait,followingSlots}=await import("./sync-rules.mjs");
+    const {missingDependencies}=await import("./train-rules.mjs");
+    const log=(subject,wave="")=>["abc1234",123,subject,wave].join("\x1f")+"\x1e";
+    const refs=["WV-0021","WV-0022"];
+    assert.deepEqual(missingDependencies(refs,log("упоминание WV-0021")),[]);
+    assert.deepEqual(missingDependencies(refs,log("сервер","WV-0021")),["WV-0021"]);
+    assert.deepEqual(missingDependencies(refs,log("merge: dev/api — поезд Т1#1: WV-0021")),["WV-0021"]);
+    const producer={train:true,epic:"demo",key:"api",branch:"dev/api",tag:"Т1",wagons:[{wave:"WV-0021"}]};
+    const t={kind:"slot",train:true,epic:"demo",key:"ui",exists:true,branch:"dev/ui",issued:"WV-0023",wagon:"WV-0023",
+        behind:3,ahead:0,dirtyTracked:2,dirtyUntracked:1,wagons:[{wave:"WV-0023",after:["WV-0021@Т1"]}]};
+    const slot={plannedBranch:t.branch};
+    assert.deepEqual(followingSlots([producer,t,{...t,key:"other",epic:"two"}],new Set([producer.branch])),["api","ui"]);
+    assert.equal(dependencyWait(t),"");
+    const behind={...t,missingWaves:["WV-0021"]};
+    assert.match(dependencyWait(behind),/WV-0021/);
+    assert.equal(dependencyRoute(behind,slot),"wait");
+    const clean = {...behind,dirtyTracked:0,dirtyUntracked:0};
+    assert.equal(dependencyRoute(clean,slot),"ff");
+    assert.equal(dependencyRoute({...clean,ahead:1,conflict:[]},slot),"merge");
+    assert.equal(dependencyRoute({...clean,ahead:1,conflict:["file"]},slot),"wait");
+    assert.equal(dependencyRoute({...clean,dependencyUnknown:true},slot),"wait");
+    for (const change of [{ahead:1},{branch:"dev/other"},{archived:true},{readOnly:true},{behind:0}])
+        assert.equal(dependencyRoute({...clean,...change},slot),"wait");
+})

@@ -271,6 +271,8 @@ test("два таймера восстановления ставят ровно
     const {codeFp}=await import("./fingerprint.mjs")
     const {requeueInterrupted}=await import("./runner.mjs")
     const {scheduleTechnical}=await import("./recovery-rules.mjs")
+    // Предыдущий ручной прогон обновляет снимок асинхронно. Завершаем старый обход до подмены слота.
+    await S.rebuilding
     const fp=await codeFp(repo,true),key="slot-recovery",task="retry-check"
     const tree={key,kind:"slot",tag:"S4",plannedBranch:"dev/wv-0001-demo",epic:"demo",path:repo,exists:true,fp,wave:"WV-0001"}
     const prev={snap:S.snap,auto:settings.autoTrain,off:settings.autoTrainOff}
@@ -278,7 +280,8 @@ test("два таймера восстановления ставят ровно
         fpStart:fp,fpEnd:fp,envFail:"network",queuedAt:Date.now()-40000,endedAt:Date.now()-30000}
     try {
         TREES.push(tree)
-        S.snap={trees:[tree]}
+        const now=Date.now()
+        S.snap={t0:now,merges:[],trees:[{...tree,snapAt:now}]}
         TASKS[task]={id:task,input:{},label:"Проверка",lane:"main",dynamic:async()=>[
             {show:"Проверка",cwd:repo,js:async()=>{throw Error("ECONNRESET")}}]}
         PROJECT.stations.tests.push(task)

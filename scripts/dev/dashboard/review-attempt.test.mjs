@@ -61,11 +61,13 @@ test("после «+» одна доставка большого замечан
     const {resultQ}=await import("./relay.mjs")
     const {settled}=await import("./store.mjs")
     t.after(async()=>{
+        // После полного прогона Git ещё может читать папки снимка. Не блокируем его завершение при уборке.
+        await S.rebuilding
         for (const q of resultQ.values()) clearTimeout(q.timer)
         resultQ.clear()
         clearTimeout(S.saveTimer)
         await settled()
-        fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100})
+        await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:12,retryDelay:100})
     })
     const {setModuleStates}=await import("./modules.mjs")
     setModuleStates({review:true})

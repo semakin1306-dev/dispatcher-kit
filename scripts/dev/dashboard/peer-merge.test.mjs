@@ -75,7 +75,8 @@ test("обычный коммит в staging — совместимость пр
   const verify=({cwd,objects,hidden,tree,source,base})=>{
     pathChecked=cwd
     assert.notEqual(cwd,dir)
-    assert.equal(objects,fs.realpathSync(path.join(dir,".git","objects")))
+    // Как и fs.promises.realpath в проверке слияния, раскрываем короткий путь Windows (8.3).
+    assert.equal(objects,fs.realpathSync.native(path.join(dir,".git","objects")))
     assert.deepEqual(hidden,[])
     assert.equal(fs.existsSync(path.join(cwd,".env")),false)
     assert.equal(call(cwd,"rev-parse","HEAD^{tree}"),tree)
